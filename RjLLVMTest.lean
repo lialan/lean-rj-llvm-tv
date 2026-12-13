@@ -5,3 +5,4 @@ import RjLLVMTest.CheckedSync
 import RjLLVMTest.JointImport
 import RjLLVMTest.Poison
 import RjLLVMTest.Refinement
+import RjLLVMTest.Timing

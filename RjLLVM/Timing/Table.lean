@@ -1,0 +1,474 @@
+-- SPDX-License-Identifier: MIT
+import RjIsa.Mem.Cdna5.Gen.Meta
+import RjIsa.Glue.Cdna5.ScalarCtrl
+
+/-!
+# The per-opcode timing table (plan §4 C1.1)
+
+One `Row` for each gfx1250 class that the six fixtures' code objects contain (the prologue, the
+bodies, `s_endpgm` and the `s_code_end` padding), and `s_nop` (the no-op of the wait mutants).
+`docs/timing.md` has a readable copy of the table.
+
+A row gives, for one decoder class:
+
+* the encoding class and the explicit and implicit register reads and writes (as text: the
+  register lists themselves come from the decoded fields, `RjLLVM.Timing.DecodeEffects`);
+* `capture`: when the request reads its source registers;
+* `counter`: the wait counter that the issue increments, and by how much;
+* `writeback`: when the destination registers (or the memory bytes) change;
+* `order`: the completion order the model allows;
+* `wait`: for an `s_wait_*` instruction, the counter and the threshold field;
+* `ends`: the end-of-program rule.
+
+Each of these cells has its evidence (`Ev`): a lean-rj-isa location at the pinned commit
+(`c57c53c33c92`, which mirrors rocjitsu `e74d2436`), a rocjitsu location that lean-rj-isa cites,
+an LLVM location (the fixtures' compiler, `dad0d102e174`), or a named assumption of
+`assumptions`. `Row.evidenced` is true when every cell has at least one source. The checker
+(`RjLLVM.Timing.Check`) takes the counter, capture, writeback, memory and wait columns from the
+row, and it uses a row only if `Row.evidenced` is true: a class without a row, or with a cell
+without evidence, gives UNKNOWN ("not covered"), never a pass.
+
+`tableVersion` names the table; a change of any row must change it.
+-/
+
+namespace RjLLVM.Timing
+
+open RjIsa
+
+/-- The table's version: the table, the lean-rj-isa pin, the rocjitsu commit it mirrors and the
+LLVM commit of the fixtures. -/
+def tableVersion : String :=
+  "timing-table-1 (lean-rj-isa c57c53c33c92, rocjitsu e74d2436, LLVM dad0d102e174)"
+
+/-- One source of evidence for a cell. -/
+inductive Src where
+  /-- A location in lean-rj-isa at the pinned commit: file and lines. -/
+  | rj (file lines : String)
+  /-- A rocjitsu location (`Upstream:` line of lean-rj-isa): file and lines. -/
+  | up (file lines : String)
+  /-- A location in the LLVM source of the fixtures' compiler (`dad0d102e174`). -/
+  | llvm (file lines : String)
+  /-- A named assumption of `assumptions`. -/
+  | assume (id : String)
+  deriving DecidableEq, Repr
+
+/-- The evidence of a cell: its sources. An empty list is a cell without evidence. -/
+abbrev Ev := List Src
+
+/-- The wait counters the table uses. -/
+inductive Ctr where
+  /-- KMcnt: scalar memory (`s_load_*`). -/
+  | km
+  /-- LOADcnt (rocjitsu `vmcnt`): vector memory loads. -/
+  | load
+  /-- STOREcnt (rocjitsu `vscnt`): vector memory stores. -/
+  | store
+  deriving DecidableEq, Repr
+
+/-- The largest value of a counter (the storage maximum: an issue that would go above it is not
+covered, `Check`). KMcnt 31, LOADcnt 63, STOREcnt 63
+(`RjIsa/State/Types.lean:103-112`). -/
+def Ctr.max : Ctr → Nat
+  | .km => 31
+  | .load => 63
+  | .store => 63
+
+/-- The largest value of XCNT on gfx1250 (`getXcntBitWidth`: 6 bits for version 12.5,
+`llvm/lib/Target/AMDGPU/Utils/AMDGPUBaseInfo.cpp:134-137`). -/
+def xcntMax : Nat := 63
+
+/-- When a memory request reads its source registers. -/
+inductive Capture where
+  /-- Not a memory request. -/
+  | none
+  /-- At one capture point between the issue and the completion; XCNT counts the request until
+  then (`s_wait_xcnt 0` waits for it). rocjitsu reads the sources at the issue, a special case. -/
+  | xcnt
+  /-- At one point after the issue, and no wait is known to cover it: the sources stay
+  "maybe not captured" until the end. -/
+  | unknown
+  deriving DecidableEq, Repr
+
+/-- When the destination registers or the memory bytes change. -/
+inductive Writeback where
+  /-- No write. -/
+  | none
+  /-- In the issue step. -/
+  | issue
+  /-- At the request's completion (a load's registers, a store's bytes). -/
+  | completion
+  deriving DecidableEq, Repr
+
+/-- The memory effect of a row. -/
+inductive MemK where
+  | none
+  /-- Reads memory (a load). -/
+  | read
+  /-- Writes memory (a store). -/
+  | write
+  /-- A hint: no byte read or written (`global_prefetch_b8`). -/
+  | hint
+  deriving DecidableEq, Repr
+
+/-- The completion order the model allows. -/
+inductive Order where
+  /-- No request. -/
+  | na
+  /-- Any order with the other outstanding requests (more than the hardware's order). -/
+  | any
+  deriving DecidableEq, Repr
+
+/-- What a wait instruction waits for: the counter and the mask of the threshold field
+(`simm16 &&& mask`). -/
+inductive WaitSpec where
+  /-- `s_wait_<c> imm`: continue when the counter `c` is at most `imm &&& mask`. -/
+  | ctr (c : Ctr) (mask : Nat)
+  /-- `s_wait_xcnt imm`: continue when at most `imm &&& mask` requests have sources that are not
+  captured. -/
+  | xcnt (mask : Nat)
+  deriving DecidableEq, Repr
+
+/-- One row of the timing table. -/
+structure Row where
+  cls : Nat
+  mnemonic : String
+  /-- The encoding class. -/
+  enc : String
+  encEv : Ev
+  /-- The explicit and implicit register reads, as text. -/
+  reads : String
+  /-- The explicit and implicit register writes, as text. -/
+  writes : String
+  regsEv : Ev
+  capture : Capture
+  captureEv : Ev
+  /-- The counter the issue increments and the increment. -/
+  counter : Option (Ctr × Nat)
+  counterEv : Ev
+  writeback : Writeback
+  writebackEv : Ev
+  mem : MemK
+  memEv : Ev
+  order : Order
+  orderEv : Ev
+  wait : Option WaitSpec
+  waitEv : Ev
+  /-- `s_endpgm`: the wave ends; it halts when every counted request has completed. -/
+  ends : Bool
+  endEv : Ev
+  deriving Repr
+
+/-- Every cell of the row has at least one source of evidence. -/
+def Row.evidenced (r : Row) : Bool :=
+  [r.encEv, r.regsEv, r.captureEv, r.counterEv, r.writebackEv, r.memEv, r.orderEv, r.waitEv,
+    r.endEv].all fun e => !e.isEmpty
+
+/-! ## The assumptions -/
+
+/-- The named assumptions that cells cite. Each is a rule of the asynchronous model that neither
+lean-rj-isa nor rocjitsu implements as written (rocjitsu completes a wave's own request before the
+wave issues again, `RjIsa/Machine/Cdna5/Mem.lean:48-76`). -/
+def assumptions : List (String × String) :=
+  [("A-ASYNC", "A memory request completes at some step after its issue. The completions of \
+      the outstanding requests may come in any order. The hardware order (VMEM loads in order, \
+      SMEM in any order) is one of the allowed orders."),
+   ("A-CAPTURE", "A memory request reads its source registers (address, store data, EXEC) at \
+      one capture point after its issue and no later than its completion. Until then XCNT counts \
+      it. `s_wait_xcnt 0` continues only when no counted request has sources that are not \
+      captured."),
+   ("A-WAIT0", "`s_wait_<c> 0` continues only when no request of counter `c` is outstanding: \
+      every counted issue increments `c` by at least 1, and `c` never saturates (the checker \
+      keeps it at or below `Ctr.max`)."),
+   ("A-STORE-VIS", "The bytes of a store are visible no later than its completion. Before the \
+      completion a read of a byte the store writes can see the old or the new value."),
+   ("A-PREFETCH", "`global_prefetch_b8` writes no register and no memory byte, raises no fault \
+      and no wait is known to cover the read of its sources."),
+   ("A-END", "The observation point is dispatch completion: after `s_endpgm` the wave halts \
+      only when every counted request has completed (the rocjitsu ENDING drain)."),
+   ("A-NOTEXEC", "`s_code_end` after the `s_endpgm` is padding: no straight-line run reaches \
+      it.")]
+
+/-! ## Common evidence -/
+
+/-- `isMemClass`: a class without issue metadata issues on the ALU path (no request, no counter,
+the writes in the issue step). -/
+def evAlu : Ev :=
+  [.rj "RjIsa/Machine/Cdna5/Isa.lean" "44-48", .rj "RjIsa/Mem/Cdna5/Gen/Meta.lean" "389-",
+   .rj "RjIsa/Logic/Cdna5/Wave.lean" "183-186"]
+
+/-- No wait target. -/
+def evNoWait : Ev := [.rj "RjIsa/Glue/Cdna5/ScalarCtrl.lean" "276-301"]
+
+/-- Not `s_endpgm` (`end_` is an event of `s_endpgm` only). -/
+def evNoEnd : Ev := [.rj "RjIsa/Exec/Families/Cdna5/Sctrl.lean" "117", .rj "RjIsa/Exec/Event.lean" "101-104"]
+
+/-- No request: no completion order. -/
+def evNoOrder : Ev := evAlu
+
+/-- The issue of a memory class keeps the counter tokens until the completion; the completion
+releases them (`issueRouted1`, `retryStep`). -/
+def evIssue : Ev :=
+  [.rj "RjIsa/Machine/Cdna5/Mem.lean" "48-76", .rj "RjIsa/Machine/Cdna5/Mem.lean" "227-243",
+   .rj "RjIsa/Mem/Issue.lean" "100-107", .up "vm/amdgpu/memory_pipeline.cpp" "199-252"]
+
+/-- The request is formed (its sources read) in the issue step, before the pipeline. -/
+def evCaptureRj : Ev :=
+  [.rj "RjIsa/Machine/Cdna5/Mem.lean" "142-147", .rj "RjIsa/Mem/Cdna5/Form.lean" "53-57"]
+
+/-- XCNT counts SMEM and VMEM requests until their sources are read; a def of such a source
+waits on XCNT. -/
+def evXcnt : Ev :=
+  [.llvm "llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp" "307",
+   .llvm "llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp" "986-997",
+   .llvm "llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp" "2608-2609", .assume "A-CAPTURE"]
+
+/-- A scalar load. -/
+def sloadRow (cls cnt inc : Nat) (name metaLines : String) : Row where
+  cls := cls
+  mnemonic := name
+  enc := "SMEM (2 dwords)"
+  encEv := [.rj "RjIsa/Exec/Families/Cdna5/MemSmem.lean" "24-30"]
+  reads := "s[SBASE:SBASE+1] (address)"
+  writes := s!"s[SDATA:SDATA+{cnt - 1}]"
+  regsEv := [.rj "RjIsa/Mem/Cdna5/Smem.lean" "92-", .rj "RjIsa/Logic/Cdna5/MemLift/Load.lean" "120-121"]
+  capture := .xcnt
+  captureEv := evCaptureRj ++ evXcnt
+  counter := some (.km, inc)
+  counterEv := [.rj "RjIsa/Mem/Cdna5/Gen/Meta.lean" metaLines, .rj "RjIsa/Mem/Issue.lean" "215-223"]
+  writeback := .completion
+  writebackEv := [.rj "RjIsa/Mem/Pipeline.lean" "275-", .rj "RjIsa/Machine/Cdna5/Mem.lean" "58-62",
+    .assume "A-ASYNC"]
+  mem := .read
+  memEv := [.rj "RjIsa/Mem/Pipeline.lean" "229-", .rj "RjIsa/Logic/Cdna5/MemLift/Load.lean" "100-121"]
+  order := .any
+  orderEv := [.rj "RjIsa/Mem/Cdna5/Gen/Meta.lean" metaLines,
+    .llvm "llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp" "1329-1331", .assume "A-ASYNC"]
+  wait := none
+  waitEv := evNoWait
+  ends := false
+  endEv := evNoEnd
+
+/-- An `s_wait_*` instruction (SOPP). -/
+def waitRow (cls : Nat) (name : String) (w : WaitSpec) (ev : Ev) : Row where
+  cls := cls
+  mnemonic := name
+  enc := "SOPP"
+  encEv := [.rj "RjIsa/Exec/Families/Cdna5/Sctrl.lean" "60-70"]
+  reads := "none (the counters)"
+  writes := "none (installs the wait target)"
+  regsEv := [.rj "RjIsa/Glue/Cdna5/ScalarCtrl.lean" "300-301",
+    .rj "RjIsa/Exec/Families/Cdna5/Gen/Sctrl.lean" "57-60"]
+  capture := .none
+  captureEv := evAlu
+  counter := none
+  counterEv := evAlu
+  writeback := .none
+  writebackEv := evAlu
+  mem := .none
+  memEv := evAlu
+  order := .na
+  orderEv := evNoOrder
+  wait := some w
+  waitEv := ev
+  ends := false
+  endEv := evNoEnd
+
+/-- A no-op of the SOPP encoding (no register, no target). -/
+def nopRow (cls : Nat) (name : String) (ev : Ev) : Row where
+  cls := cls
+  mnemonic := name
+  enc := "SOPP"
+  encEv := [.rj "RjIsa/Exec/Families/Cdna5/Sctrl.lean" "60-70"]
+  reads := "none"
+  writes := "none"
+  regsEv := ev
+  capture := .none
+  captureEv := evAlu
+  counter := none
+  counterEv := evAlu
+  writeback := .none
+  writebackEv := evAlu
+  mem := .none
+  memEv := evAlu
+  order := .na
+  orderEv := evNoOrder
+  wait := none
+  waitEv := evNoWait
+  ends := false
+  endEv := evNoEnd
+
+/-- A VALU instruction: its writes in the issue step. -/
+def valuRow (cls : Nat) (name enc reads lines : String) : Row where
+  cls := cls
+  mnemonic := name
+  enc := enc
+  encEv := [.rj "RjIsa/Exec/Families/Cdna5/Gen/VintIndex.lean" lines]
+  reads := reads ++ "; EXEC (lane mask); MODE (VGPR MSBs)"
+  writes := "vD (EXEC lanes)"
+  regsEv := [.rj "RjIsa/Logic/Cdna5/Auto/Family.lean" "98-117",
+    .rj "RjIsa/Logic/Cdna5/Auto/Ternary.lean" "208-210", .rj "RjIsa/Logic/Examples/Cdna5/Bodies.lean" "32-34"]
+  capture := .none
+  captureEv := evAlu
+  counter := none
+  counterEv := evAlu
+  writeback := .issue
+  writebackEv := evAlu
+  mem := .none
+  memEv := evAlu
+  order := .na
+  orderEv := evNoOrder
+  wait := none
+  waitEv := evNoWait
+  ends := false
+  endEv := evNoEnd
+
+/-! ## The rows -/
+
+def table : List Row :=
+  [ { cls := 187, mnemonic := "s_setreg_imm32_b32", enc := "SOPK + literal",
+      encEv := [.rj "RjIsa/Exec/Families/Cdna5/Sctrl.lean" "139-140"]
+      reads := "none (the literal)", writes := "MODE (the HWREG field; bit 25 REPLAY_MODE)"
+      regsEv := [.rj "RjIsa/Exec/Families/Cdna5/Sctrl.lean" "34-46"]
+      capture := .none, captureEv := evAlu, counter := none, counterEv := evAlu
+      writeback := .issue, writebackEv := evAlu, mem := .none, memEv := evAlu
+      order := .na, orderEv := evNoOrder, wait := none, waitEv := evNoWait
+      ends := false, endEv := evNoEnd },
+    { cls := 2, mnemonic := "s_mov_b64", enc := "SOP1",
+      encEv := [.rj "RjIsa/Exec/Families/Cdna5/Gen/Salu.lean" "2281"]
+      reads := "s[S:S+1], or none for an inline constant", writes := "s[D:D+1]"
+      regsEv := [.rj "RjIsa/Exec/Families/Cdna5/Gen/Salu.lean" "2281"]
+      capture := .none, captureEv := evAlu, counter := none, counterEv := evAlu
+      writeback := .issue, writebackEv := evAlu, mem := .none, memEv := evAlu
+      order := .na, orderEv := evNoOrder, wait := none, waitEv := evNoWait
+      ends := false, endEv := evNoEnd },
+    { valuRow 291 "v_nop" "VOP1" "none" "22" with reads := "none", writes := "none" },
+    { cls := 1602, mnemonic := "global_prefetch_b8", enc := "VGLOBAL (3 dwords)",
+      encEv := [.rj "RjIsa/Exec/Families/Cdna5/Gen/Sctrl.lean" "107-110"]
+      reads := "vADDR, s[SADDR:SADDR+1], EXEC", writes := "none"
+      regsEv := [.rj "RjIsa/Exec/Families/Cdna5/Gen/Sctrl.lean" "107-110"]
+      capture := .unknown, captureEv := [.assume "A-PREFETCH"]
+      counter := none
+      counterEv := [.rj "RjIsa/Mem/Cdna5/Gen/Meta.lean" "389-", .rj "RjIsa/Machine/Cdna5/Isa.lean" "44-48",
+        .llvm "llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp" "3828-3842"]
+      writeback := .none, writebackEv := [.rj "RjIsa/Exec/Families/Cdna5/Gen/Sctrl.lean" "107-110"]
+      mem := .hint
+      memEv := [.rj "RjIsa/Logic/Export/Cdna5/Inflight.lean" "6-25", .assume "A-PREFETCH"]
+      order := .any, orderEv := [.assume "A-ASYNC"]
+      wait := none, waitEv := evNoWait, ends := false, endEv := evNoEnd },
+    sloadRow 263 1 1 "s_load_b32" "390",
+    sloadRow 264 2 2 "s_load_b64" "391",
+    sloadRow 268 3 2 "s_load_b96" "395",
+    sloadRow 265 4 2 "s_load_b128" "392",
+    sloadRow 266 8 2 "s_load_b256" "393",
+    waitRow 175 "s_wait_kmcnt" (.ctr .km 31)
+      [.rj "RjIsa/Glue/Cdna5/ScalarCtrl.lean" "273-301", .rj "RjIsa/Exec/Event.lean" "105-107",
+       .rj "RjIsa/State/Types.lean" "186-189", .assume "A-WAIT0"],
+    waitRow 171 "s_wait_loadcnt" (.ctr .load 63)
+      [.rj "RjIsa/Glue/Cdna5/ScalarCtrl.lean" "273-301", .rj "RjIsa/Exec/Event.lean" "105-107",
+       .rj "RjIsa/State/Types.lean" "186-189", .assume "A-WAIT0"],
+    waitRow 173 "s_wait_xcnt" (.xcnt 63)
+      [.rj "RjIsa/Exec/Families/Cdna5/Gen/Sctrl.lean" "57-60",
+       .llvm "llvm/lib/Target/AMDGPU/Utils/AMDGPUBaseInfo.cpp" "134-137",
+       .llvm "llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp" "2608-2609", .assume "A-CAPTURE"],
+    nopRow 141 "s_clause" [.rj "RjIsa/Exec/Families/Cdna5/Gen/Sctrl.lean" "27-30"],
+    nopRow 143 "s_delay_alu" [.rj "RjIsa/Exec/Families/Cdna5/Sctrl.lean" "102"],
+    nopRow 137 "s_nop" [.rj "RjIsa/Exec/Families/Cdna5/Gen/Sctrl.lean" "114"],
+    valuRow 292 "v_mov_b32_e32" "VOP1" "src0" "23",
+    valuRow 589 "v_xor_b32_e32" "VOP2" "src0, vsrc1" "234",
+    valuRow 599 "v_subrev_nc_u32_e32" "VOP2" "src0, vsrc1" "242",
+    valuRow 836 "v_add3_u32" "VOP3 (2 dwords)" "src0, src1, src2" "342",
+    valuRow 837 "v_lshl_or_b32" "VOP3 (2 dwords)" "src0, src1, src2" "343",
+    valuRow 810 "v_mad_u32" "VOP3 (2 dwords)" "src0, src1, src2" "319",
+    { cls := 1539, mnemonic := "global_load_b32", enc := "VGLOBAL (3 dwords), SADDR, scale_offset",
+      encEv := [.rj "RjIsa/Mem/Cdna5/FlatSpec.lean" "114-116"]
+      reads := "vADDR (each EXEC lane), s[SADDR:SADDR+1], EXEC", writes := "vDST (EXEC lanes)"
+      regsEv := [.rj "RjIsa/Logic/Cdna5/Lift/LaneLoad.lean" "4-10", .rj "RjIsa/Logic/Cdna5/Lift/LaneLoad.lean" "537-538"]
+      capture := .xcnt, captureEv := evCaptureRj ++ evXcnt
+      counter := some (.load, 1)
+      counterEv := [.rj "RjIsa/Mem/Cdna5/Gen/Meta.lean" "680", .rj "RjIsa/Mem/Issue.lean" "215-223"]
+      writeback := .completion
+      writebackEv := [.rj "RjIsa/Mem/Pipeline.lean" "836-", .rj "RjIsa/Machine/Cdna5/Mem.lean" "58-62",
+        .assume "A-ASYNC"]
+      mem := .read, memEv := [.rj "RjIsa/Logic/Cdna5/Lift/LaneLoad.lean" "185-200"]
+      order := .any
+      orderEv := [.rj "RjIsa/Mem/Cdna5/Gen/Meta.lean" "680",
+        .llvm "llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp" "1335-1342", .assume "A-ASYNC"]
+      wait := none, waitEv := evNoWait, ends := false, endEv := evNoEnd },
+    { cls := 1545, mnemonic := "global_store_b32", enc := "VGLOBAL (3 dwords), SADDR, scale_offset",
+      encEv := [.rj "RjIsa/Mem/Cdna5/FlatSpec.lean" "128-130"]
+      reads := "vADDR, vDATA (each EXEC lane), s[SADDR:SADDR+1], EXEC", writes := "none (memory)"
+      regsEv := [.rj "RjIsa/Logic/Cdna5/Lift/LaneStore.lean" "105-118",
+        .rj "RjIsa/Logic/Cdna5/MemLift/StoreIssue.lean" "35-36"]
+      capture := .xcnt, captureEv := evCaptureRj ++ evXcnt
+      counter := some (.store, 1)
+      counterEv := [.rj "RjIsa/Mem/Cdna5/Gen/Meta.lean" "686", .rj "RjIsa/Mem/Issue.lean" "215-223"]
+      writeback := .completion
+      writebackEv := [.rj "RjIsa/Logic/Cdna5/Lift/LaneRuns.lean" "35-45", .assume "A-STORE-VIS"]
+      mem := .write, memEv := [.rj "RjIsa/Logic/Cdna5/Lift/LaneRuns.lean" "35-45"]
+      order := .any
+      orderEv := [.rj "RjIsa/Mem/Cdna5/Gen/Meta.lean" "686", .assume "A-ASYNC"]
+      wait := none, waitEv := evNoWait, ends := false, endEv := evNoEnd },
+    { cls := 159, mnemonic := "s_endpgm", enc := "SOPP",
+      encEv := [.rj "RjIsa/Exec/Families/Cdna5/Sctrl.lean" "117"]
+      reads := "none", writes := "none (run state)"
+      regsEv := [.rj "RjIsa/Glue/Cdna5/ScalarCtrl.lean" "221"]
+      capture := .none, captureEv := evAlu, counter := none, counterEv := evAlu
+      writeback := .none, writebackEv := evAlu, mem := .none, memEv := evAlu
+      order := .na, orderEv := evNoOrder, wait := none, waitEv := evNoWait
+      ends := true
+      endEv := [.rj "RjIsa/Exec/Event.lean" "101-104", .rj "RjIsa/Machine/Step.lean" "39-53",
+        .up "vm/amdgpu/wavefront.cpp" "397-405", .assume "A-END"] },
+    { cls := 151, mnemonic := "s_code_end", enc := "SOPP",
+      encEv := [.rj "RjIsa/Exec/Families/Cdna5/Sctrl.lean" "116"]
+      reads := "none", writes := "none (padding after s_endpgm)"
+      regsEv := [.assume "A-NOTEXEC"]
+      capture := .none, captureEv := evAlu, counter := none, counterEv := evAlu
+      writeback := .none, writebackEv := evAlu, mem := .none, memEv := evAlu
+      order := .na, orderEv := evNoOrder, wait := none, waitEv := evNoWait
+      ends := false, endEv := [.assume "A-NOTEXEC"] } ]
+
+/-- The row of a class. -/
+def rowOf (cls : Nat) : Option Row := table.find? (·.cls == cls)
+
+/-- The `s_wait_*` classes that the table does not cover: a wait of these classes is an unknown
+wait (`Check`). rocjitsu installs a target for each (`RjIsa/Exec/Families/Cdna5/Sctrl.lean:104,
+127-133`); `s_wait_alu` (144) is a no-op body there. -/
+def unknownWaitClasses : List Nat := [144, 145, 172, 174, 176, 177, 178, 179]
+
+/-! ## Checks of the table against lean-rj-isa -/
+
+/-- Every row has evidence for every cell. -/
+theorem table_evidenced : table.all Row.evidenced = true := by decide
+
+/-- The classes of the rows are distinct. -/
+theorem table_nodup : (table.map Row.cls).Nodup := by decide
+
+/-- The wait-counter type of a counter. -/
+def Ctr.wct : Ctr → WaitCounterType
+  | .km => .kmcnt
+  | .load => .loadcnt
+  | .store => .storecnt
+
+/-- The counter tokens of a row (`counter` as rocjitsu's token list). -/
+def Row.tokens (r : Row) : List WaitCounterType :=
+  match r.counter with
+  | none => []
+  | some (c, n) => List.replicate n c.wct
+
+/-- The counter tokens of a class in lean-rj-isa's issue metadata (`issue_counters`). -/
+def metaTokens (cls : Nat) : List WaitCounterType :=
+  match Mem.Cdna5.Gen.Meta.classMeta cls with
+  | none => []
+  | some m => (m.variant 0).info.tokens
+
+/-- **The counter column is lean-rj-isa's issue metadata**, row by row (the prefetch row and the
+ALU rows have no metadata and no counter). -/
+theorem table_counter_meta : table.all (fun r => r.tokens == metaTokens r.cls) = true := by
+  decide
+
+/-- The wait thresholds of the supported waits at 0 are lean-rj-isa's wait targets. -/
+theorem wait_targets :
+    Glue.Cdna5.ScalarCtrl.waitTarget 175 0 = { kmcnt := 0 } ∧
+    Glue.Cdna5.ScalarCtrl.waitTarget 171 0 = { vmcnt := 0 } := ⟨rfl, rfl⟩
+
+end RjLLVM.Timing

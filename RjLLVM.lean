@@ -101,6 +101,9 @@ import RjLLVM.Refinement.TgtTrace
 import RjLLVM.Refinement.CheckedSync
 import RjLLVM.Refinement.Examples
 import RjLLVM.Tactic
+import RjLLVM.Timing.Check
+import RjLLVM.Timing.DecodeEffects
+import RjLLVM.Timing.Table
 import RjLLVM.TV1
 import RjLLVM.Certificates.Add3Kernel
 import RjLLVM.Certificates.Add3KernelO0

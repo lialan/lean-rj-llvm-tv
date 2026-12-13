@@ -109,6 +109,8 @@ Fixtures of the class: `fill_i32`, `add3_i32`, `add3_i32_O0`, `xorsub_i32`, `shl
   VGPR lanes change at issue). The `s_wait_*` instructions are therefore already satisfied when
   they issue. A result says nothing about a later completion order; it holds for the model's
   completion rule. The final memory is the memory after the halt, with no pending access.
+  `docs/timing.md` has an asynchronous model and a static scoreboard check of the waits; a
+  passing check upgrades no result (PR 06 must first prove that model refines this one).
 * Lane order: the per-lane load and store lemmas cover requests whose lane addresses go up with
   the lane index (`LaneAsc`), as `v0[l] = l` gives. Other coalescer paths are not covered.
 
