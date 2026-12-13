@@ -25,6 +25,11 @@ import subprocess
 import sys
 
 NOP = bytes([0x00, 0x00, 0x80, 0xBF])  # s_nop 0
+WAIT_LOADCNT0 = bytes([0x00, 0x00, 0xC0, 0xBF])  # s_wait_loadcnt 0x0
+WAIT_KMCNT0 = bytes([0x00, 0x00, 0xC7, 0xBF])  # s_wait_kmcnt 0x0
+ADD3 = bytes([0x01, 0x00, 0x55, 0xD6, 0x02, 0x03, 0x0E, 0x04])  # v_add3_u32 v1, v2, v1, v3
+# global_store_b32 v0, v1, s[4:5] scale_offset
+STORE_V1 = bytes([0x04, 0x80, 0x06, 0xEE, 0x00, 0x00, 0x81, 0x00, 0x00, 0x00, 0x00, 0x00])
 
 # fixture -> name -> list of (address, old text prefix, new bytes, expected objdump text prefix)
 MUTANTS = {
@@ -59,6 +64,54 @@ MUTANTS = {
         "swap_ok": [(0x1654, "v_add3_u32 v1, v2, v1, v3",
                      bytes([0x01, 0x00, 0x55, 0xD6, 0x01, 0x05, 0x0E, 0x04]),
                      "v_add3_u32 v1, v1, v2, v3")],
+        # The wait mutants of plan section 4 C4 (scripts/test_timing.sh, docs/timing.md).
+        # s_nop 0 in place of s_wait_kmcnt 0: the loads read s[6:11] before the s_load completes
+        "t_no_kmwait": [(0x1624, "s_wait_kmcnt 0x0", NOP, "s_nop 0")],
+        # s_wait_loadcnt 0 in place of s_wait_kmcnt 0: the wrong counter
+        "t_kmwait_load": [(0x1624, "s_wait_kmcnt 0x0", WAIT_LOADCNT0, "s_wait_loadcnt 0x0")],
+        # s_wait_kmcnt 1 in place of s_wait_kmcnt 0
+        "t_kmwait1": [(0x1624, "s_wait_kmcnt 0x0", bytes([0x01, 0x00, 0xC7, 0xBF]),
+                       "s_wait_kmcnt 0x1")],
+        # the s_wait_loadcnt 0 moved after the v_add3_u32: v_add3_u32 at 0x1650, the wait at 0x1658
+        "t_late_loadwait": [(0x1650, "s_wait_loadcnt 0x0", ADD3[0:4], "v_add3_u32 v1, v2, v1, v3"),
+                            (0x1654, "v_add3_u32 v1, v2, v1, v3", ADD3[4:8] + WAIT_LOADCNT0,
+                             None)],
+        # s_wait_loadcnt 1 in place of s_wait_loadcnt 0
+        "t_loadwait1": [(0x1650, "s_wait_loadcnt 0x0", bytes([0x01, 0x00, 0xC0, 0xBF]),
+                         "s_wait_loadcnt 0x1")],
+        # s_wait_kmcnt 0 in place of s_wait_loadcnt 0: the wrong counter
+        "t_loadwait_km": [(0x1650, "s_wait_loadcnt 0x0", WAIT_KMCNT0, "s_wait_kmcnt 0x0")],
+        # s_wait_dscnt 0 in place of s_wait_loadcnt 0: a wait the timing table does not cover
+        "t_unknown_wait": [(0x1650, "s_wait_loadcnt 0x0", bytes([0x00, 0x00, 0xC6, 0xBF]),
+                            "s_wait_dscnt 0x0")],
+        # the store before the v_add3_u32: v_add3_u32 overwrites v1 while the store may not have
+        # read it (store at 0x1654, v_add3_u32 at 0x1660)
+        "t_store_src": [(0x1654, "v_add3_u32 v1, v2, v1, v3", STORE_V1[0:8],
+                         "global_store_b32 v0, v1, s[4:5] scale_offset"),
+                        (0x165C, "global_store_b32 v0, v1, s[4:5] scale_offset",
+                         STORE_V1[8:12] + ADD3, None)],
+        # global_store_b32 v0, v0, s[4:5] in place of the third load: a store while two loads
+        # are outstanding
+        "t_mem_conflict": [(0x1644, "global_load_b32 v3, v0, s[10:11] scale_offset",
+                            bytes([0x04, 0x80, 0x06, 0xEE, 0x00, 0x00, 0x01, 0x00,
+                                   0x00, 0x00, 0x00, 0x00]),
+                            "global_store_b32 v0, v0, s[4:5] scale_offset")],
+        # positive controls: an independent v_mov_b32 in place of s_clause, the waits kept
+        "t_indep_alu": [(0x1628, "s_clause 0x2", bytes([0x80, 0x02, 0x08, 0x7E]),
+                         "v_mov_b32_e32 v4, 0")],
+        "t_indep_alu_v0": [(0x1628, "s_clause 0x2", bytes([0x00, 0x03, 0x08, 0x7E]),
+                            "v_mov_b32_e32 v4, v0")],
+    },
+    "add3_i32_O0": {
+        # s_nop 0 in place of s_wait_xcnt 0: s_load_b64 s[2:3] overwrites the address of three
+        # outstanding loads
+        "t_no_xcnt": [(0x1668, "s_wait_xcnt 0x0", NOP, "s_nop 0")],
+        # s_wait_xcnt 1 in place of s_wait_xcnt 0
+        "t_xcnt1": [(0x1668, "s_wait_xcnt 0x0", bytes([0x01, 0x00, 0xC5, 0xBF]), "s_wait_xcnt 0x1")],
+        # s_nop 0 in place of the s_wait_kmcnt 0 between the first two loads of s[0:1]
+        "t_dup_load": [(0x1628, "s_wait_kmcnt 0x0", NOP, "s_nop 0")],
+        # s_nop 0 in place of the s_wait_kmcnt 0 after s_load_b64 s[2:3], s[2:3]
+        "t_overlap_nowait": [(0x1674, "s_wait_kmcnt 0x0", NOP, "s_nop 0")],
     },
 }
 

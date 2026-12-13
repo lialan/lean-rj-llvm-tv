@@ -91,6 +91,9 @@ import RjLLVM.Refinement.Deterministic
 import RjLLVM.Refinement.Observation
 import RjLLVM.Refinement.Refines
 import RjLLVM.Tactic
+import RjLLVM.Timing.Check
+import RjLLVM.Timing.DecodeEffects
+import RjLLVM.Timing.Table
 import RjLLVM.TV1
 import RjLLVM.Certificates.Add3Kernel
 import RjLLVM.Certificates.Add3KernelO0
