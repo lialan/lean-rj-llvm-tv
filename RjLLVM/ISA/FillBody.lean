@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
-import RjLLVM.ISA.LaneProg
+import RjIsa.Logic.Cdna5.Lift.LaneProg
 import RjLLVM.Fill.Code
 import RjIsa.Logic.Cdna5.Auto.Vint
 import RjIsa.Logic.Cdna5.Auto.Tactic
@@ -11,7 +11,7 @@ import RjLLVM.ISA.FillRegs
 `bodyCode` placed at any `b`: `s_load_b96 s[0:2], s[0:1], 0x0 nv`; `s_wait_kmcnt 0`;
 `v_mov_b32_e32 v1, s2`; `global_store_b32 v0, v1, s[0:1] scale_offset`.
 
-`bodyProg` is its program (`RjLLVM.ISA.LProg`); `bodyProg_ok` covers the code. `body_reach`: from
+`bodyProg` is its program (`RjIsa.Logic.Cdna5.Lift.LProg`); `bodyProg_ok` covers the code. `body_reach`: from
 the run invariant `MInv` at `b`, with the counters `w0` satisfying the wait (`s_wait_kmcnt 0`)
 and the accesses completing, the machine region reaches its exit `u`, where
 
@@ -32,7 +32,7 @@ and all 32 lanes in EXEC.
 
 The per-lane store needs its EXEC lanes to ascend (`LaneAsc`, `hasc` of `body_reach`); for
 `v0[l] = l` it holds (`laneAsc_ids`). Lanes out of order or overlapping take paths of the
-coalescer (`Lanes.reorderedRuns`) that `RjLLVM.ISA.LaneStore` does not cover.
+coalescer (`Lanes.reorderedRuns`) that `RjIsa.Logic.Cdna5.Lift.LaneStore` does not cover.
 -/
 
 set_option maxRecDepth 100000
@@ -44,6 +44,7 @@ open RjIsa RjIsa.Machine RjIsa.Exec RjIsa.Mem RjIsa.Logic RjIsa.Logic.Cdna5 RjIs
 open RjIsa.Logic.Cdna5.MemLift hiding cfg
 open RjIsa.Verify.MachineMem (DataOk)
 open RjLLVM.ISA
+open RjIsa.Logic.Cdna5.Lift
 
 -- The launch's register counts (`fillRegs`: 128 SGPRs, 16 VGPRs).
 attribute [local instance high] RjLLVM.ISA.fillRegs

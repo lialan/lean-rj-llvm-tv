@@ -45,7 +45,7 @@ open RjLLVM.LLVM.Add3K (SeqRun bufOf outV Bases kernel_source)
 open RjLLVM.LLVM.Fill (ofBits valByte valByte_eq_ofBits)
 open RjLLVM.Certificates.Fill (srcBytes srcBytes_get)
 open RjLLVM.Fill (dwordByte wordOf_of_nat)
-open RjLLVM.ISA (noExit mstep)
+open RjIsa.Logic.Cdna5.Lift (noExit mstep)
 
 set_option warn.classDefReducibility false
 attribute [local instance high] RjLLVM.ISA.fillRegs

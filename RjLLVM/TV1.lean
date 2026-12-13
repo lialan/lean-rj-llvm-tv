@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
-import RjLLVM.ISA.RegionSummary
+import RjIsa.Logic.Cdna5.Lift.RegionSummary
 import RjLLVM.LLVM.Definedness
 import RjLLVM.Contract
 import RjIsa.Logic.Cdna5.Auto.Tactic
@@ -37,7 +37,7 @@ equivalence observes only `rd`, so the frame of the other region is a separate o
 namespace RjLLVM
 
 open RjIsa RjIsa.Logic RjIsa.Logic.Cdna5 RjIsa.Logic.Examples.Cdna5 RjIsa.Logic.Cdna5.Auto
-open LeanNanoLlvm.Semantics RjLLVM.LLVM RjLLVM.ISA
+open LeanNanoLlvm.Semantics RjLLVM.LLVM RjIsa.Logic.Cdna5.Lift
 
 /-- The logical input of a TV1 result: a wave and an LLVM memory. -/
 def tv1Contract (T : List WaitTarget) : Contract (WaveState cfg × MemoryState) where

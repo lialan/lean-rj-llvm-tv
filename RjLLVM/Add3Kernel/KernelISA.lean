@@ -31,6 +31,7 @@ open RjIsa.Logic.Examples.Cdna5 (Ready execOf)
 open RjIsa.Logic.Cdna5.MemLift (MInv AccessOk Bytes smemAddr wordOf wordAt_eq)
 open RjIsa.Verify.MachineMem (Scripted DataOk)
 open RjLLVM.ISA
+open RjIsa.Logic.Cdna5.Lift
 open RjLLVM.Fill (loaded_sub wordOf_of_nat kernAddr_eq dwordByte)
 
 attribute [local instance high] RjLLVM.ISA.fillRegs

@@ -7,7 +7,7 @@ import RjLLVM.Add3KernelO0.Code
 # `add3_i32` at `-O0`: the instructions of the body region
 
 Each instruction of `RjLLVM.Add3KernelO0.bodyCode` (at any placement `b`) in the form the
-run-invariant steps of `RjLLVM.ISA.LaneLoad` take, closed by evaluation of the decoder and the
+run-invariant steps of `RjIsa.Logic.Cdna5.Lift.LaneLoad` take, closed by evaluation of the decoder and the
 bodies:
 
 | Word | Instruction | Lemma |
@@ -29,7 +29,7 @@ bodies:
 ## `s_mov_b64 s[2:3], s[0:1]`
 
 Class 2 (`s_mov_b64`) is in `Step.Cdna5.misalignedClasses`, so it is not `Auto.PlainAlu`; its
-encoding (even SGPR pairs) sets no static diagnostic, and `RjLLVM.ISA.step_body` issues it (as
+encoding (even SGPR pairs) sets no static diagnostic, and `RjIsa.Logic.Cdna5.Lift.step_body` issues it (as
 `s_mov_b64 s[64:65], 0` of the prologue, `RjLLVM.Fill.mov_step`). Its body is the generated SALU
 body `sMovB64Sop1` (`rj_arith_s_mov_b64`): it reads the pair `s[0:1]` as `pack s1 s0`
 (`mov_reads`), the entry returns that word (`mov_mirror`), and the 64-bit write puts its low half
@@ -40,7 +40,7 @@ into `s2` and its high half into `s3` (`mov_writes`); `mov_raw` is the run of th
 Class 173 (`s_wait_xcnt`) is a `PlainAlu` class whose generated body is empty
 (`RjIsa.Exec.Gen.Cdna5.Sctrl.sWaitXcntSopp`: `done []`, upstream `(void)wf`): the model issues it
 as a no-op and installs no wait target. In this model every memory instruction completes at its
-issue (`RjLLVM.ISA.LaneLoad`, `RjIsa.Logic.Cdna5.MemLift.machine_step_sload`), so no transfer is
+issue (`RjIsa.Logic.Cdna5.Lift.LaneLoad`, `RjIsa.Logic.Cdna5.MemLift.machine_step_sload`), so no transfer is
 in flight at the wait.
 -/
 
@@ -52,6 +52,7 @@ open RjIsa RjIsa.Machine RjIsa.Exec RjIsa.Mem RjIsa.Logic RjIsa.Logic.Cdna5 RjIs
   RjIsa.Logic.Cdna5.Auto
 open RjIsa.Logic.Cdna5.MemLift hiding cfg
 open RjLLVM.ISA
+open RjIsa.Logic.Cdna5.Lift
 
 -- The launch's register counts: the `-O0` descriptor gives those of `fill_i32` (`fillRegs`:
 -- 128 SGPRs, 16 VGPRs).

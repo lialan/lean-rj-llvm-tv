@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT
 import RjLLVM.Add3KernelO0.Inputs
-import RjLLVM.ISA.LaunchImage
+import RjIsa.Logic.Cdna5.Lift.LaunchImage
 import RjLLVM.Tactic
 
 /-!
@@ -28,7 +28,7 @@ list of its bytes, and the section headers are at the end of the 3,688-byte file
 
 namespace RjLLVM.Add3KernelO0
 
-open RjIsa RjIsa.Launch RjLLVM.ISA
+open RjIsa RjIsa.Launch RjIsa.Logic.Cdna5.Lift
 open RjLLVM.Add3Kernel (codeBase)
 
 set_option maxRecDepth 100000

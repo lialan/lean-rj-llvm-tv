@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
-import RjLLVM.ISA.LaneLoad
+import RjIsa.Logic.Cdna5.Lift.LaneLoad
 import RjLLVM.Add3Kernel.Code
 import RjLLVM.ISA.FillBody
 import RjIsa.Logic.Cdna5.Auto.Ternary
@@ -10,7 +10,7 @@ import RjIsa.Logic.Cdna5.Auto.Closer
 # `add3_i32`: the instructions of the body region
 
 Each instruction of `bodyCode` (at any placement `b`) in the form the run-invariant steps of
-`RjLLVM.ISA.LaneLoad` take, closed by evaluation of the decoder and the bodies:
+`RjIsa.Logic.Cdna5.Lift.LaneLoad` take, closed by evaluation of the decoder and the bodies:
 
 | Word | Instruction | Lemma |
 |---|---|---|
@@ -33,6 +33,7 @@ open RjIsa RjIsa.Machine RjIsa.Exec RjIsa.Mem RjIsa.Logic RjIsa.Logic.Cdna5 RjIs
   RjIsa.Logic.Cdna5.Auto
 open RjIsa.Logic.Cdna5.MemLift hiding cfg
 open RjLLVM.ISA
+open RjIsa.Logic.Cdna5.Lift
 
 -- The launch's register counts: `add3_i32`'s descriptor gives those of `fill_i32` (`fillRegs`:
 -- 128 SGPRs, 16 VGPRs).

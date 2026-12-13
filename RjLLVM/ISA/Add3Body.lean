@@ -9,7 +9,7 @@ import RjLLVM.ISA.Add3Insts
 `s_wait_loadcnt 0`; `v_add3_u32 v1, v2, v1, v3`; `global_store_b32 v0, v1, s[4:5] scale_offset`.
 
 `st1` .. `st8`, `bodyExit` are the waves after each instruction. `body_reach` chains the
-run-invariant steps of `RjLLVM.ISA.LaneLoad` (`minv_sload`, `minv_alu`, `minv_lload`,
+run-invariant steps of `RjIsa.Logic.Cdna5.Lift.LaneLoad` (`minv_sload`, `minv_alu`, `minv_lload`,
 `minv_lstore`) over the nine instructions: the region reaches its exit with the wave
 `bodyExit s M` and the bytes `add3Mem M s` (each EXEC lane writes the four bytes of `sumHw M s l`
 at `bufPtr M s 0 l`). The loads read the entry bytes `M`: no store comes before them.
@@ -30,6 +30,7 @@ open RjIsa RjIsa.Machine RjIsa.Exec RjIsa.Mem RjIsa.Logic RjIsa.Logic.Cdna5 RjIs
 open RjIsa.Logic.Cdna5.MemLift hiding cfg
 open RjIsa.Verify.MachineMem (DataOk)
 open RjLLVM.ISA
+open RjIsa.Logic.Cdna5.Lift
 
 attribute [local instance high] RjLLVM.ISA.fillRegs
 set_option hygiene false in

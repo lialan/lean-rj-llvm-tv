@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT
 import RjLLVM.Fill.Code
-import RjLLVM.ISA.MachineSteps
-import RjLLVM.ISA.Compose
+import RjIsa.Logic.Cdna5.Lift.MachineSteps
+import RjIsa.Logic.Cdna5.Lift.Compose
 import RjLLVM.Tactic
 import RjIsa.Logic.Cdna5.Auto.Family
 import RjLLVM.ISA.FillRegs
@@ -52,6 +52,7 @@ open RjIsa.Logic.Examples.Cdna5 (Ready region execOf)
 open RjIsa.Logic.Cdna5.Auto (BodyOk bodyRun writesOf PlainW InstOk)
 open RjIsa.Operand (Write readLoc)
 open RjLLVM.ISA
+open RjIsa.Logic.Cdna5.Lift
 
 -- The launch's register counts (`fillRegs`: 128 SGPRs, 16 VGPRs).
 attribute [local instance high] RjLLVM.ISA.fillRegs

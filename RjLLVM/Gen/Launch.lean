@@ -43,6 +43,7 @@ the check `ObjFacts.specsOk`, not the theorem.
 namespace RjLLVM.Gen
 
 open RjIsa RjIsa.Launch RjIsa.Mem RjIsa.Machine RjLLVM.ISA
+open RjIsa.Logic.Cdna5.Lift
 open RjIsa.Verify.MachineMem (Scripted DataOk)
 open RjLLVM.Fill (ReadyOn)
 

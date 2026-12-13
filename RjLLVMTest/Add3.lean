@@ -31,7 +31,7 @@ set_option maxHeartbeats 4000000
 namespace RjLLVMTest.Add3
 
 open RjIsa RjIsa.Logic RjIsa.Logic.Cdna5 RjIsa.Logic.Examples.Cdna5 RjIsa.Logic.Cdna5.Auto
-open LeanNanoLlvm.Semantics RjLLVM RjLLVM.ISA RjLLVM.LLVM RjLLVM.LLVM.Add3
+open LeanNanoLlvm.Semantics RjLLVM RjIsa.Logic.Cdna5.Lift RjLLVM.LLVM RjLLVM.LLVM.Add3
 open RjIsa.Logic.Export.Cdna5.Auto.Corpus_add3_fold
 open RjIsa.Logic.Export.Cdna5.Auto.Gen.Corpus_add3_fold (oldCode newCode)
 

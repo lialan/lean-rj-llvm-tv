@@ -49,8 +49,8 @@ The parser runs at elaboration time (`ll_def%`); the kernel does not re-check it
 | `s_setreg_imm32_b32` (MODE), `s_mov_b64` | yes | yes | yes (`FillEdges`, the prologue) |
 | `global_prefetch_b8`, `v_nop`, `s_clause` | yes | yes | yes (`instOk_empty`) |
 | `s_load_b64`/`b96`/`b256 ... nv`, `s_wait_kmcnt` | yes | yes | yes (MemLift) |
-| `global_store_b32 ... scale_offset` | yes | yes | yes (`LaneStore`, per-lane addresses) |
-| `global_load_b32 ... scale_offset` | yes | yes | yes (`LaneLoad`, per-lane addresses, ascending lanes) |
+| `global_store_b32 ... scale_offset` | yes | yes | yes (lean-rj-isa `RjIsa/Logic/Cdna5/Lift/LaneStore.lean`, per-lane addresses) |
+| `global_load_b32 ... scale_offset` | yes | yes | yes (lean-rj-isa `RjIsa/Logic/Cdna5/Lift/LaneLoad.lean`, per-lane addresses, ascending lanes) |
 | `s_wait_loadcnt`, `s_clause` | yes | yes | yes (`Add3Insts`) |
 | `s_endpgm` | yes | yes | yes (`FillEdges`: the halt) |
 | `s_wait_xcnt` | yes | yes | yes (`instOk_empty`: the generated body is empty; only in `add3_i32_O0`) |

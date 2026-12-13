@@ -28,6 +28,7 @@ open RjIsa RjIsa.Machine RjIsa.Exec RjIsa.Mem RjIsa.Logic RjIsa.Logic.Cdna5
   RjIsa.Logic.Examples.Cdna5 RjIsa.Logic.Cdna5.Auto
 open RjIsa.Logic.Cdna5.MemLift hiding cfg
 open RjLLVM.ISA
+open RjIsa.Logic.Cdna5.Lift
 open RjLLVM.Fill (kernAddr kernAddr_eq dwordByte)
 open RjIsa.Verify.MachineMem (DataOk)
 

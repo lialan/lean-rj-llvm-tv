@@ -229,6 +229,7 @@ open RjIsa.Logic.Examples.Cdna5 (Ready execOf)
 open RjIsa.Logic.Cdna5.MemLift (MInv AccessOk Bytes wordOf)
 open RjIsa.Verify.MachineMem (DataOk)
 open RjLLVM.ISA
+open RjIsa.Logic.Cdna5.Lift
 open RjLLVM.Fill (dwordByte)
 
 attribute [local instance high] RjLLVM.ISA.fillRegs

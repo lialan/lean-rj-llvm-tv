@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT
 import RjLLVM.Fill.Inputs
-import RjLLVM.ISA.LaunchImage
+import RjIsa.Logic.Cdna5.Lift.LaunchImage
 import RjLLVM.Tactic
 
 /-!
@@ -25,7 +25,7 @@ one check is slow: about 2 minutes and 40 GB of memory with Lean v4.36.0. The ke
 
 namespace RjLLVM.Fill
 
-open RjIsa RjIsa.Launch RjLLVM.ISA
+open RjIsa RjIsa.Launch RjIsa.Logic.Cdna5.Lift
 
 set_option maxRecDepth 100000
 

@@ -22,6 +22,7 @@ namespace RjLLVM.Add3Kernel
 
 open RjIsa RjIsa.Exec RjIsa.Logic RjIsa.Logic.Cdna5 RjIsa.Machine
 open RjLLVM.ISA
+open RjIsa.Logic.Cdna5.Lift
 open RjLLVM.Fill (prologueWave EndPre prologue_reach end_reach)
 
 -- The launch's register counts: `add3_i32`'s descriptor gives those of `fill_i32` (`fillRegs`:

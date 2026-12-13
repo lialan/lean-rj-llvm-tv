@@ -1,11 +1,11 @@
 -- SPDX-License-Identifier: MIT
 -- Candidate for upstream lean-rj-isa.
-import RjLLVM.ISA.LaunchBuffers
+import RjIsa.Logic.Cdna5.Lift.LaunchBuffers
 
 /-!
 # Launch images: bytes and code pages for any list of segments
 
-`RjLLVM.ISA.LaunchImage` states the byte of an image one `Array.push` at a time. For a launch
+`RjIsa.Logic.Cdna5.Lift.LaunchImage` states the byte of an image one `Array.push` at a time. For a launch
 with any number of buffers these lemmas state it for the whole segment array:
 
 * `byte_of_unique`: when every segment that covers `a` has base `A` and bytes `b` (and one
@@ -19,7 +19,7 @@ with any number of buffers these lemmas state it for the whole segment array:
 
 namespace RjLLVM.Gen
 
-open RjIsa RjIsa.Launch RjLLVM.ISA
+open RjIsa RjIsa.Launch RjIsa.Logic.Cdna5.Lift
 
 /-- The search predicate of `LaunchImage.byte`. -/
 def coversB (a : Nat) (s : Segment) : Bool := s.base ≤ a && a < s.base + s.bytes.size

@@ -32,6 +32,7 @@ open RjIsa.Logic.Examples.Cdna5 (Ready execOf)
 open RjIsa.Logic.Cdna5.MemLift (MInv AccessOk Bytes smemAddr wordOf wordAt_eq)
 open RjIsa.Verify.MachineMem (Scripted DataOk)
 open RjLLVM.ISA
+open RjIsa.Logic.Cdna5.Lift
 open RjLLVM.Fill (loaded_sub wordOf_of_nat kernAddr_eq dwordByte)
 open RjLLVM.Add3Kernel (kernAddr argPtr kernargAddr Contract ptr_of_bytes toNat_ofNat_of_fits)
 

@@ -23,6 +23,7 @@ instead and reads the code object itself:
 namespace RjLLVM.Gen
 
 open RjIsa RjIsa.Launch RjLLVM.ISA
+open RjIsa.Logic.Cdna5.Lift
 
 /-- The end of the code window (`RjLLVM.Gen.ewInputs`). -/
 def ewCodeEnd : Nat := 0x20000

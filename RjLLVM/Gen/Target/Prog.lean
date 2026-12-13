@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
-import RjLLVM.ISA.LaneLoad
+import RjIsa.Logic.Cdna5.Lift.LaneLoad
 import RjLLVM.ISA.FillKernel
 import RjLLVM.Gen.Spec
 import RjIsa.Logic.Cdna5.Auto.Ternary
@@ -15,7 +15,7 @@ The body region of an elementwise kernel is a straight-line list of instructions
 VGPR offset, offset) and has
 
 * a fact `TI.Ok b code k`: the decoded instruction at word `k` of `code` issues as the
-  closed-form step of `RjLLVM.ISA.LaneLoad` (`LoadOk`, `InstOkW`, `LLoadAt`, `LStoreAt`); for a
+  closed-form step of `RjIsa.Logic.Cdna5.Lift.LaneLoad` (`LoadOk`, `InstOkW`, `LLoadAt`, `LStoreAt`); for a
   given body these facts are closed by evaluation (`RjLLVM.Gen.Target.Facts`, `tgt_facts`);
 * its wave and bytes after the step (`TI.wave`, `TI.mem`), and the run-time requirement of the
   step (`TI.Pre`: a satisfied wait, completing accesses, ascending lane addresses).
@@ -48,6 +48,7 @@ open RjIsa RjIsa.Machine RjIsa.Exec RjIsa.Mem RjIsa.Logic RjIsa.Logic.Cdna5
   RjIsa.Logic.Examples.Cdna5 RjIsa.Logic.Cdna5.Auto
 open RjIsa.Logic.Cdna5.MemLift hiding cfg
 open RjLLVM.ISA
+open RjIsa.Logic.Cdna5.Lift
 
 -- The launch's register counts (`fillRegs`: 128 SGPRs, 16 VGPRs).
 attribute [local instance high] RjLLVM.ISA.fillRegs
@@ -221,7 +222,7 @@ def movW (D S : Nat) (s : WaveState cfg) : List Operand.Write :=
 abbrev waitT (cls imm : Nat) : WaitTarget := Glue.Cdna5.ScalarCtrl.waitTarget cls imm
 
 /-- **The fact of an instruction**: its step at word `k` of `code` at `b`, in the form the
-run-invariant steps of `RjLLVM.ISA.LaneLoad` take. -/
+run-invariant steps of `RjIsa.Logic.Cdna5.Lift.LaneLoad` take. -/
 def TI.Ok (b : BitVec 64) (code : Array (BitVec 32)) (k : Nat) : TI → Prop
   | .sload _ n D cnt S off => LoadOk b code k n D cnt (sA S (off : Int))
   | .wait cls n imm => InstOkW b code k n wNone (some (waitT cls imm))
