@@ -28,3 +28,11 @@ name = "RjLLVMLint"
 name = "tvlint"
 root = "RjLLVMLint.Main"
 supportInterpreter = true
+
+[[lean_lib]]
+name = "RjLLVMCli"
+leanOptions = { autoImplicit = false }
+
+[[lean_exe]]
+name = "rjtv"
+root = "RjLLVMCli.Main"
