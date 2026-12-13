@@ -80,6 +80,11 @@ jobs:
     if: ${{ vars.RJTV_FULL_RUNNER != '' }}
     runs-on: ${{ fromJSON(vars.RJTV_FULL_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 600
+    env:
+      # Lake starts one `lean` per worker thread of its runtime; the default (one per core)
+      # ran 32 modules of up to 21 GB at once and exhausted 251 GB. Six at a time stays under
+      # the runner service's MemoryMax (180 GB, systemd drop-in on nod-rjtv).
+      LEAN_NUM_THREADS: "6"
     steps:
       - uses: actions/checkout@v4
         with:
