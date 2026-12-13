@@ -2,6 +2,7 @@
 import LeanNanoLlvm.Semantics.Exec.Soundness
 import LeanNanoLlvm.Semantics.DeterminismInstr
 import LeanNanoLlvm.Semantics.Behaviours
+import LeanNanoLlvm.Semantics.StepLemmas
 import RjLLVM.Tactic
 
 /-!
@@ -141,7 +142,78 @@ theorem DetOk.detHalts : ∀ {n : Nat} {c : Config} {v : RegisterValue} {m : Mem
       (fun o => ⟨by rw [(hind o).1, hev], by rw [(hind o).2]⟩) hs''
     exact ⟨h1.trans hev, erase_eq_of_running_or_halted h2 hrest.cfg⟩
 
+/-! ## Deterministic prefixes and hand-checked steps
 
+`DetTo n c d`: `n` interpreter steps from `c` reach `d`, each checked as in `DetOk`. It splits a
+run where one step cannot be checked by evaluation (a memory access at a symbolic address): the
+steps before it by `det_to`, that step by a lemma (`detHalts_store`), the rest by `det_ok`. -/
+
+/-- `n` checked interpreter steps from `c` reach `d`. -/
+def DetTo : Nat → Config → Config → Prop
+  | 0, c, d => c = d
+  | n + 1, c, d =>
+    isRunning c = true ∧ c.nextChoiceFree = true ∧
+    (∀ o, (execStep o c).1 = none ∧ (execStep o c).2.1 = (execStep default c).2.1) ∧
+    DetTo n (execStep default c).2.1 d
+
+theorem DetTo.detHalts {v : RegisterValue} {m : MemoryState} :
+    ∀ {n : Nat} {c d : Config}, Config.WellFormed c → DetTo n c d →
+      (Config.WellFormed d → DetHalts v m d) → DetHalts v m c
+  | 0, c, d, hwf, h, hd => by cases h; exact hd hwf
+  | n + 1, c, d, hwf, ⟨hrun, hcf, hind, hrest⟩, hd => by
+    obtain ⟨st, rfl⟩ : ∃ st, c = .running st := by
+      cases c <;> simp_all [isRunning]
+    have hs : Step (.running st) (execStep default (.running st)).1
+        (execStep default (.running st)).2.1 :=
+      execStep_sound (o' := (execStep default (.running st)).2.2) hwf rfl
+    have hev : (execStep default (.running st)).1 = none := (hind default).1
+    rw [hev] at hs
+    have hnext := DetTo.detHalts (Step.preserves_wf hwf hs) hrest hd
+    refine .step hs (fun ev c'' hs'' => ?_) hnext
+    obtain ⟨h1, h2⟩ := Step.det_of_exec hcf
+      (fun o => ⟨by rw [(hind o).1, hev], by rw [(hind o).2]⟩) hs''
+    exact ⟨h1.trans hev, erase_eq_of_running_or_halted h2 hnext.cases_cfg⟩
+
+/-- **A store step** at a pointer whose access `verifyMemAccess` accepts: the only step from
+`.running st` is silent and writes the value's bytes at the access's object and offset. -/
+theorem detHalts_store {v : RegisterValue} {m : MemoryState} {st : MachineState}
+    {frame : CallFrame} {callers : List CallFrame} {iid : AST.InstructionId}
+    {valTy : AST.LlvmType} {valExp : AST.Exp} {ptrTy : AST.LlvmType}
+    {ptrExp : AST.Exp} {align? : Option Nat} {rest : AST.Code}
+    {val : RegisterValue} {as : Nat} {p : Pointer} {mo : MemoryObject} {off : Nat}
+    (hf : st.frames = frame :: callers)
+    (hc : frame.remainingCode = (iid, .store valTy valExp ptrTy ptrExp align? false) :: rest)
+    (h1 : evalPureLeafExp? st.dataLayout st.config frame.registers st.memory valTy valExp =
+      some (.ok val))
+    (h2 : evalPureLeafExp? st.dataLayout st.config frame.registers st.memory ptrTy ptrExp =
+      some (.ok (.ptr as (.value p))))
+    (hver : st.memory.verifyMemAccess p (st.dataLayout.typeStoreSize valTy)
+      (align?.getD (st.dataLayout.typeABIAlign valTy)) true = .ok (mo, off))
+    (hwf : Config.WellFormed (.running st))
+    (hrest : Config.WellFormed (finishVoidInstr st frame callers rest
+        ((st.memory.bindWildcard p.prov mo.allocId).writeObjectBytes mo.allocId off
+          (valueToBytes st.dataLayout st.config val valTy))) →
+      DetHalts v m (finishVoidInstr st frame callers rest
+        ((st.memory.bindWildcard p.prov mo.allocId).writeObjectBytes mo.allocId off
+          (valueToBytes st.dataLayout st.config val valTy)))) :
+    DetHalts v m (.running st) := by
+  have hiff := Step.store_leaf_iff hf hc h1 h2
+  have hs : Step (.running st) none (finishVoidInstr st frame callers rest
+      ((st.memory.bindWildcard p.prov mo.allocId).writeObjectBytes mo.allocId off
+        (valueToBytes st.dataLayout st.config val valTy))) := by
+    rw [hiff, hver]
+    exact ⟨by simp, rfl⟩
+  refine .step hs (fun ev c'' hs'' => ?_) (hrest (Step.preserves_wf hwf hs))
+  have := (hiff ev c'').1 hs''
+  rw [hver] at this
+  obtain ⟨he, hc'⟩ := this
+  exact ⟨by simpa using he, hc'⟩
+
+/-- Prove `DetTo n c d` with `d` the configuration after `n` default interpreter steps. -/
+macro "det_to" : tactic => `(tactic| (
+  repeat refine ⟨by kernel_rfl, by kernel_rfl,
+    fun o => by cases o; exact ⟨by kernel_rfl, by kernel_rfl⟩, ?_⟩
+  rfl))
 
 /-- Prove `DetOk n c v m` by evaluating the interpreter on the (symbolic) configuration: each
 step's conjuncts by definitional unfolding, the oracle by cases. -/
