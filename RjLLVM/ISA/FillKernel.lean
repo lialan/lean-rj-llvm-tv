@@ -24,10 +24,16 @@ set_option maxRecDepth 100000
 namespace RjLLVM.Fill
 
 open RjIsa RjIsa.Machine RjIsa.Exec RjIsa.Mem RjIsa.Logic RjIsa.Logic.Cdna5
-open RjIsa.Logic.Examples.Cdna5 (cfg Ready execOf)
+open RjIsa.Logic.Examples.Cdna5 (Ready execOf)
 open RjIsa.Logic.Cdna5.MemLift (MInv AccessOk Bytes smemAddr)
 open RjIsa.Verify.MachineMem (DataOk)
 open RjLLVM.ISA
+
+-- Generic over the wave's register counts (`Gfx1250Regs`); the launch supplies its own.
+variable [Gfx1250Regs]
+set_option hygiene false in
+local notation "cfg" => WaveConfig.gfx1250R
+
 
 variable {inp : Inputs}
 

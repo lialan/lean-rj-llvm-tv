@@ -352,8 +352,14 @@ theorem machine_step_end (b : BitVec 64) {code : Array (BitVec 32)} {j n : Nat}
 
 section Cfg
 
-open RjIsa.Logic.Examples.Cdna5 (cfg Ready)
+open RjIsa.Logic.Examples.Cdna5 (Ready)
 open RjIsa.Logic.Cdna5.Auto (BodyOk bodyRun writesOf PlainW)
+
+-- Generic over the wave's register counts (`Gfx1250Regs`); the launch supplies its own.
+variable [Gfx1250Regs]
+set_option hygiene false in
+local notation "cfg" => WaveConfig.gfx1250R
+
 
 /-- **The plain body step outside `PlainAlu`.** `Auto.step_alu` with the pieces of `PlainAlu` as
 premises and `Step.Cdna5.staticUb i = []` in place of "not a misaligned class". -/

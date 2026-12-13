@@ -34,6 +34,12 @@ open RjIsa.Logic.Cdna5
 open RjIsa.Logic.Cdna5.MemLift
 open RjIsa.Verify.MachineMem (Scripted DataOk mem_lanesOf foldl_add_req)
 
+-- Generic over the wave's register counts (`Gfx1250Regs`); the launch supplies its own.
+variable [Gfx1250Regs]
+set_option hygiene false in
+local notation "cfg" => WaveConfig.gfx1250R
+
+
 variable {inp : Inputs}
 
 /-! ## The body -/
