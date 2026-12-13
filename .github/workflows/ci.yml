@@ -41,7 +41,11 @@ jobs:
         run: bash scripts/check_deps.sh
       - name: Upstream checks (lean-nano-llvm tests, LL suite; lean-rj-isa and lean-rj-arith with their linters)
         run: |
+          # The unexpander tests read `Tests/ll/*.ll` relative to the working directory, which
+          # is the repository root when the package is a dependency.
+          ln -sfn .lake/packages/lean-nano-llvm/Tests Tests
           lake build lean-nano-llvm/Tests lean-nano-llvm/lean-nano-llvm
+          rm Tests
           (cd .lake/packages/lean-nano-llvm && bash scripts/run_ll_tests.sh "$PWD/.lake/build/bin/lean-nano-llvm")
           lake build lean-rj-isa/RjIsa lean-rj-isa/isalint lean-rj-arith/RjArith lean-rj-arith/rjlint
           lake exe lean-rj-isa/isalint
