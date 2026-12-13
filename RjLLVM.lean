@@ -27,6 +27,12 @@ import RjLLVM.Gen.Source.Examples
 import RjLLVM.Gen.Source.Lane
 import RjLLVM.Gen.Source.Model
 import RjLLVM.Gen.Source.Steps
+import RjLLVM.Gen.Target
+import RjLLVM.Gen.Target.Analyze
+import RjLLVM.Gen.Target.Examples
+import RjLLVM.Gen.Target.Facts
+import RjLLVM.Gen.Target.Prog
+import RjLLVM.Gen.Target.Sound
 import RjLLVM.ISA.Add3Body
 import RjLLVM.ISA.Add3Edges
 import RjLLVM.ISA.Add3Insts
