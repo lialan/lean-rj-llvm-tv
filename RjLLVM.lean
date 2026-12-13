@@ -3,6 +3,7 @@ import RjLLVM.Fill.Code
 import RjLLVM.Fill.Inputs
 import RjLLVM.Fill.Launch
 import RjLLVM.Fill.KernelISA
+import RjLLVM.Certificates.Fill
 import RjLLVM.Fill.Object
 import RjLLVM.Fill.Parse
 import RjLLVM.ISA.Compose
