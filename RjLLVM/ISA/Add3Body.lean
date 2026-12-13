@@ -1,6 +1,26 @@
 -- SPDX-License-Identifier: MIT
 import RjLLVM.ISA.Add3Insts
 
+/-!
+# `add3_i32`: the machine run of the body region
+
+`bodyCode` placed at any `b`: `s_load_b256 s[4:11], s[0:1], 0x0 nv`; `s_wait_kmcnt 0`;
+`s_clause 2`; three `global_load_b32 v1/v2/v3, v0, s[6:7]/s[8:9]/s[10:11] scale_offset`;
+`s_wait_loadcnt 0`; `v_add3_u32 v1, v2, v1, v3`; `global_store_b32 v0, v1, s[4:5] scale_offset`.
+
+`st1` .. `st8`, `bodyExit` are the waves after each instruction. `body_reach` chains the
+run-invariant steps of `RjLLVM.ISA.LaneLoad` (`minv_sload`, `minv_alu`, `minv_lload`,
+`minv_lstore`) over the nine instructions: the region reaches its exit with the wave
+`bodyExit s M` and the bytes `add3Mem M s` (each EXEC lane writes the four bytes of `sumHw M s l`
+at `bufPtr M s 0 l`). The loads read the entry bytes `M`: no store comes before them.
+
+* `argPtr M s i`: the kernarg pointer `i` (`d`, `a`, `b`, `c`), the 64-bit word at
+  `kernAddr s + 8 i`; `bufPtr M s i l = argPtr M s i + sext(v0[l]) * 4`.
+* `sumHw M s l`: the value of `v_add3_u32 v1, v2, v1, v3` on lane `l`, in the hardware's operand
+  order `b + a + c` (`sumHw_eq`); `sumHw_eq_abc`: the same in the order `a + b + c`.
+* `body_reach_ids`: the corollary for `v0[l] = l` and all 32 lanes in EXEC.
+-/
+
 set_option maxRecDepth 100000
 
 namespace RjLLVM.Add3Kernel

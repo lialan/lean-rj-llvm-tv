@@ -27,6 +27,9 @@ counters that are already zero.
   EXEC lane, the writes `lloadW` (`Logic.Examples.Cdna5.vWrites`).
 * `memIssue_lload`, `machine_step_lload`: the memory issue and the machine step: the wave is
   `issuePost s (lloadW ..) n`, the bytes, the layout and the script stay.
+* `reach_step`, `reach_end`, `minv_alu`, `minv_sload`, `minv_lstore`, `minv_lload`: one machine
+  step of a region keeps the run invariant `MInv` (an ALU issue or a satisfied wait, a scalar
+  load, a per-lane store, a per-lane load); a region proof chains them by hand.
 
 As for the store, the lanes must ascend (`LaneAsc`): the coalescer then takes the lane-ordered
 path. Other lane orders take the reordered paths of `Lanes.coalescedRuns`, which this file does
