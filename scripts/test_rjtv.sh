@@ -112,6 +112,51 @@ if ! grep -q '"profile": "checked-sync"' "$tmp/i1/result.json" \
   fails=$((fails + 1))
 fi
 
+# (j) The checked module (RjLLVM.CheckedModule, RjLLVM.AttrPolicy): mutations of fill_i32's
+# input.ll through `rjtv contract`. Each one is outside the supported class (UNKNOWN), has
+# undefined behaviour (UNKNOWN), or contradicts the contract (INVALID INPUT); an extra unused
+# declaration is harmless and gives the same canonical contract.
+python3 - "$fill/input.ll" "$tmp" <<'EOF'
+import sys
+src, d = open(sys.argv[1]).read(), sys.argv[2]
+def mut(name, old, new, extra=""):
+    assert old in src, (name, old)
+    open(f"{d}/{name}.ll", "w").write(src.replace(old, new, 1) + extra)
+mut("j_ordinary", "define amdgpu_kernel void @fill_i32", "define void @fill_i32")
+mut("j_group_conflict", "local_unnamed_addr #1 {", "local_unnamed_addr #1 #2 {",
+    'attributes #2 = { "target-cpu"="gfx950" }\n')
+mut("j_wrong_cpu", '"amdgpu-no-wwm" "target-cpu"="gfx1250"', '"amdgpu-no-wwm" "target-cpu"="gfx1200"')
+mut("j_wrong_decl", "range(i32 0, 1024) i32 @llvm.amdgcn.workitem.id.x()",
+    "range(i32 0, 16) i32 @llvm.amdgcn.workitem.id.x()")
+mut("j_store_metadata", "store i32 %value, ptr addrspace(1) %p, align 4",
+    "store i32 %value, ptr addrspace(1) %p, align 4, !nontemporal !2", "!2 = !{i32 1}\n")
+mut("j_readonly_store", "nofree writeonly captures(none) %out", "nofree readonly captures(none) %out")
+mut("j_range_param", "i32 %value)", "i32 range(i32 0, 10) %value)")
+mut("j_extra_decl", "attributes #0", "declare i32 @helper(i32)\n\nattributes #0")
+EOF
+expect j_ordinary 2 - - contract --source "$tmp/j_ordinary.ll" --kernel fill_i32
+expect j_add3_fn 2 - - contract --source fixtures/add3_fn/input.ll --kernel add3
+expect j_group_conflict 3 - - contract --source "$tmp/j_group_conflict.ll" --kernel fill_i32
+expect j_wrong_cpu 3 - - contract --source "$tmp/j_wrong_cpu.ll" --kernel fill_i32
+expect j_wrong_decl 2 - - contract --source "$tmp/j_wrong_decl.ll" --kernel fill_i32
+expect j_store_metadata 2 - - contract --source "$tmp/j_store_metadata.ll" --kernel fill_i32
+expect j_readonly_store 2 - - contract --source "$tmp/j_readonly_store.ll" --kernel fill_i32
+expect j_range_param 2 - - contract --source "$tmp/j_range_param.ll" --kernel fill_i32
+expect j_extra_decl 0 - - contract --source "$tmp/j_extra_decl.ll" --kernel fill_i32
+for c in "ordinary:ordinary function" "group_conflict:conflicting attributes" \
+    "wrong_cpu:target-cpu" "wrong_decl:range(i32 0, 16)" "store_metadata:!nontemporal" \
+    "readonly_store:readonly" "range_param:range(i32 0, 10)"; do
+  if ! grep -qF "${c#*:}" "$tmp/j_${c%%:*}.log"; then
+    echo "FAIL j_${c%%:*}: the reason does not name ${c#*:}"; fails=$((fails + 1))
+  fi
+done
+grep -q "sourceUndefined" "$tmp/j_readonly_store.log" ||
+  { echo "FAIL j_readonly_store: not sourceUndefined"; fails=$((fails + 1)); }
+"$rjtv" contract --source "$fill/input.ll" --kernel fill_i32 >"$tmp/fill_contract.json" 2>&1
+if ! cmp -s "$tmp/fill_contract.json" "$tmp/j_extra_decl.log"; then
+  echo "FAIL j_extra_decl: the contract differs from fill_i32's"; fails=$((fails + 1))
+fi
+
 # The cases below run Lean on the certificate modules: the registry modules must be built
 # (`lake build`, 40 to 63 GB, docs/support.md), the generated one needs about 25 GB.
 # RJTV_TEST_NO_PROOF=1 skips them (the GitHub-hosted CI job).

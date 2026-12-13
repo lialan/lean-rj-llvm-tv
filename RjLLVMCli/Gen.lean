@@ -14,8 +14,10 @@ import RjLLVMCli.Verdict
 For a kernel without a hand-written certificate (`RjLLVMCli.Registry`), `rjtv prove` writes the
 certificate modules from fixed templates. No step needs a person or a search:
 
-1. `kernelOf` and `srcAnalyze` (compiled) find the kernel in the source and compute its
-   specification `sp : EWSpec`. No specification: UNKNOWN (`unsupportedSource`).
+1. `kernelOf` builds the checked module (`RjLLVM.CheckedModule`: the raw-text attribute policy,
+   the entry, the target, the declarations, the parse, `srcAnalyze`, `srcAccesses`) and gives the
+   specification `sp : EWSpec`. A module outside the class: UNKNOWN (`unsupportedSource`,
+   `sourceUndefined`) or INVALID INPUT, with the reason.
 2. `scripts/gen_ew_launch.py --generate` writes the launch modules of the code object
    (`RjTV.Gen.Kernel.{Hsaco,Parse,Note,Launch}`) and `meta.json` (kernel name, body words). A
    code object outside the class: UNKNOWN (`unsupportedTarget`).
@@ -81,15 +83,12 @@ def TgtResult.toLean (r : TgtResult) : String :=
 
 /-! ## The analyses -/
 
-/-- The kernel's specification, or the reason there is none. -/
+/-- The kernel's specification, or the reason there is none. The checked module
+(`RjLLVM.CheckedModule.check`) gives the entry, the parameter layout and the specification
+(`srcAnalyze`); a module outside the class is UNKNOWN or INVALID INPUT with its reason. -/
 def analyzeSource (source kernel : String) : Except Verdict (Kernel × EWSpec) := do
-  let k ← match kernelOf source kernel with
-    | .ok k => pure k
-    | .error e => throw (.unknown (.unsupportedSource s!"the source: {e}"))
-  match RjLLVM.Gen.Source.srcAnalyze k.defn k.dataLayout with
-  | some sp => return (k, sp)
-  | none => throw (.unknown (.unsupportedSource
-      s!"@{kernel} is not an elementwise kernel of the supported class (docs/support.md)"))
+  let k ← kernelOf source kernel
+  return (k, k.checked.spec)
 
 /-- The machine result of the body, or the reason there is none. -/
 def analyzeTarget (sp : EWSpec) (body : Array (BitVec 32)) : Except Verdict TgtResult :=
@@ -277,6 +276,6 @@ def generate (root dir : System.FilePath) (kernel : String) : IO (Except Verdict
 
 /-- The canonical contract of the generated certificate, as text. -/
 def genContract (kernel : String) (k : Kernel) (sp : EWSpec) : String :=
-  ewContract kernel k.paramNames sp
+  ewContract kernel k.paramNames sp k.checked.accesses
 
 end RjLLVMCli

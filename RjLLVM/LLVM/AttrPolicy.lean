@@ -1,0 +1,312 @@
+-- SPDX-License-Identifier: MIT
+import RjLLVM.LLVM.Manifest
+import RjLLVM.LLVM.SourceGate
+
+/-!
+# The attribute policy: every attribute and field of the supported class
+
+Every attribute, flag, metadata kind and module field that the manifest
+(`RjLLVM.Manifest.ofText`) finds gets one class:
+
+* `modelled`: the semantics that the proofs use (lean-nano-llvm and `srcAnalyze`) covers it, or
+  a theorem about the analysed kernel proves it (`lane_detHalts`, `full_source_defined`);
+* `contract`: the contract establishes it for every input (`SrcBases`, the input domain);
+* `irrelevant`: it does not change the observation (the bytes of the buffers at the end):
+  `projection_refines_full` covers the full module for any such field;
+* `rejected`: the class does not accept it;
+* `unknown`: not classified. The checked module gives UNKNOWN.
+
+An accepted class may carry obligations (`Obligation`): conditions on the kernel's actual
+accesses, calls, declarations and the contract that `RjLLVM.CheckedModule` discharges. A
+`readonly` parameter, for example, is accepted only if the kernel stores nothing through it
+(`noStore`): the presence of the attribute in a list is not enough.
+
+The table (`classify`) covers the fields of the fixtures (`fixtures/*/input.ll`) and the plan's
+list: `readonly`/`writeonly`, `noalias`, `memory(...)`, `noundef`, `range`, `align`, `inbounds`,
+`nneg`, the arithmetic flags, `volatile`/`atomic`, `nofree`, `captures`, `mustprogress`/
+`willreturn`/`nosync`/`nounwind`/`norecurse`, `target-cpu`/`target-features`, the `amdgpu-no-*`
+hints, and `range(i32 0, 1024)` on the declaration of `llvm.amdgcn.workitem.id.x`.
+-/
+
+namespace RjLLVM.AttrPolicy
+
+/-- Where an attribute or field is. -/
+inductive Pos where
+  /-- A function attribute of the kernel (attribute group or inline). -/
+  | kernelFn
+  /-- A parameter attribute of the kernel. -/
+  | kernelParam (k : Nat)
+  /-- A token before the kernel's return type (linkage, calling convention, return attribute). -/
+  | kernelPre
+  /-- A token after the kernel's parameter list. -/
+  | kernelPost
+  /-- A function attribute of the declaration of the work-item intrinsic. -/
+  | widFn
+  /-- A return attribute of the declaration of the work-item intrinsic. -/
+  | widRet
+  /-- An attribute of a call site in the kernel. -/
+  | callSite
+  /-- A flag or keyword of an instruction of the kernel (`opcode` given). -/
+  | instFlag (opcode : String)
+  /-- A metadata attachment of an instruction of the kernel. -/
+  | metadata
+  deriving DecidableEq, Repr
+
+/-- The memory-effect permission of `memory(...)` for argument memory. -/
+inductive MemPerm where
+  | none
+  | read
+  | write
+  | readwrite
+  deriving DecidableEq, Repr
+
+def MemPerm.allowsRead : MemPerm → Bool
+  | .read | .readwrite => true
+  | _ => false
+
+def MemPerm.allowsWrite : MemPerm → Bool
+  | .write | .readwrite => true
+  | _ => false
+
+def MemPerm.parse? : String → Option MemPerm
+  | "none" => some .none
+  | "read" => some .read
+  | "write" => some .write
+  | "readwrite" => some .readwrite
+  | _ => none
+
+/-- The argument-memory permission of `memory(<spec>)`: the `argmem:` entry, else the default
+entry (the one without a location), else `none`. `none` if the text does not parse. -/
+def memArgPerm? (attr : String) : Option MemPerm := do
+  let inner ← (Manifest.after? attr "memory(")
+  let inner := Manifest.before inner ")"
+  let entries := (inner.splitOn ",").map Manifest.trim
+  let mut dflt : MemPerm := .none
+  let mut arg : Option MemPerm := Option.none
+  for e in entries do
+    match e.splitOn ":" with
+    | [p] => dflt ← MemPerm.parse? (Manifest.trim p)
+    | [loc, p] =>
+      let pm ← MemPerm.parse? (Manifest.trim p)
+      let loc := Manifest.trim loc
+      if loc == "argmem" then arg := some pm
+      else if loc == "inaccessiblemem" || loc == "errnomem" || loc == "target_mem0" ||
+          loc == "target_mem1" || loc == "other" then pure ()
+      else failure
+    | _ => failure
+  pure (arg.getD dflt)
+
+/-- A condition that the checked module must discharge before it accepts an attribute. -/
+inductive Obligation where
+  /-- The kernel stores nothing through pointer parameter `k` (`readonly`). -/
+  | noStore (k : Nat)
+  /-- The kernel loads nothing through pointer parameter `k` (`writeonly`). -/
+  | noLoad (k : Nat)
+  /-- The kernel's accesses (all through pointer parameters) are within `memory(...)`. -/
+  | memArg (p : MemPerm)
+  /-- The kernel calls no function and no intrinsic other than
+  `llvm.amdgcn.workitem.id.x`. -/
+  | onlyWid
+  /-- The kernel does not call `llvm.amdgcn.<intrinsic>`. -/
+  | noCall (intrinsic : String)
+  /-- `4 % a = 0`: the contract's 4-byte alignment gives `align a`. -/
+  | alignDvd4 (a : Nat)
+  /-- `n ≤ 128`: the contract's 128-byte buffer gives `dereferenceable(n)`. -/
+  | derefLe128 (n : Nat)
+  /-- `range(i32 lo, hi)` contains every work-item ID of the launch (0 to 31). -/
+  | rangeLanes (lo hi : Int)
+  /-- The value of `"target-cpu"` is the contract's device (`gfx1250`). -/
+  | targetCpu (v : String)
+  /-- The value of `"target-features"` gives Wave32. -/
+  | targetFeatures (v : String)
+  /-- The parameter is a pointer (`ptr addrspace(1)`). -/
+  | isPtr (k : Nat)
+  deriving DecidableEq, Repr
+
+/-- The class of an accepted field. -/
+inductive Cls where
+  | modelled
+  | contract
+  | irrelevant
+  deriving DecidableEq, Repr
+
+def Cls.name : Cls → String
+  | .modelled => "modelled"
+  | .contract => "proved by the contract"
+  | .irrelevant => "proved irrelevant to the observation"
+
+/-- The decision of the policy for one field. -/
+inductive Decision where
+  | accept (c : Cls) (obl : List Obligation) (why : String)
+  | rejected (why : String)
+  | unknown (why : String)
+  deriving DecidableEq, Repr
+
+/-! ## The table -/
+
+/-- The `amdgpu-no-*` hints of AMDGPUUsage that state that the function does not use a feature
+other than an intrinsic of `SourceGate.hintTable`. The class uses none of these features: its
+only call is the work-item intrinsic. -/
+def featureHints : List String :=
+  ["amdgpu-no-completion-action", "amdgpu-no-default-queue", "amdgpu-no-flat-scratch-init",
+   "amdgpu-no-heap-ptr", "amdgpu-no-hostcall-ptr", "amdgpu-no-lds-dma",
+   "amdgpu-no-multigrid-sync-arg", "amdgpu-no-wwm"]
+
+/-- A function attribute that describes what the kernel does and that the class has. -/
+def classifyFnWord (pos : Pos) (a : String) : Decision :=
+  match a with
+  | "mustprogress" | "willreturn" =>
+    .accept .modelled [] "every work-item halts (lane_detHalts, full_source_defined)"
+  | "nofree" | "nosync" | "nounwind" | "norecurse" | "nocallback" =>
+    .accept .modelled [.onlyWid] "the kernel's only call is llvm.amdgcn.workitem.id.x: no free, \
+no synchronisation, no unwinding, no recursion, no callback"
+  | "speculatable" =>
+    if pos == .widFn then .accept .modelled [] "the intrinsic has no side effect and no UB \
+(the semantics evaluates it as the work-item ID)"
+    else .unknown "speculatable on a definition"
+  | _ =>
+    if a.startsWith "memory(" then
+      match memArgPerm? a with
+      | some p =>
+        if pos == .widFn then
+          if p == .none then .accept .modelled [] "the intrinsic reads no memory"
+          else .unknown s!"{a} on the work-item intrinsic"
+        else .accept .modelled [.memArg p] "checked against the kernel's accesses (argument \
+memory only)"
+      | none => .unknown s!"the memory effects {a} do not parse"
+    else .unknown s!"the function attribute {a}"
+
+/-- A quoted function attribute `"key"[="value"]`. -/
+def classifyQuoted (pos : Pos) (key : String) (val : Option String) : Decision :=
+  match key, val with
+  | "target-cpu", some v => .accept .contract [.targetCpu v] "the contract's device is gfx1250"
+  | "target-features", some v => .accept .contract [.targetFeatures v] "the contract's wave size \
+is 32"
+  | k, none =>
+    if pos == .kernelFn then
+      match (SourceGate.hintTable.find? (·.2 == k)) with
+      | some (intr, _) => .accept .irrelevant [.noCall intr] s!"the kernel does not call \
+llvm.amdgcn.{intr} (else undefined behaviour: SourceGate)"
+      | none =>
+        if featureHints.contains k then .accept .irrelevant [.onlyWid] "the kernel uses no \
+such feature (its only call is llvm.amdgcn.workitem.id.x)"
+        else .unknown s!"the attribute \"{k}\""
+    else .unknown s!"the attribute \"{k}\" on a declaration"
+  | k, some v => .unknown s!"the attribute \"{k}\"=\"{v}\""
+
+/-- The number in `name(N)`. -/
+def argNat? (a pre : String) : Option Nat := do
+  let r ← Manifest.after? a pre
+  (Manifest.before r ")").toNat?
+
+/-- `range(i32 lo, hi)` → `(lo, hi)`. -/
+def rangeArgs? (a : String) : Option (Int × Int) := do
+  let r ← Manifest.after? a "range(i32 "
+  let r := Manifest.before r ")"
+  match (r.splitOn ",").map Manifest.trim with
+  | [lo, hi] => pure (← lo.toInt?, ← hi.toInt?)
+  | _ => none
+
+/-- A parameter attribute of the kernel, for parameter `k`. -/
+def classifyParam (k : Nat) (a : String) : Decision :=
+  match a with
+  | "noalias" => .accept .contract [] "the contract makes the buffers pairwise disjoint and the \
+kernel reaches memory only through its parameters"
+  | "noundef" => .accept .contract [] "the contract gives a defined value to every argument"
+  | "nonnull" => .accept .contract [.isPtr k] "the contract makes every buffer non-null"
+  | "readonly" => .accept .modelled [.isPtr k, .noStore k] "checked against the kernel's stores"
+  | "writeonly" => .accept .modelled [.isPtr k, .noLoad k] "checked against the kernel's loads"
+  | "nofree" => .accept .modelled [.onlyWid] "the kernel frees nothing (no call but the \
+work-item intrinsic)"
+  | "nocapture" => .accept .modelled [] "the kernel stores only i32 values and returns void: no \
+pointer escapes"
+  | _ =>
+    if a.startsWith "captures(" then
+      .accept .modelled [] "the kernel stores only i32 values and returns void: no pointer escapes"
+    else if a.startsWith "align " then
+      match (a.drop 6).toString.toNat? with
+      | some n => .accept .contract [.isPtr k, .alignDvd4 n] "the contract aligns every buffer to \
+4 bytes"
+      | none => .unknown s!"the parameter attribute {a}"
+    else if a.startsWith "dereferenceable_or_null(" then
+      match argNat? a "dereferenceable_or_null(" with
+      | some n => .accept .contract [.isPtr k, .derefLe128 n] "the contract gives 128-byte buffers"
+      | none => .unknown s!"the parameter attribute {a}"
+    else if a.startsWith "dereferenceable(" then
+      match argNat? a "dereferenceable(" with
+      | some n => .accept .contract [.isPtr k, .derefLe128 n] "the contract gives 128-byte buffers"
+      | none => .unknown s!"the parameter attribute {a}"
+    else if a.startsWith "range(" then
+      .rejected s!"{a} on parameter {k}: the contract does not restrict the scalar arguments"
+    else .unknown s!"the parameter attribute {a}"
+
+/-- A return attribute of the declaration of `llvm.amdgcn.workitem.id.x`. -/
+def classifyWidRet (a : String) : Decision :=
+  if a == "noundef" then .accept .modelled [] "the work-item ID is a defined value"
+  else if a.startsWith "range(" then
+    match rangeArgs? a with
+    | some (lo, hi) => .accept .contract [.rangeLanes lo hi] "the contract launches the \
+work-items 0 to 31 (full_source_defined: declRetOk)"
+    | none => .unknown s!"the return attribute {a}"
+  else .unknown s!"the return attribute {a} of llvm.amdgcn.workitem.id.x"
+
+/-- A token before the kernel's return type. -/
+def classifyKernelPre (a : String) : Decision :=
+  match a with
+  | "amdgpu_kernel" => .accept .modelled [] "the entry is an AMDGPU kernel"
+  | "dso_local" => .accept .irrelevant [] "symbol visibility in the linked image"
+  | _ => .unknown s!"{a} before the kernel's return type"
+
+/-- A token after the kernel's parameter list. -/
+def classifyKernelPost (a : String) : Decision :=
+  match a with
+  | "local_unnamed_addr" | "unnamed_addr" =>
+    .accept .irrelevant [] "the address of the kernel is not observed"
+  | _ => .unknown s!"{a} after the kernel's parameter list"
+
+/-- A call-site attribute (inline or through a group). -/
+def classifyCallSite (a : String) : Decision :=
+  match a with
+  | "nounwind" | "nofree" | "nosync" | "willreturn" | "mustprogress" | "nocallback" =>
+    .accept .modelled [] "the work-item intrinsic has no side effect"
+  | _ =>
+    if a.startsWith "memory(" && memArgPerm? a == some .none then
+      .accept .modelled [] "the work-item intrinsic reads no memory"
+    else .unknown s!"the call-site attribute {a}"
+
+/-- A flag or keyword of an instruction. -/
+def classifyFlag (op f : String) : Decision :=
+  match op, f with
+  | "zext", "nneg" => .accept .modelled [] "the work-item ID is non-negative (conv_ok)"
+  | "getelementptr", "inbounds" | "getelementptr", "nuw" | "getelementptr", "nusw" =>
+    .accept .modelled [] "the slot of work-item l is inside its 128-byte buffer (gep_val)"
+  | "call", "tail" => .accept .modelled [] "the semantics models tail calls"
+  | _, "nsw" | _, "nuw" | _, "exact" | _, "disjoint" | _, "samesign" =>
+    .rejected s!"{op} {f}: srcAnalyze accepts only arithmetic without poison-generating flags"
+  | _, "volatile" => .rejected s!"{op} volatile: the contract excludes volatile accesses"
+  | _, "atomic" => .rejected s!"{op} atomic: the contract excludes atomic accesses"
+  | _, _ => .unknown s!"the flag {f} of {op}"
+
+/-- An instruction metadata kind. -/
+def classifyMetadata (kind : String) : Decision :=
+  match kind with
+  | "noundef" => .accept .modelled [] "the loaded bytes are defined (loadValueChecks)"
+  | "dbg" => .accept .irrelevant [] "debug location"
+  | _ => .unknown s!"the metadata !{kind}"
+
+/-- The decision for an attribute at a position. -/
+def classify (pos : Pos) (a : String) : Decision :=
+  match Manifest.quoted? a with
+  | some (k, v) => classifyQuoted pos k v
+  | none =>
+    match pos with
+    | .kernelFn | .widFn => classifyFnWord pos a
+    | .kernelParam k => classifyParam k a
+    | .kernelPre => classifyKernelPre a
+    | .kernelPost => classifyKernelPost a
+    | .widRet => classifyWidRet a
+    | .callSite => classifyCallSite a
+    | .instFlag op => classifyFlag op a
+    | .metadata => classifyMetadata a
+
+end RjLLVM.AttrPolicy

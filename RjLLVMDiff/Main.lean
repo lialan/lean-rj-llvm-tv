@@ -2,6 +2,7 @@
 import RjLLVMDiff.Source
 import RjLLVMDiff.Target
 import RjLLVMCli.Gate
+import RjLLVMCli.Front
 
 /-!
 # `rjdiff`: a concrete differential test (plan §9, COUNTEREXAMPLE)
@@ -268,8 +269,9 @@ def run (o : Opts) : IO UInt32 := do
   if let some v := gateVerdict? stext then return ← write v [] none
   let prog ← match loadSource stext c with
     | .ok p => pure p
-    | .error (true, m) => return ← write (.unknown (.unsupportedSource m)) [] none
-    | .error (false, m) => return ← invalid (.mismatch m)
+    | .error (.static m) => return ← write (.unknown (.unsupportedSource m)) [] none
+    | .error (.mismatch m) => return ← invalid (.mismatch m)
+    | .error (.rejected r) => return ← write (RjLLVMCli.rejectVerdict r) [] none
   let inputs : List (Nat × InputSpec) ← match inputP? with
     | none => pure ((List.range trials).map fun t => (t, genInput c seed t))
     | some p =>

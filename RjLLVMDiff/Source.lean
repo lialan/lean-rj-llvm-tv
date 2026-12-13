@@ -4,6 +4,7 @@ import LeanNanoLlvm.Semantics.Module
 import LeanNanoLlvm.Semantics.Exec
 import LeanNanoLlvm.Semantics.DeterminismInstr
 import RjLLVMDiff.Basic
+import RjLLVM.LLVM.CheckedModule
 
 /-!
 # `rjdiff`: the source side
@@ -17,6 +18,14 @@ the source semantics of the race-free launches of the contract (`no_concurrent_w
 The memory: the module's globals (`initModuleExec`) and one global object per buffer, at the
 input's address, with the input's bytes as eight concrete bits each. A pointer argument has the
 provenance of its buffer.
+
+The entry and the parameter layout come from the checked module
+(`RjLLVM.CheckedModule.check`), the structure that `rjtv` builds for the same text
+(`RjLLVMCli.kernelOf`): the same raw-text attribute policy, the same entry, the same
+parameters. `loadSource` also checks, on the function tables of the full module, that the call of
+`llvm.amdgcn.workitem.id.x` is the semantics' work-item ID (`envOk`, the hypothesis of
+`RjLLVM.LLVM.Projection.projection_refines_full` and `full_source_defined`), and that the
+contract's `access` of each buffer allows the kernel's actual accesses (`permsOk`).
 
 A run has one of these results:
 
@@ -106,29 +115,61 @@ structure SourceProg where
   defn : Definition
   params : List LlvmType
 
-/-- Parses and loads the module. `.error (true, msg)` for a static error (unsupported source),
-`.error (false, msg)` for an input that does not fit (no such kernel, other arguments). -/
-def loadSource (text : String) (c : ContractInfo) : Except (Bool × String) SourceProg := do
+/-- Why the source cannot run. -/
+inductive LoadError where
+  /-- The interpreter does not support the module (UNKNOWN, `unsupportedSource`). -/
+  | static (msg : String)
+  /-- The input does not fit the source (INVALID INPUT, `mismatch`). -/
+  | mismatch (msg : String)
+  /-- The checked module rejects the source. -/
+  | rejected (r : RjLLVM.CheckedModule.Reject)
+
+/-- The permission of a contract access. -/
+def Access.perm : Access → RjLLVM.Gen.Source.Perm
+  | .read => .read
+  | .write => .write
+  | .readWrite => .readWrite
+  | .unused => .unused
+
+/-- Builds the checked module, parses and loads the module. -/
+def loadSource (text : String) (c : ContractInfo) : Except LoadError SourceProg := do
+  let cm ← match RjLLVM.CheckedModule.check text c.kernel with
+    | .ok cm => pure cm
+    | .error r => throw (.rejected r)
   let pm ← match Parser.parseLlvmModule text with
     | .ok pm => pure pm
-    | .error e => throw (true, s!"parse error: {e}")
+    | .error e => throw (.static s!"parse error: {e}")
   let dl := pm.dataLayout
   let (mem, fns, decls, _) ← match initModuleExec pm.topLevel .modern dl with
     | .ok r => pure r
-    | .error e => throw (true, s!"module initialisation: {repr e}")
-  let some defn := fns.get? (.name c.kernel) |
-    throw (false, s!"the source has no definition of @{c.kernel}")
+    | .error e => throw (.static s!"module initialisation: {repr e}")
+  unless RjLLVM.CheckedModule.envOk fns decls do
+    throw (.static s!"the module's function tables do not make the call of \
+llvm.amdgcn.workitem.id.x the work-item ID (RjLLVM.CheckedModule.envOk)")
+  let some defn := fns.get? (.name cm.kernel) |
+    throw (.mismatch s!"the source has no definition of @{c.kernel}")
   let params ← match defn.prototype.type with
     | .function _ ps false => pure ps
-    | _ => throw (true, s!"@{c.kernel} does not have a fixed-argument function type")
+    | _ => throw (.static s!"@{c.kernel} does not have a fixed-argument function type")
+  let cmParams : List LlvmType := cm.params.map fun p => match p.param with
+    | .ptr => .ptr 1
+    | .i32 => .int 32
+  unless params == cmParams do
+    throw (.static s!"@{c.kernel}: the module's parameters differ from the checked module's")
   unless params.length == c.args.length do
-    throw (false, s!"@{c.kernel} has {params.length} parameters, the contract {c.args.length}")
+    throw (.mismatch s!"@{c.kernel} has {params.length} parameters, the contract {c.args.length}")
+  for (a, k) in c.args.zipIdx do
+    if let .buffer n _ _ acc := a then
+      for x in cm.accesses do
+        if x.param == k && !(acc.perm.allows x.kind) then
+          throw (.mismatch s!"buffer {n}: the contract's access is {acc.name}, but the kernel \
+{if x.kind == .read then "reads" else "writes"} it")
   for (p, a) in params.zip c.args do
     match p, a with
     | .ptr _, .buffer .. => pure ()
     | .int w, .scalar n bits =>
-      unless w == bits do throw (false, s!"scalar {n}: the source parameter is i{w}, not i{bits}")
-    | _, _ => throw (false, s!"argument {a.name}: the source parameter type does not fit")
+      unless w == bits do throw (.mismatch s!"scalar {n}: the source parameter is i{w}, not i{bits}")
+    | _, _ => throw (.mismatch s!"argument {a.name}: the source parameter type does not fit")
   return { dl, mem, fns, decls, defn, params }
 
 /-- Runs every work-item of the launch on `inp` (module docstring). -/

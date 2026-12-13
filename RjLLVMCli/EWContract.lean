@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT
 import Lean.Data.Json
 import RjLLVM.Gen.Spec
+import RjLLVM.Gen.Source.Access
 
 /-!
 # The canonical contract of an elementwise kernel
@@ -12,7 +13,10 @@ overlapping the code object, the kernarg segment or another buffer; arbitrary in
 arbitrary scalars; no other writer, no volatile, atomic, barrier or LDS access.
 
 A buffer's `access` says what the kernel does with it: `write` (the output, not read), `read`,
-`read_write` (the output, also read) or `unused`.
+`read_write` (the output, also read) or `unused`. It is the permission
+`RjLLVM.Gen.Source.canonPerm accs k` of the kernel's actual accesses `accs`
+(`srcAccesses`: every `load` and `store`, a load whose result is not used included); the
+canonical permissions allow every access (`canonPerm_ok`, `access_within_perm`).
 
 For `fill_i32` and `add3_i32` the generated text is JSON-equal to the registry's hand-written
 contracts (`RjLLVMCli.Registry`; checked by `scripts/test_rjtv.sh` through `rjtv contract`).
@@ -23,22 +27,17 @@ open RjLLVM.Gen
 
 namespace RjLLVMCli
 
-/-- The buffer parameters an expression reads. -/
-def readBufs : LExpr → List Nat
-  | .buf b => [b]
-  | .ac _ a b | .sub a b => readBufs a ++ readBufs b
-  | .not a | .shl a _ | .lshr a _ | .ashr a _ => readBufs a
-  | .arg _ | .lane | .const _ => []
+/-- The `access` field of buffer `k`: the permission of the actual accesses `accs`. -/
+def bufAccess (accs : List Source.Access) (k : Nat) : String :=
+  (Source.canonPerm accs k).name
 
-def bufAccess (sp : EWSpec) (k : Nat) : String :=
-  let rd := (readBufs sp.expr).contains k
-  if k == sp.out then (if rd then "read_write" else "write") else if rd then "read" else "unused"
-
-/-- The canonical contract of the elementwise kernel `sp` with parameter names `names`. -/
-def ewContractJson (kernel : String) (names : List String) (sp : EWSpec) : Json :=
+/-- The canonical contract of the elementwise kernel `sp` with parameter names `names` and the
+actual accesses `accs`. -/
+def ewContractJson (kernel : String) (names : List String) (sp : EWSpec)
+    (accs : List Source.Access) : Json :=
   let args := (sp.params.zip names).zipIdx.map fun ((p, n), k) =>
     match p with
-    | .ptr => Json.mkObj [("name", n), ("kind", "global_buffer"), ("access", bufAccess sp k),
+    | .ptr => Json.mkObj [("name", n), ("kind", "global_buffer"), ("access", bufAccess accs k),
         ("size_bytes", (128 : Nat)), ("align", (4 : Nat)), ("non_null", true),
         ("no_overlap", Json.arr #["code_object", "kernarg"]), ("initial_contents", "arbitrary")]
     | .i32 => Json.mkObj [("name", n), ("kind", "scalar"), ("type", "i32"), ("value", "arbitrary")]
@@ -53,7 +52,8 @@ def ewContractJson (kernel : String) (names : List String) (sp : EWSpec) : Json 
     ("no_concurrent_writers", true),
     ("no_volatile_atomic_barrier_lds", true)]
 
-def ewContract (kernel : String) (names : List String) (sp : EWSpec) : String :=
-  (ewContractJson kernel names sp).pretty
+def ewContract (kernel : String) (names : List String) (sp : EWSpec)
+    (accs : List Source.Access) : String :=
+  (ewContractJson kernel names sp accs).pretty
 
 end RjLLVMCli
