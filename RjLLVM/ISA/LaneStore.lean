@@ -383,7 +383,7 @@ theorem memIssue_lstore {w : Array (BitVec 32)} {d : Decode.Cdna5.DecodedInst} {
       (Mem.Cdna5.memForm name bf).memAt.isNone &&
       (Mem.Cdna5.Gen.Meta.classMeta d.cls).isSome) = false := rfl
   simp only [he, hc, hm, Bool.false_eq_true, ↓reduceIte]
-  have hlsd : Mem.Cdna5.Pipe.ldsSourceData cfg.waveSize.lanes (issuePre s).exec m.lds q = q := by
+  have hlsd : Mem.Cdna5.Pipe.ldsSourceData (cfg).waveSize.lanes (issuePre s).exec m.lds q = q := by
     simp [Mem.Cdna5.Pipe.ldsSourceData, hq.ldsSrc]
   have hun : Mem.Cdna5.Pipe.unmodeled (issuePre s).ident.clusterSize.toNat q = none := by
     simp [Mem.Cdna5.Pipe.unmodeled, hq.cluster]

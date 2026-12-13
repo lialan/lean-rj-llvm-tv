@@ -3,6 +3,7 @@ import RjLLVM.ISA.LaneProg
 import RjLLVM.Fill.Code
 import RjIsa.Logic.Cdna5.Auto.Vint
 import RjIsa.Logic.Cdna5.Auto.Tactic
+import RjLLVM.ISA.FillRegs
 
 /-!
 # `fill_i32`: the machine run of the body region
@@ -44,10 +45,10 @@ open RjIsa.Logic.Cdna5.MemLift hiding cfg
 open RjIsa.Verify.MachineMem (DataOk)
 open RjLLVM.ISA
 
--- Generic over the wave's register counts (`Gfx1250Regs`); the launch supplies its own.
-variable [Gfx1250Regs]
+-- The launch's register counts (`fillRegs`: 128 SGPRs, 16 VGPRs).
+attribute [local instance high] RjLLVM.ISA.fillRegs
 set_option hygiene false in
-local notation "cfg" => WaveConfig.gfx1250R
+local notation "cfg" => @WaveConfig.gfx1250R RjLLVM.ISA.fillRegs
 
 
 variable {inp : Inputs}

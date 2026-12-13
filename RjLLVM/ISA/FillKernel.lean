@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT
 import RjLLVM.ISA.FillEdges
 import RjLLVM.ISA.FillBody
+import RjLLVM.ISA.FillRegs
 
 /-!
 # `fill_i32`: the kernel run from the entry state to the halt
@@ -29,10 +30,10 @@ open RjIsa.Logic.Cdna5.MemLift (MInv AccessOk Bytes smemAddr)
 open RjIsa.Verify.MachineMem (DataOk)
 open RjLLVM.ISA
 
--- Generic over the wave's register counts (`Gfx1250Regs`); the launch supplies its own.
-variable [Gfx1250Regs]
+-- The launch's register counts (`fillRegs`: 128 SGPRs, 16 VGPRs).
+attribute [local instance high] RjLLVM.ISA.fillRegs
 set_option hygiene false in
-local notation "cfg" => WaveConfig.gfx1250R
+local notation "cfg" => @WaveConfig.gfx1250R RjLLVM.ISA.fillRegs
 
 
 variable {inp : Inputs}

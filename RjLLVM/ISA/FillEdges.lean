@@ -4,6 +4,7 @@ import RjLLVM.ISA.MachineSteps
 import RjLLVM.ISA.Compose
 import RjLLVM.Tactic
 import RjIsa.Logic.Cdna5.Auto.Family
+import RjLLVM.ISA.FillRegs
 
 /-!
 # `fill_i32`: the prologue, the end of program and the kernel run
@@ -52,10 +53,10 @@ open RjIsa.Logic.Cdna5.Auto (BodyOk bodyRun writesOf PlainW InstOk)
 open RjIsa.Operand (Write readLoc)
 open RjLLVM.ISA
 
--- Generic over the wave's register counts (`Gfx1250Regs`); the launch supplies its own.
-variable [Gfx1250Regs]
+-- The launch's register counts (`fillRegs`: 128 SGPRs, 16 VGPRs).
+attribute [local instance high] RjLLVM.ISA.fillRegs
 set_option hygiene false in
-local notation "cfg" => WaveConfig.gfx1250R
+local notation "cfg" => @WaveConfig.gfx1250R RjLLVM.ISA.fillRegs
 
 
 /-! ## Decoded instructions -/
