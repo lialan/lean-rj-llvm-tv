@@ -10,7 +10,7 @@ outside the tables is `UNKNOWN`.
 |---|---|
 | TV1 (function against region, register map) | ADD3 corpus, both code sequences, real `llc` output |
 | TV2 (region with memory) | `fill_i32` and `add3_i32` bodies (`fill_kernel_ids`, `add3_kernel_ids`, inside the TV3 proofs) |
-| TV3 (code object, launch to completion) | `fill_i32` (`RjLLVM.Certificates.Fill.fill_i32_translation_valid`), `add3_i32` at `llc -O3` (`RjLLVM.Certificates.Add3Kernel.add3_i32_translation_valid`) |
+| TV3 (code object, launch to completion) | `fill_i32` (`RjLLVM.Certificates.Fill.fill_i32_translation_valid`), `add3_i32` at `llc -O3` (`RjLLVM.Certificates.Add3Kernel.add3_i32_translation_valid`) and `-O0` (`RjLLVM.Certificates.Add3KernelO0.add3_i32_O0_translation_valid`); every kernel of the elementwise class through a generated certificate (`RjLLVM.Gen.ew_tv3`, below) |
 
 ## Source (LLVM IR)
 
