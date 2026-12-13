@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: MIT
+import RjLLVM.Fill.Code
 
 /-!
 # `add3_i32`: the code words
@@ -14,6 +15,10 @@ address `0x1600`) to `s_endpgm`, split into three regions. `kernel.dis` is the d
 
 `textCode` is the three regions in order (`textCode_eq`). `RjLLVM.Add3Kernel.file_words` checks
 every word against the code object.
+
+The prologue and the end are word for word those of `fill_i32` (`prologueCode_eq`,
+`endCode_eq`), so the `fill_i32` proofs of these regions (`RjLLVM.Fill.prologue_reach`,
+`RjLLVM.Fill.end_reach`) apply to them.
 -/
 
 namespace RjLLVM.Add3Kernel
@@ -45,5 +50,11 @@ theorem textCode_size : textCode.size = 27 := rfl
 
 theorem bodyVaddr_eq : bodyVaddr = entryVaddr + 4 * prologueCode.size := rfl
 theorem endVaddr_eq : endVaddr = bodyVaddr + 4 * bodyCode.size := rfl
+
+/-- The prologue is `fill_i32`'s. -/
+theorem prologueCode_eq : prologueCode = RjLLVM.Fill.prologueCode := rfl
+
+/-- The end is `fill_i32`'s. -/
+theorem endCode_eq : endCode = RjLLVM.Fill.endCode := rfl
 
 end RjLLVM.Add3Kernel

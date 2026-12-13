@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
-import RjLLVM.ISA.Add3Code
+import RjLLVM.Add3Kernel.Code
 import RjLLVM.ISA.FillEdges
 
 /-!
@@ -38,7 +38,7 @@ abbrev bodyBase (b : BitVec 64) : BitVec 64 := b + BitVec.ofNat 64 (4 * prologue
 /-- The end region starts at the body's exit PC. -/
 abbrev endBase (b : BitVec 64) : BitVec 64 := bodyBase b + BitVec.ofNat 64 (4 * bodyCode.size)
 
-/-- At the ELF placement the region bases are the addresses of `Add3Code.lean`. -/
+/-- At the ELF placement the region bases are the addresses of `RjLLVM.Add3Kernel.Code`. -/
 theorem bases_vaddr :
     bodyBase (BitVec.ofNat 64 entryVaddr) = BitVec.ofNat 64 bodyVaddr ∧
       endBase (BitVec.ofNat 64 entryVaddr) = BitVec.ofNat 64 endVaddr := by

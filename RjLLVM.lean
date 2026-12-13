@@ -13,7 +13,6 @@ import RjLLVM.Certificates.Fill
 import RjLLVM.Fill.Object
 import RjLLVM.Fill.Parse
 import RjLLVM.ISA.Add3Body
-import RjLLVM.ISA.Add3Code
 import RjLLVM.ISA.Add3Edges
 import RjLLVM.ISA.Add3Insts
 import RjLLVM.ISA.Add3Kernel

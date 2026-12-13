@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT
 import RjLLVM.ISA.LaneLoad
-import RjLLVM.ISA.Add3Code
+import RjLLVM.Add3Kernel.Code
 import RjLLVM.ISA.FillBody
 import RjIsa.Logic.Cdna5.Auto.Ternary
 import RjIsa.Logic.Cdna5.Auto.Lanes
