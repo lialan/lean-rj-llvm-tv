@@ -1,5 +1,9 @@
 import RjLLVM.Contract
 import RjLLVM.Fill.Code
+import RjLLVM.Fill.Inputs
+import RjLLVM.Fill.Launch
+import RjLLVM.Fill.Object
+import RjLLVM.Fill.Parse
 import RjLLVM.ISA.Compose
 import RjLLVM.ISA.FillBody
 import RjLLVM.ISA.FillEdges
@@ -7,6 +11,7 @@ import RjLLVM.ISA.FillKernel
 import RjLLVM.ISA.LaneProg
 import RjLLVM.ISA.LaneRuns
 import RjLLVM.ISA.LaneStore
+import RjLLVM.ISA.LaunchImage
 import RjLLVM.ISA.MachineSteps
 import RjLLVM.ISA.RegionSummary
 import RjLLVM.LLVM.Add3
@@ -18,5 +23,5 @@ import RjLLVM.LLVM.Load
 import RjLLVM.LLVM.Run
 import RjLLVM.LLVM.Text
 import RjLLVM.Outcome
-import RjLLVM.TV1
 import RjLLVM.Tactic
+import RjLLVM.TV1
