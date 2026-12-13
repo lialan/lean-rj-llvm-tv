@@ -3,6 +3,7 @@ import RjLLVM.Fill.Code
 import RjLLVM.ISA.Compose
 import RjLLVM.ISA.FillBody
 import RjLLVM.ISA.FillEdges
+import RjLLVM.ISA.FillKernel
 import RjLLVM.ISA.LaneProg
 import RjLLVM.ISA.LaneRuns
 import RjLLVM.ISA.LaneStore

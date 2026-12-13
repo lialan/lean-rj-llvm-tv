@@ -240,6 +240,30 @@ theorem aluStep_of_done {table : Nat → Option Cdna5.Form} {w : Array (BitVec 3
   rw [hi]
   simp only [hc, hh, htr, hiss, Bool.false_eq_true, ↓reduceIte, bne_self_eq_false, hpl]
 
+/-! ## Code that stays loaded -/
+
+/-- **Loaded code stays loaded when the code bytes stay.** The layout is kept and every byte on a
+code page (`Layout.isCode`) keeps its value; data bytes may change (a store to a data page). The
+code's own bytes are on code pages (`MachineLift.CodeLines`), so their words are kept. -/
+theorem loaded_of_code_bytes {b : BitVec 64} {code : Array (BitVec 32)}
+    {st u : Isa.cdna5.State c} (h : Loaded b code st)
+    (hl : u.cu.mem.vm.layout = st.cu.mem.vm.layout)
+    (hm : ∀ x, st.cu.mem.vm.layout.isCode x = true →
+      u.cu.mem.vm.mem.get x = st.cu.mem.vm.mem.get x) :
+    Loaded b code u := by
+  refine ⟨h.fit, fun k hk => ?_, ?_⟩
+  · have hc : ∀ i < 4, st.cu.mem.vm.layout.isCode (b.toNat + 4 * k + i) = true := fun i hi =>
+      (h.lines.2 _ (by simp only [MachineLift.lineOf]; omega)
+        (by simp only [MachineLift.lineOf]; omega)).2
+    have hw := h.words k hk
+    show MachineLift.wordAt u.cu.mem.vm.mem _ = _
+    change MachineLift.wordAt st.cu.mem.vm.mem _ = _ at hw
+    rw [← hw]
+    simp only [MachineLift.wordAt, MachineLift.getN_four, hm _ (hc 0 (by decide)),
+      hm _ (hc 1 (by decide)), hm _ (hc 2 (by decide)), hm _ (hc 3 (by decide))]
+  · show MachineLift.CodeLines u.cu.mem.vm.layout _ _
+    rw [hl]; exact h.lines
+
 /-! ## The machine step of an end of program -/
 
 variable {table : Nat → Option Cdna5.Form} {inp : Inputs}
