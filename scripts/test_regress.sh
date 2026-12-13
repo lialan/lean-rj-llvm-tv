@@ -123,9 +123,11 @@ fc=contracts/fill32.json
 ac=contracts/add3_32.json
 
 # 1. The unmodified fixtures: no counterexample, UNKNOWN (a test is not a proof).
-for k in fill_i32 add3_i32; do
-  con=$fc; [ "$k" = add3_i32 ] && con=$ac
-  if diff_case "orig_$k" 2 "$nocex" "fixtures/$k/input.ll" "fixtures/$k/kernel.hsaco" "$k" "$con"; then
+# add3_i32_O0 is the second compile configuration (llc -O0) of the same add3_i32 input.ll.
+for k in fill_i32 add3_i32 add3_i32_O0; do
+  con=$fc; kn=$k
+  case "$k" in add3_i32*) con=$ac; kn=add3_i32 ;; esac
+  if diff_case "orig_$k" 2 "$nocex" "fixtures/$k/input.ll" "fixtures/$k/kernel.hsaco" "$kn" "$con"; then
     d="$(jget "$tmp/orig_$k/result.json" 'r["reason"]["detail"]')"
     case "$d" in *"a test is not a proof"*) ;; *) fail "orig_$k" "detail: $d" ;; esac
   fi
