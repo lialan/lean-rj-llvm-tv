@@ -36,3 +36,11 @@ leanOptions = { autoImplicit = false }
 [[lean_exe]]
 name = "rjtv"
 root = "RjLLVMCli.Main"
+
+[[lean_lib]]
+name = "RjLLVMDiff"
+leanOptions = { autoImplicit = false }
+
+[[lean_exe]]
+name = "rjdiff"
+root = "RjLLVMDiff.Main"

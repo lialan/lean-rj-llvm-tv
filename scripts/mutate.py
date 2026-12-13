@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Make mutated copies of a fixture's kernel.hsaco (docs/regression.md).
+
+usage: mutate.py <fixture dir> <out dir> [--check] [name ...]
+
+For each mutant of the fixture (all, or the given names), the script writes <out dir>/<name>.hsaco:
+a copy of <fixture dir>/kernel.hsaco with the bytes of one or more instructions replaced.
+
+The script checks, for each patch:
+  * kernel.dis has an instruction at the address, with the expected mnemonic text and encoding;
+  * one PT_LOAD program header of the ELF file contains the address; the file offset is
+    address - p_vaddr + p_offset, inside p_filesz;
+  * the file bytes at that offset are the encoding that kernel.dis shows (little-endian words);
+  * the new bytes have the same length as the old ones.
+With --check, it also disassembles each mutant with llvm-objdump (--mcpu=gfx1250) and checks the
+text at the address. LLVM_OBJDUMP selects the tool (default $HOME/llvm-project/build/bin/llvm-objdump).
+
+The new encodings were made with llvm-mc -triple=amdgcn-amd-amdhsa -mcpu=gfx1250 -show-encoding.
+"""
+import os
+import re
+import struct
+import subprocess
+import sys
+
+NOP = bytes([0x00, 0x00, 0x80, 0xBF])  # s_nop 0
+
+# fixture -> name -> list of (address, old text prefix, new bytes, expected objdump text prefix)
+MUTANTS = {
+    "fill_i32": {
+        # global_store_b32 v0, v1, s[0:1] offset:4 scale_offset
+        "store_off4": [(0x152C, "global_store_b32 v0, v1, s[0:1] scale_offset",
+                        bytes([0x00, 0x80, 0x06, 0xEE, 0x00, 0x00, 0x81, 0x00,
+                               0x00, 0x04, 0x00, 0x00]),
+                        "global_store_b32 v0, v1, s[0:1] offset:4 scale_offset")],
+        # s_bitset0_b32 exec_lo, 31 in place of v_nop: lane 31 does not store
+        "last_lane": [(0x150C, "v_nop", bytes([0x9F, 0x10, 0xFE, 0xBE]),
+                       "s_bitset0_b32 exec_lo, 31")],
+        # s_load_b96 s[0:2], s[0:1], 0x4 nv: the kernarg read at offset 4
+        "kernarg_off": [(0x151C, "s_load_b96 s[0:2], s[0:1], 0x0 nv",
+                         bytes([0x00, 0xA0, 0x10, 0xF4, 0x04, 0x00, 0x00, 0xF8]),
+                         "s_load_b96 s[0:2], s[0:1], 0x4 nv")],
+        # s_nop 0 in place of s_endpgm: the wave runs on into s_code_end
+        "no_endpgm": [(0x1538, "s_endpgm", NOP, "s_nop 0")],
+        # s_branch -1 in place of s_endpgm: the wave loops at that address until the fuel ends
+        "no_endpgm_loop": [(0x1538, "s_endpgm", bytes([0xFF, 0xFF, 0xA0, 0xBF]), "s_branch")],
+        # three s_nop 0 in place of the 12-byte store
+        "no_store": [(0x152C, "global_store_b32 v0, v1, s[0:1] scale_offset", NOP * 3, "s_nop 0")],
+        # a word that the gfx1250 decoder rejects, in place of v_nop
+        "bad_opcode": [(0x150C, "v_nop", bytes([0x00, 0x00, 0xFF, 0xBF]), ".long 0xbfff0000")],
+    },
+    "add3_i32": {
+        # v_add3_u32 v1, v2, v2, v3: b + b + c in place of b + a + c
+        "swap_src": [(0x1654, "v_add3_u32 v1, v2, v1, v3",
+                      bytes([0x01, 0x00, 0x55, 0xD6, 0x02, 0x05, 0x0E, 0x04]),
+                      "v_add3_u32 v1, v2, v2, v3")],
+        # v_add3_u32 v1, v1, v2, v3: the same sum, the first two operands swapped
+        "swap_ok": [(0x1654, "v_add3_u32 v1, v2, v1, v3",
+                     bytes([0x01, 0x00, 0x55, 0xD6, 0x01, 0x05, 0x0E, 0x04]),
+                     "v_add3_u32 v1, v1, v2, v3")],
+    },
+}
+
+
+def die(msg):
+    sys.stderr.write(f"mutate.py: {msg}\n")
+    sys.exit(1)
+
+
+def pt_loads(data):
+    if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+        die("not a little-endian ELF64 file")
+    phoff = struct.unpack_from("<Q", data, 0x20)[0]
+    phentsize, phnum = struct.unpack_from("<HH", data, 0x36)
+    loads = []
+    for i in range(phnum):
+        p_type, _flags, off, vaddr, _paddr, filesz, _memsz, _align = struct.unpack_from(
+            "<IIQQQQQQ", data, phoff + i * phentsize)
+        if p_type == 1:
+            loads.append((vaddr, off, filesz))
+    return loads
+
+
+def file_offset(loads, addr, n):
+    for vaddr, off, filesz in loads:
+        if vaddr <= addr and addr + n <= vaddr + filesz:
+            return addr - vaddr + off
+    die(f"no PT_LOAD contains [{addr:#x}, {addr + n:#x})")
+
+
+DIS_LINE = re.compile(r"^\s+(.*?)\s*//\s*([0-9A-Fa-f]+):\s*([0-9A-Fa-f ]+?)\s*(<[^>]*>)?$")
+
+
+def dis_lines(path):
+    """address -> (text, little-endian bytes of the encoding words)."""
+    out = {}
+    with open(path) as f:
+        for line in f:
+            m = DIS_LINE.match(line)
+            if not m:
+                continue
+            text, addr, words = m.group(1), int(m.group(2), 16), m.group(3).split()
+            enc = b"".join(struct.pack("<I", int(w, 16)) for w in words)
+            out[addr] = (text.strip(), enc)
+    return out
+
+
+def objdump_text(path, addr):
+    tool = os.environ.get("LLVM_OBJDUMP",
+                          os.path.expanduser("~/llvm-project/build/bin/llvm-objdump"))
+    r = subprocess.run([tool, "-d", "--mcpu=gfx1250", path], capture_output=True, text=True)
+    if r.returncode != 0:
+        die(f"{tool} failed: {r.stderr.strip()}")
+    for line in r.stdout.splitlines():
+        m = DIS_LINE.match(line)
+        if m and int(m.group(2), 16) == addr:
+            return m.group(1).strip()
+    return "<no instruction at this address>"
+
+
+def main(argv):
+    check = "--check" in argv
+    args = [a for a in argv if a != "--check"]
+    if len(args) < 2:
+        die("usage: mutate.py <fixture dir> <out dir> [--check] [name ...]")
+    fixture, outdir, names = args[0], args[1], args[2:]
+    kernel = os.path.basename(os.path.normpath(fixture))
+    if kernel not in MUTANTS:
+        die(f"no mutants for {kernel}")
+    table = MUTANTS[kernel]
+    for n in names:
+        if n not in table:
+            die(f"{kernel} has no mutant {n}")
+    data = open(os.path.join(fixture, "kernel.hsaco"), "rb").read()
+    dis = dis_lines(os.path.join(fixture, "kernel.dis"))
+    loads = pt_loads(data)
+    os.makedirs(outdir, exist_ok=True)
+    for name in names or list(table):
+        out = bytearray(data)
+        for addr, old_text, new, _ in table[name]:
+            if addr not in dis:
+                die(f"{name}: kernel.dis has no instruction at {addr:#x}")
+            text, enc = dis[addr]
+            if not text.startswith(old_text):
+                die(f"{name}: kernel.dis at {addr:#x} is '{text}', not '{old_text}'")
+            if len(new) != len(enc):
+                die(f"{name}: the new encoding has {len(new)} bytes, the old {len(enc)}")
+            off = file_offset(loads, addr, len(enc))
+            if bytes(data[off:off + len(enc)]) != enc:
+                die(f"{name}: the file bytes at offset {off:#x} are not the encoding of kernel.dis")
+            out[off:off + len(new)] = new
+        path = os.path.join(outdir, f"{name}.hsaco")
+        with open(path, "wb") as f:
+            f.write(out)
+        notes = []
+        if check:
+            for addr, _, _, want in table[name]:
+                got = objdump_text(path, addr)
+                if want is not None and not got.startswith(want):
+                    die(f"{name}: llvm-objdump shows '{got}' at {addr:#x}, not '{want}'")
+                notes.append(f"{addr:#x}: {got}")
+        print(f"{name}: {path}" + (f" ({'; '.join(notes)})" if notes else ""))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
