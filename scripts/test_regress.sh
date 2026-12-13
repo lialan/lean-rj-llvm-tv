@@ -103,16 +103,23 @@ replay_case() {
   echo "ok   ${name}_replay (exit 1): the same difference"
 }
 
-# prove_case <name> <target> <source> <kernel> <contract>: rjtv prove must not give VERIFIED.
+# prove_case <name> <target> <source> <kernel> <contract> <exit>: rjtv prove must exit with
+# <exit> (0 VERIFIED, 1 COUNTEREXAMPLE, 2 UNKNOWN, 3 INVALID INPUT). A mutant that no
+# hand-written certificate binds takes the generated path (`RjLLVMCli.Gen`); a failed analysis or
+# join runs rjdiff, whose counterexample gives exit 1.
 prove_case() {
-  local name="$1" tgt="$2" src="$3" kernel="$4" con="$5"
+  local name="$1" tgt="$2" src="$3" kernel="$4" con="$5" want="$6"
   "$rjtv" prove --source "$src" --target "$tgt" --kernel "$kernel" --contract "$con" \
     --out "$tmp/prove_$name" >"$tmp/prove_$name.log" 2>&1
   local got=$?
   local msg
-  msg="$(head -n 1 "$tmp/prove_$name.log")"
-  if [ "$got" = 0 ] || grep -q "VERIFIED" "$tmp/prove_$name.log"; then
-    fail "rjtv_prove_$name" "exit $got: $msg"
+  msg="$(tail -n 1 "$tmp/prove_$name.log")"
+  if [ "$got" != "$want" ]; then
+    fail "rjtv_prove_$name" "exit $got, expected $want: $msg"
+    return
+  fi
+  if [ "$want" != 0 ] && grep -q "VERIFIED" "$tmp/prove_$name.log"; then
+    fail "rjtv_prove_$name" "VERIFIED for a changed program: $msg"
     return
   fi
   echo "ok   rjtv_prove_$name (exit $got): $msg"
@@ -214,13 +221,17 @@ json.dump({"buffers": [{"name": "out", "address": "0x1000002", "size": 128, "byt
 EOF
 diff_case misaligned_input 3 contractUnsat "$fill/input.ll" "$fill/kernel.hsaco" fill_i32 "$fc" --input "$tmp/misaligned.json"
 
-# 6. rjtv prove on every mutant: never VERIFIED, exit code not 0.
-for m in store_off4 last_lane kernarg_off no_endpgm no_endpgm_loop no_store bad_opcode; do
-  prove_case "$m" "$tmp/m/$m.hsaco" "$fill/input.ll" fill_i32 "$fc"
+# 6. rjtv prove on every mutant. A wrong mutant is never VERIFIED: a COUNTEREXAMPLE where rjdiff
+# finds one, else UNKNOWN. The equivalent mutant swap_ok (the operands of one add swapped) is
+# VERIFIED by a generated certificate: about 25 GB and a few minutes; RJTV_REGRESS_NO_PROOF=1
+# skips it.
+for mw in store_off4:1 last_lane:1 kernarg_off:1 no_endpgm:2 no_endpgm_loop:2 no_store:1 bad_opcode:2; do
+  prove_case "${mw%%:*}" "$tmp/m/${mw%%:*}.hsaco" "$fill/input.ll" fill_i32 "$fc" "${mw##*:}"
 done
-for m in swap_src swap_ok; do
-  prove_case "$m" "$tmp/m/$m.hsaco" "$add3/input.ll" add3_i32 "$ac"
-done
+prove_case swap_src "$tmp/m/swap_src.hsaco" "$add3/input.ll" add3_i32 "$ac" 1
+if [ "${RJTV_REGRESS_NO_PROOF:-0}" != 1 ]; then
+  prove_case swap_ok "$tmp/m/swap_ok.hsaco" "$add3/input.ll" add3_i32 "$ac" 0
+fi
 
 # 7. Replay every counterexample with --input.
 for m in "${cex_cases[@]}"; do

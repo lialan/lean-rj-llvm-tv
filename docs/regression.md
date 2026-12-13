@@ -117,7 +117,9 @@ with `llvm-mc -mcpu=gfx1250 -show-encoding`.
 | `swap_ok` | UNKNOWN (`openObligation`), exit 2 | the operand order of an add does not change the sum: no counterexample |
 | `unsupported_intrinsic` | UNKNOWN (`unsupportedSource`), exit 2 | `fill_i32/input.ll` with a call of `@llvm.amdgcn.s.memtime` |
 | `misaligned_input` | INVALID INPUT (`contractUnsat`), exit 3 | `--input` with `out` at `0x1000002` |
-| `rjtv_prove_<mutant>` | not VERIFIED, exit ≠ 0 | `rjtv prove` on each mutant (INVALID INPUT, `certificateMismatch`: the certificate binds the fixture bytes) |
+| `rjtv_prove_{store_off4,last_lane,kernarg_off,no_store,swap_src}` | COUNTEREXAMPLE, exit 1 | `rjtv prove` on the mutant: no hand-written certificate binds it, the generated path fails in the body analysis or the join, and `rjdiff` finds the counterexample |
+| `rjtv_prove_{no_endpgm,no_endpgm_loop,bad_opcode}` | UNKNOWN (`unsupportedTarget`), exit 2 | the code object is outside the class (no `s_endpgm` at the end, or the prologue changed) and `rjdiff` finds no counterexample |
+| `rjtv_prove_swap_ok` | VERIFIED tv3, exit 0 | the equivalent mutant: the generated certificate proves it (about 25 GB; `RJTV_REGRESS_NO_PROOF=1` skips it) |
 | `<mutant>_replay` | COUNTEREXAMPLE, exit 1 | the replay command of each counterexample gives the same difference (kind, target end, first differing byte, first stray write, input) |
 
 Every `rjdiff` case also fails if the output has the word VERIFIED.

@@ -55,6 +55,49 @@ The parser runs at elaboration time (`ll_def%`); the kernel does not re-check it
 | `s_endpgm` | yes | yes | yes (`FillEdges`: the halt) |
 | `s_wait_xcnt` | yes | yes | yes (`instOk_empty`: the generated body is empty; only in `add3_i32_O0`) |
 
+## Generated certificates: the elementwise class
+
+`rjtv prove` generates a TV3 certificate (`docs/certificates.md`) for a kernel when all three
+analyses accept it. Outside the class the verdict is UNKNOWN (or COUNTEREXAMPLE, from `rjdiff`).
+
+**Source** (`RjLLVM.Gen.Source.srcAnalyze`):
+
+* `define amdgpu_kernel void @K(...)`: one block ending in `ret void`, no phi, not vararg;
+  parameters `ptr addrspace(1)` (a 128-byte buffer) and `i32`.
+* Parameter attributes: `noalias`, `readonly`, `captures(none)`/`nocapture`, `noundef`,
+  `nonnull`, `align a` with `a` dividing 4, `dereferenceable(n)` and
+  `dereferenceable_or_null(n)` with `n ≤ 128`. Any other attribute that the parser keeps
+  (`align 16`, `range`, `byval`, `sret`, ...): rejected.
+* `[tail] call i32 @llvm.amdgcn.workitem.id.x()`; `zext [nneg]`/`sext` of it to `i64`;
+  `getelementptr [flags] [4 x i8]|i32, ptr addrspace(1) %param, i64|i32 %idx`.
+* `load i32 ..., align 4` before the store; exactly one `store i32 ..., align 4`.
+* `add`, `sub`, `mul`, `and`, `or`, `xor` on `i32` without flags; `shl`/`lshr`/`ashr` by a
+  constant below 32; integer constants.
+* DataLayout (`dlOk`): little-endian, `i32` 4 bytes, address space 1 with 64-bit pointers and
+  null 0.
+* Rejected: `nsw`/`nuw`/`exact`/`disjoint`, division and remainder, shifts by a register,
+  `icmp`/`select`/`freeze`/phi, other calls, more than one store, a load after the store.
+
+**Target** (`RjLLVM.Gen.Target.tgtAnalyze`, after `gen_ew_launch.py`):
+
+* One kernel; the text is the common prologue, the body, `s_endpgm`.
+* `s_load_b32`..`b256` from the kernarg pointer (also after `s_mov_b64`), `s_wait_kmcnt`,
+  `s_wait_loadcnt`, `s_clause`, `s_delay_alu`, `s_wait_xcnt`, `s_mov_b64`.
+* `v_mov_b32`, `v_xor_b32`, `v_subrev_nc_u32`, `v_add3_u32`, `v_lshl_or_b32`, `v_mad_u32`; sources
+  VGPRs, SGPRs holding an `i32` parameter, inline constants.
+* `global_load_b32` and one `global_store_b32`, `scale_offset`, offset 0, lane-indexed address,
+  the base a pointer parameter.
+* Rejected: literal constants, other opcodes, other address forms, memory access after the store.
+
+**Join**: the source and machine expressions have the same normal form (`rnormE`,
+`RjLLVM/Gen/Ring.lean`): polynomials over `ℤ / 2^32` for `+`, `-`, `*`, `not`, `shl` by a
+constant and constants; `and`, `or`, `xor`, `lshr`, `ashr` are atoms, `and`/`or`/`xor` up to
+commutativity and associativity of each one operation. An equal value with another normal form
+gives UNKNOWN.
+
+Fixtures of the class: `fill_i32`, `add3_i32`, `add3_i32_O0`, `xorsub_i32`, `shlor_i32`,
+`madd_i32` (`RjLLVM/Gen/Source/Examples.lean`, `RjLLVM/Gen/Target/Examples.lean`).
+
 ## Assumptions of every result
 
 * The machine is lean-rj-isa's model; behaviour it does not model is not covered.

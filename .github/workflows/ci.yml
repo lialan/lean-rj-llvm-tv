@@ -1,5 +1,16 @@
 name: CI
 
+# Two jobs.
+#
+# * `light` runs on a GitHub-hosted runner (16 GB): the dependency pins, the upstream checks, the
+#   tools (`rjtv`, `rjdiff`), the unit tests, and the rjtv and regression tests without a Lean
+#   proof run (RJTV_TEST_NO_PROOF, RJTV_REGRESS_NO_PROOF).
+# * `full` needs a runner with at least 64 GB of memory: the kernel checks of the code object
+#   parses need 25 to 63 GB (docs/support.md, "Memory needed to check the proofs"). It runs only
+#   when the repository variable RJTV_FULL_RUNNER names that runner's labels as a JSON string or
+#   array (for example `["self-hosted", "rjtv-64g"]`). It builds everything, runs every test with
+#   the proofs, tvlint, and records build/metrics.json.
+
 on:
   push:
     branches: [main]
@@ -7,9 +18,9 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
+  light:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
       - name: Route git@github.com through HTTPS with the job token
@@ -23,22 +34,44 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .lake
-          key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ github.sha }}
+          key: lake-light-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ github.sha }}
           restore-keys: |
-            lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-
+            lake-light-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-
+      - name: Check the dependency pins
+        run: bash scripts/check_deps.sh
+      - name: Upstream checks (lean-nano-llvm tests, LL suite; lean-rj-isa and lean-rj-arith with their linters)
+        run: |
+          lake build lean-nano-llvm/Tests lean-nano-llvm/lean-nano-llvm
+          (cd .lake/packages/lean-nano-llvm && bash scripts/run_ll_tests.sh "$PWD/.lake/build/bin/lean-nano-llvm")
+          lake build lean-rj-isa/RjIsa lean-rj-isa/isalint lean-rj-arith/RjArith lean-rj-arith/rjlint
+          lake exe lean-rj-isa/isalint
+          lake exe lean-rj-arith/rjlint
+      - name: Tools and unit tests
+        run: lake build rjtv rjdiff RjLLVMTest
+      - name: rjtv tests without the Lean proof runs
+        run: RJTV_TEST_NO_PROOF=1 bash scripts/test_rjtv.sh
+      - name: Regression tests without the Lean proof runs
+        run: RJTV_REGRESS_NO_PROOF=1 bash scripts/test_regress.sh
+
+  full:
+    if: ${{ vars.RJTV_FULL_RUNNER != '' }}
+    runs-on: ${{ fromJSON(vars.RJTV_FULL_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 600
+    steps:
+      - uses: actions/checkout@v4
+      - name: Route git@github.com through HTTPS with the job token
+        run: |
+          git config --global url."https://x-access-token:${{ github.token }}@github.com/".insteadOf "git@github.com:"
+      - name: Install elan
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       - name: Check the dependency pins
         run: bash scripts/check_deps.sh
       - name: Build, prove, replay and regression tests, measured (build/metrics.json)
         run: python3 scripts/metrics.py --out build/metrics.json
       - name: tvlint (axioms, sorry, unsafe and FFI rules)
         run: lake exe tvlint
-      - name: Upstream checks (lean-nano-llvm tests, LL suite; lean-rj-isa and lean-rj-arith with their linters)
-        run: |
-          lake build lean-nano-llvm/Tests lean-nano-llvm/lean-nano-llvm
-          (cd .lake/packages/lean-nano-llvm && bash scripts/run_ll_tests.sh "$PWD/.lake/build/bin/lean-nano-llvm")
-          lake build lean-rj-isa/RjIsa lean-rj-isa/isalint lean-rj-arith/RjArith lean-rj-arith/rjlint
-          (cd .lake/packages/lean-rj-isa && lake exe isalint)
-          (cd .lake/packages/lean-rj-arith && lake exe rjlint)
       - name: Upload metrics
         if: always()
         uses: actions/upload-artifact@v4

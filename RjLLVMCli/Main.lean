@@ -3,6 +3,7 @@ import Lean.Data.Json
 import RjLLVMCli.Verdict
 import RjLLVMCli.Registry
 import RjLLVMCli.Contract
+import RjLLVMCli.Gen
 
 /-!
 # `rjtv`: the certificate command-line tool (plan §9)
@@ -118,10 +119,12 @@ structure Files where
   target : ByteArray
   contract : ByteArray
 
-/-- The checks that do not need Lean. Returns the registry entry and the source text, or the
-verdict of the run. The order of the checks fixes which reason a bad input gets. -/
+/-- The checks that do not need Lean. Returns the registry entry (`none`: no hand-written
+certificate binds these two files, so the certificate is generated, `RjLLVMCli.Gen`) and the
+source text, or the verdict of the run. The order of the checks fixes which reason a bad input
+gets. -/
 def preCheck (root : System.FilePath) (kernel : String) (f : Files) :
-    IO (Except Verdict (Entry × String)) := do
+    IO (Except Verdict (Option Entry × String)) := do
   let invalid (r : InvalidReason) := pure (Except.error (Verdict.invalidInput r))
   let t := f.target
   unless t.size ≥ 5 && t.get! 0 == 0x7f && t.get! 1 == 0x45 && t.get! 2 == 0x4c
@@ -140,24 +143,41 @@ def preCheck (root : System.FilePath) (kernel : String) (f : Files) :
     return ← invalid (.mismatch s!"--kernel is {kernel} but the contract is for {ckernel}")
   unless bytesContain t ((ByteArray.mk #[0]) ++ kernel.toUTF8 ++ (ByteArray.mk #[0])) do
     return ← invalid (.mismatch s!"the target has no symbol {kernel}")
-  let some e ← selectEntry root kernel t |
-    return .error (.unknown (.unsupportedSource s!"kernel {kernel} is not in the registry"))
+  let mut found : Option Entry := none
+  for e in lookupAll kernel do
+    if found.isNone && (← readBin? (root / e.fixtureTarget)) == some t
+        && (← readBin? (root / e.fixtureSource)) == some f.source then
+      found := some e
+  let some e := found | return .ok (none, source)
   let .ok canon := Json.parse e.contract |
     return .error (.unknown (.proofFailed s!"the registry contract of {kernel} is not valid JSON"))
   unless jsonEquiv cj canon do
     return .error (.unknown (.unsupportedSource
       s!"the contract is not the canonical contract of {kernel} ({e.contractFile})"))
-  let some fs ← readBin? (root / e.fixtureSource) |
-    return .error (.unknown (.proofFailed s!"cannot read {e.fixtureSource}"))
-  let some ft ← readBin? (root / e.fixtureTarget) |
-    return .error (.unknown (.proofFailed s!"cannot read {e.fixtureTarget}"))
-  unless f.target == ft do
-    return ← invalid (.certificateMismatch
-      s!"the target differs from {e.fixtureTarget}, which the certificate binds")
-  unless f.source == fs do
-    return ← invalid (.certificateMismatch
-      s!"the source differs from {e.fixtureSource}, which the certificate binds")
-  return .ok (e, source)
+  return .ok (some e, source)
+
+/-- The contract check of the generated certificate: the contract must be the canonical contract
+of the kernel's specification (`RjLLVMCli.EWContract`). -/
+def genContractCheck (kernel source : String) (contract : ByteArray) : Except Verdict Unit := do
+  let (k, sp) ← analyzeSource source kernel
+  let some ctext := String.fromUTF8? contract | throw (.invalidInput (.malformed "the contract"))
+  let .ok cj := Json.parse ctext | throw (.invalidInput (.malformed "the contract is not valid JSON"))
+  unless jsonEquiv cj (ewContractJson kernel k.paramNames sp) do
+    throw (.unknown (.unsupportedSource
+      s!"the contract is not the canonical contract of {kernel} (`rjtv contract` prints it)"))
+
+/-- The registry entry of a generated certificate. -/
+def genEntry (kernel : String) : Entry where
+  kernel := kernel
+  certModule := s!"{genPrefix}.TV3"
+  theoremName := genTheorem
+  level := .tv3
+  sourceConst := s!"{genPrefix}.src"
+  targetConst := s!"{genKernelModule}.hsaco"
+  fixtureSource := ""
+  fixtureTarget := ""
+  contractFile := ""
+  contract := ""
 
 /-! ## The Lean run -/
 
@@ -166,14 +186,30 @@ structure LeanRun where
   output : String
   wallMs : Nat
 
-def runLean (root certFile : System.FilePath) (timeoutS : Nat) : IO LeanRun := do
+/-- `lean file` with the repository's `LEAN_PATH`, and `extra` (a directory of generated
+`.olean` files) before it; `-o olean` when given. -/
+def runLeanIn (root : System.FilePath) (cwd file : System.FilePath) (extra : Option System.FilePath)
+    (olean : Option System.FilePath) (timeoutS : Nat) : IO LeanRun := do
   let lake := (← IO.getEnv "RJTV_LAKE").getD "lake"
+  let root ← IO.FS.realPath root
+  let pre := match extra with
+    | some d => d.toString
+    | none => ""
+  let leanArgs : Array String := #[file.toString] ++
+    (match olean with | some o => #["-o", o.toString] | none => #[])
+  let script := "if [ -n \"$0\" ]; then LEAN_PATH=\"$0:$LEAN_PATH\"; export LEAN_PATH; fi; exec lean \"$@\""
   let t0 ← IO.monoMsNow
   let out ← IO.Process.output {
-    cmd := "timeout", args := #["-k", "10", toString timeoutS, lake, "env", "lean",
-      certFile.toString], cwd := root }
+    cmd := "timeout",
+    args := #["-k", "10", toString timeoutS, lake, "--dir", root.toString, "env", "sh", "-c",
+      script, pre] ++ leanArgs,
+    cwd := some cwd }
   let t1 ← IO.monoMsNow
   return { exitCode := out.exitCode, output := out.stdout ++ out.stderr, wallMs := t1 - t0 }
+
+def runLean (root certFile : System.FilePath) (timeoutS : Nat)
+    (extra : Option System.FilePath := none) : IO LeanRun :=
+  runLeanIn root root certFile extra none timeoutS
 
 /-- The axioms that `#print axioms name` reported, or `none` if the output has no report. -/
 def axiomsOf? (output name : String) : Option (List String) :=
@@ -214,6 +250,47 @@ def deriveVerdict (e : Entry) (certFile : System.FilePath) (timeoutS : Nat) (r :
       | some a => .unknown (.proofFailed s!"a theorem depends on the axiom {a}, which is not allowed")
       | none => .verified e.level
   (v, reports)
+
+/-- Builds the generated modules in order (`RjLLVMCli.Gen.genModules`) into `dir / "build"`.
+Returns the total wall time, or the verdict of the first module that fails. -/
+def compileGen (root dir : System.FilePath) (timeoutS : Nat) : IO (Except (Verdict × Nat) Nat) := do
+  let gen ← IO.FS.realPath (dir / "gen")
+  IO.FS.createDirAll (dir / "build")
+  let build ← IO.FS.realPath (dir / "build")
+  let mut total := 0
+  for m in genModules do
+    let path := modulePath m
+    let olean := (build / path).withExtension "olean"
+    if let some p := olean.parent then IO.FS.createDirAll p
+    let r ← runLeanIn root gen path (some build) (some olean) timeoutS
+    total := total + r.wallMs
+    if r.exitCode != 0 || hasSub r.output "error" then
+      let firstLine := (r.output.splitOn "\n").find? (fun l => trim l ≠ "") |>.getD "" |> trim
+      let v : Verdict :=
+        if r.exitCode == 124 || r.exitCode == 137 then
+          .unknown (.resourceLimit s!"{m}: Lean did not finish in {timeoutS} s")
+        else if limitPatterns.any (hasSub r.output) then .unknown (.resourceLimit s!"{m}: {firstLine}")
+        else .unknown (.proofFailed s!"{m}: {firstLine}")
+      return .error (v, total)
+  return .ok total
+
+/-- After a failed analysis or join: `rjdiff` looks for a counterexample. Its COUNTEREXAMPLE
+replaces `v`; any other result keeps `v`. -/
+def withCounterexample (root dir : System.FilePath) (kernel : String) (v : Verdict) : IO Verdict := do
+  match v with
+  | .unknown (.unsupportedTarget _) | .unknown (.openObligation _) => pure ()
+  | _ => return v
+  let bin := (← IO.getEnv "RJTV_RJDIFF").getD (root / ".lake" / "build" / "bin" / "rjdiff").toString
+  unless ← System.FilePath.pathExists bin do return v
+  let bin ← IO.FS.realPath bin
+  let out ← IO.Process.output {
+    cmd := bin.toString, cwd := some dir,
+    args := #["--source", "input.ll", "--target", "kernel.hsaco", "--kernel", kernel,
+      "--contract", "contract.json", "--out", "rjdiff"] }
+  if out.exitCode == 1 then
+    let line := (out.stdout.splitOn "\n").find? (fun l => trim l ≠ "") |>.getD "" |> trim
+    return .counterexample s!"rjdiff (rjdiff/result.json): {line}"
+  return v
 
 /-! ## `result.json` -/
 
@@ -324,6 +401,9 @@ def usage : String :=
   "usage:
   rjtv prove  --source <input.ll> --target <kernel.hsaco> --kernel <name> --contract <file.json> --out <dir>
   rjtv replay --certificate <dir> --source <input.ll> --target <kernel.hsaco>
+  rjtv contract --source <input.ll> --kernel <name>   (print the canonical contract)
+  rjtv gen --source <input.ll> --target <kernel.hsaco> --kernel <name> --out <dir>
+            (write the generated certificate modules, without the Lean run)
 options: --root <repository root> (default: current directory), --timeout <seconds> (default 1200)
 exit codes: 0 VERIFIED, 1 COUNTEREXAMPLE, 2 UNKNOWN, 3 INVALID INPUT"
 
@@ -350,6 +430,8 @@ def prove (o : Opts) (root : System.FilePath) (timeoutS : Nat) : IO UInt32 := do
   IO.FS.createDirAll out
   for f in certFiles do
     if ← (out / f).pathExists then IO.FS.removeFile (out / f)
+  for d in ["gen", "build", "rjdiff", "replay"] do
+    if ← (out / d).pathExists then IO.FS.removeDirAll (out / d)
   let replay := s!"lake exe rjtv replay --certificate {outP} --source {srcP} --target {tgtP}"
   let mut info : ResultInfo := {
     command := "prove", verdict := .invalidInput (.malformed ""), kernel, entry? := none,
@@ -365,19 +447,67 @@ def prove (o : Opts) (root : System.FilePath) (timeoutS : Nat) : IO UInt32 := do
     return ← write { info with verdict := .invalidInput (.malformed s!"cannot read {tgtP}") }
   let some con ← readBin? conP |
     return ← write { info with verdict := .invalidInput (.malformed s!"cannot read {conP}") }
-  let (e, source) ← match ← preCheck root kernel { source := src, target := tgt, contract := con } with
+  let (e?, source) ← match ← preCheck root kernel { source := src, target := tgt, contract := con } with
     | .ok r => pure r
     | .error v => return ← write { info with verdict := v, entry? := ← selectEntry root kernel tgt }
-  info := { info with entry? := some e }
   IO.FS.writeBinFile (out / "input.ll") src
   IO.FS.writeBinFile (out / "kernel.hsaco") tgt
   IO.FS.writeBinFile (out / "contract.json") con
+  -- No hand-written certificate binds the two files: generate one.
+  let (e, extra, genMs) ← match e? with
+    | some e => pure (e, none, 0)
+    | none =>
+      let e := genEntry kernel
+      info := { info with entry? := some e }
+      if let .error v := genContractCheck kernel source con then
+        return ← write { info with verdict := v }
+      match ← generate root out kernel with
+      | .error v => return ← write { info with verdict := ← withCounterexample root out kernel v }
+      | .ok _ => pure ()
+      match ← compileGen root out timeoutS with
+      | .error (v, ms) => return ← write { info with verdict := v, leanWallMs? := some ms }
+      | .ok ms => pure (e, some (← IO.FS.realPath (out / "build")), ms)
+  info := { info with entry? := some e }
   IO.FS.writeFile (out / "Cert.lean") (certText e source tgt)
   let certFile ← IO.FS.realPath (out / "Cert.lean")
-  let run ← runLean root certFile timeoutS
+  let run ← runLean root certFile timeoutS extra
   let (v, axs) := deriveVerdict e certFile timeoutS run
-  write { info with verdict := v, axioms := axs, leanWallMs? := some run.wallMs,
+  write { info with verdict := v, axioms := axs, leanWallMs? := some (genMs + run.wallMs),
                     leanExitCode? := some run.exitCode }
+
+/-- `rjtv contract`: print the canonical contract of an elementwise kernel. -/
+def contractCmd (o : Opts) : IO UInt32 := do
+  let (some srcP, some kernel) := (o.get? "source", o.get? "kernel") |
+    usageError "contract needs --source and --kernel"
+  let some src ← readBin? srcP | finish kernel (.invalidInput (.malformed s!"cannot read {srcP}"))
+  let some source := String.fromUTF8? src |
+    finish kernel (.invalidInput (.malformed "the source is not UTF-8 text"))
+  match analyzeSource source kernel with
+  | .error v => finish kernel v
+  | .ok (k, sp) =>
+    IO.println (genContract kernel k sp)
+    return 0
+
+/-- `rjtv gen`: write the generated certificate modules of a kernel, without the Lean run. -/
+def genCmd (o : Opts) (root : System.FilePath) : IO UInt32 := do
+  let req (k : String) : Except String String := match o.get? k with
+    | some v => .ok v
+    | none => .error s!"gen needs --{k}"
+  let args := do pure (← req "source", ← req "target", ← req "kernel", ← req "out")
+  let (srcP, tgtP, kernel, outP) : String × String × String × String ← match args with
+    | .ok a => pure a
+    | .error m => return ← usageError m
+  let out : System.FilePath := outP
+  IO.FS.createDirAll out
+  let some src ← readBin? srcP | return ← finish kernel (.invalidInput (.malformed s!"cannot read {srcP}"))
+  let some tgt ← readBin? tgtP | return ← finish kernel (.invalidInput (.malformed s!"cannot read {tgtP}"))
+  IO.FS.writeBinFile (out / "input.ll") src
+  IO.FS.writeBinFile (out / "kernel.hsaco") tgt
+  match ← generate root out kernel with
+  | .error v => finish kernel v
+  | .ok g =>
+    IO.println s!"rjtv: wrote {out / "gen"} spec={EWSpec.toLean g.spec}"
+    return 0
 
 def replay (o : Opts) (root : System.FilePath) (timeoutS : Nat) : IO UInt32 := do
   let req (k : String) : Except String String := match o.get? k with
@@ -424,14 +554,36 @@ def replay (o : Opts) (root : System.FilePath) (timeoutS : Nat) : IO UInt32 := d
     finish kernel v
       s!" recorded={rec_} {if same then "matches the recorded verdict" else "DIFFERS from the recorded verdict"}"
   let files : Files := { source := copies[0]!, target := copies[1]!, contract := copies[2]! }
-  let (e, source) ← match ← preCheck root kernel files with
+  let (e?, source) ← match ← preCheck root kernel files with
     | .ok r => pure r
     | .error v => return ← compare v
+  -- A generated certificate: write the modules again from the copies, compare, build.
+  let (e, extra) ← match e? with
+    | some e => pure (e, none)
+    | none =>
+      if let .error v := genContractCheck kernel source files.contract then return ← compare v
+      let work := cert / "replay"
+      if ← work.pathExists then IO.FS.removeDirAll work
+      IO.FS.createDirAll work
+      IO.FS.writeBinFile (work / "input.ll") files.source
+      IO.FS.writeBinFile (work / "kernel.hsaco") files.target
+      IO.FS.writeBinFile (work / "contract.json") files.contract
+      match ← generate root work kernel with
+      | .error v => return ← compare v
+      | .ok _ => pure ()
+      for m in genModules do
+        let p := System.FilePath.mk "gen" / modulePath m
+        unless (← readBin? (cert / p)) == (← readBin? (work / p)) do
+          return ← invalid kernel (.certificateMismatch
+            s!"{p} differs from the text rjtv generates for these files")
+      match ← compileGen root work timeoutS with
+      | .error (v, _) => return ← compare v
+      | .ok _ => pure (genEntry kernel, some (← IO.FS.realPath (work / "build")))
   unless copies[3]! == (certText e source files.target).toUTF8 do
     return ← invalid kernel (.certificateMismatch
       "Cert.lean differs from the text rjtv generates for these files")
   let certFile ← IO.FS.realPath (cert / "Cert.lean")
-  let run ← runLean root certFile timeoutS
+  let run ← runLean root certFile timeoutS extra
   let (v, _) := deriveVerdict e certFile timeoutS run
   compare v
 
@@ -454,4 +606,6 @@ def main (args : List String) : IO UInt32 := do
     match cmd with
     | "prove" => prove o root timeoutS
     | "replay" => replay o root timeoutS
+    | "gen" => genCmd o root
+    | "contract" => contractCmd o
     | _ => usageError s!"unknown command {cmd}"

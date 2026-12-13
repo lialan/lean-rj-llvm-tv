@@ -14,9 +14,73 @@ Options for both commands:
 * `--root <dir>`: the repository root. The default is the current directory.
 * `--timeout <seconds>`: the time limit for the Lean run. The default is 1200.
 
-`rjtv` does not import `RjLLVM`. It writes a Lean file and runs `lake env lean` on it from the
-repository root. `rjtv` does not build the certificate module. Build it first, for example
-`lake build RjLLVM.Certificates.Fill`.
+Other commands:
+
+* `rjtv contract --source input.ll --kernel K`: print the canonical contract of `K` (the
+  contract a generated certificate is proved for).
+* `rjtv gen --source input.ll --target kernel.hsaco --kernel K --out DIR`: write the modules of
+  the generated certificate (below) without the Lean run.
+
+`rjtv` writes Lean files and runs `lean` on them with the repository's `LEAN_PATH`
+(`lake env`). It does not build the hand-written certificate modules. Build them first, for
+example `lake build RjLLVM.Certificates.Fill`.
+
+## The proof flow has no manual or agentic step
+
+Every step from the three input files to the verdict is fixed code:
+
+1. `rjtv` checks the inputs (ELF, UTF-8, the contract, the kernel symbol).
+2. If a registry entry binds the two files byte for byte, `rjtv` uses its hand-written
+   certificate module (below). Otherwise it **generates** the certificate (next section).
+3. The Lean kernel checks every module. The verdict comes from the exit code, the error text and
+   the `#print axioms` report (`Verdict rules`).
+
+A generator writes text from templates and from the results of compiled analyses; it does not
+search for proofs. A wrong generator or a wrong analysis gives a failed check (UNKNOWN), never a
+wrong VERIFIED: the theorem the kernel checks is `RjLLVM.Gen.ew_tv3`, proved once for every
+kernel of the class, and its premises are facts about the input files that the kernel evaluates.
+
+## Generated certificates
+
+For a kernel of the elementwise class (`docs/support.md`, "Generated certificates"), `rjtv prove`
+writes and builds these modules under `--out`:
+
+| Module | Written by | What the kernel checks |
+|---|---|---|
+| `gen/RjTV/Gen/Kernel/Hsaco.lean` | `scripts/gen_hsaco.py` | the code object bytes |
+| `gen/RjTV/Gen/Kernel/Parse.lean` | `scripts/gen_ew_launch.py` | the ELF parse (`elfCheck`) |
+| `gen/RjTV/Gen/Kernel/Note.lean` | `scripts/gen_ew_launch.py` | the metadata note |
+| `gen/RjTV/Gen/Kernel/Launch.lean` | `scripts/gen_ew_launch.py` | the metadata entry, `ObjFacts`, `ew_launch` |
+| `gen/RjTV/Gen/Src.lean` | `rjtv` (`RjLLVMCli.Gen.srcText`) | `srcAnalyze defn dl = some spec` |
+| `gen/RjTV/Gen/Tgt.lean` | `rjtv` (`tgtText`) | `tgtAnalyze params body = some result`, one fact per instruction |
+| `gen/RjTV/Gen/TV3.lean` | `rjtv` (`tv3Text`) | `kernel_translation_valid : EWTV3 ...` from `ew_tv3` |
+| `Cert.lean` | `rjtv` (`certText`) | the user's files equal the constants; `#print axioms` |
+
+The `.olean` files go to `--out/build`. The order of the steps:
+
+1. `srcAnalyze` (compiled) on the source gives the specification `spec`. None: UNKNOWN
+   `unsupportedSource`. The contract must be the canonical contract of `spec`
+   (`rjtv contract`).
+2. `gen_ew_launch.py --generate` reads the code object. Not of the class (one kernel, the common
+   prologue, `s_endpgm` at the end): UNKNOWN `unsupportedTarget`.
+3. `tgtAnalyze` (compiled) on the body words gives `result`. None: UNKNOWN `unsupportedTarget`.
+4. The join checks of `ew_tv3` (`RjLLVMCli.Gen.joinCheck`): the same ring normal form
+   (`rnormE`) of the source and machine expressions, the same output parameter, the bounds. A
+   failure: UNKNOWN `openObligation`.
+5. After a failure in step 3 or 4, `rjdiff` runs on the files. If it finds a counterexample, the
+   verdict is COUNTEREXAMPLE (`--out/rjdiff/result.json` has it).
+6. `lean` builds the seven modules in order, then checks `Cert.lean`.
+
+`rjtv replay` on a generated certificate writes the modules again from the certificate copies
+(in `replay/`), compares them byte for byte with `gen/`, builds them and compares the verdict.
+
+The certificate theorem is `RjTV.Gen.kernel_translation_valid`. Its statement, `EWTV3`
+(`RjLLVM/Gen/TV3.lean`), is the TV3 statement of the plan (§3.2): the contract can be met; for
+every input of the contract the source runs to its end in every work-item order, the launch
+succeeds, the machine halts (and every finished run reaches the same halt), the output bytes
+are the source's and no other byte changes.
+
+Resources (`xorsub_i32`, 3.3 KB code object): about 4 minutes and 25 GB peak (`Parse`).
 
 ## Registry
 
@@ -41,8 +105,8 @@ one for each compile configuration with a certificate. Each entry gives:
 `--kernel` gives the kernel symbol. If the kernel has more than one entry, `rjtv` selects the
 entry whose fixture target is byte for byte equal to the `--target` file. There is no option for
 the configuration: the code object selects it, and `replay` selects the same entry from the
-certificate copy of the code object. If no entry matches, `rjtv` uses the first entry of the
-kernel, and the target check gives `certificateMismatch`. For example:
+certificate copy of the code object. If no entry binds both files byte for byte, `rjtv`
+generates the certificate (`Generated certificates`). For example:
 
 ```
 lake exe rjtv prove --source fixtures/add3_i32_O0/input.ll \
@@ -150,9 +214,11 @@ A command line error (unknown command, missing option) also gives 3.
 
 ## Tests
 
-`scripts/test_rjtv.sh` runs the tool on bad inputs and on the fixtures. The `prove` cases on the
-fixtures expect exit code 2 (`openObligation`) while the certificate modules do not exist.
-Change them to 0 when the modules exist.
+`scripts/test_rjtv.sh` runs the tool on bad inputs, on the registry fixtures (VERIFIED) and on
+`xorsub_i32` through the generated path (VERIFIED, then replay). `RJTV_TEST_NO_PROOF=1` skips the
+generated proof. `scripts/test_regress.sh` runs `rjtv prove` on every mutant: a wrong mutant
+gives COUNTEREXAMPLE or UNKNOWN; the equivalent mutant `swap_ok` is VERIFIED by a generated
+certificate (`RJTV_REGRESS_NO_PROOF=1` skips it).
 
 ## `rjdiff`: concrete differential tests
 
