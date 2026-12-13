@@ -9,6 +9,7 @@ commits, oldest first:
 | `b3fd9df` | toolchain | `lean-toolchain` only |
 | `d9575b7` | compatibility | proofs, tactic scripts and renamed core APIs; no statement changes |
 | `e48adaa` | semantics | `SemanticsConfig.workItemId?` and `llvm.amdgcn.workitem.id.{x,y,z}` |
+| `ba95e59` | semantics | the work-item intrinsics take no arguments and return `i32`; an ID outside `[0, 1024)` is a static error |
 
 The pinned revision is the last one (see `lake-manifest.json`).
 
