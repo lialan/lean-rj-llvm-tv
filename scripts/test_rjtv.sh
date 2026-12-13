@@ -42,6 +42,7 @@ expect() {
 
 fill=fixtures/fill_i32
 add3=fixtures/add3_i32
+add3o0=fixtures/add3_i32_O0
 
 # (a) A kernel that is not in the registry: the add3_fn code object has the symbol `add3`.
 sed 's/"fill_i32"/"add3"/' contracts/fill32.json >"$tmp/add3fn.json"
@@ -89,6 +90,29 @@ expect f_prove_add3 0 - "$tmp/f3" prove \
   --contract contracts/add3_32.json --out "$tmp/f3"
 if ! grep -q '"level": "tv3"' "$tmp/f3/result.json"; then
   echo "FAIL f_prove_add3: result.json does not record level tv3"
+  fails=$((fails + 1))
+fi
+
+# The same for add3_i32 compiled with -O0: the registry entry of the -O0 code object
+# (RjLLVM.Certificates.Add3KernelO0), selected by the target bytes. VERIFIED tv3.
+expect f_prove_add3_O0 0 - "$tmp/f30" prove \
+  --source "$add3o0/input.ll" --target "$add3o0/kernel.hsaco" --kernel add3_i32 \
+  --contract contracts/add3_32.json --out "$tmp/f30"
+if ! grep -q '"level": "tv3"' "$tmp/f30/result.json"; then
+  echo "FAIL f_prove_add3_O0: result.json does not record level tv3"
+  fails=$((fails + 1))
+fi
+if ! grep -q '"theorem": "RjLLVM.Certificates.Add3KernelO0.add3_i32_O0_translation_valid"' \
+    "$tmp/f30/result.json"; then
+  echo "FAIL f_prove_add3_O0: result.json does not name the -O0 theorem"
+  fails=$((fails + 1))
+fi
+
+# replay of the -O0 certificate selects the same entry and gives the recorded verdict.
+expect replay_add3_O0 0 - - replay \
+  --certificate "$tmp/f30" --source "$add3o0/input.ll" --target "$add3o0/kernel.hsaco"
+if ! grep -q "matches the recorded verdict" "$tmp/replay_add3_O0.log"; then
+  echo "FAIL replay_add3_O0: the verdict does not match the recorded verdict"
   fails=$((fails + 1))
 fi
 

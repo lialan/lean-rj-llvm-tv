@@ -48,11 +48,11 @@ The parser runs at elaboration time (`ll_def%`); the kernel does not re-check it
 | `v_add_nc_u32`, `v_add3_u32`, `s_delay_alu` | yes | yes | yes (`ProgOk`) |
 | `s_setreg_imm32_b32` (MODE), `s_mov_b64` | yes | yes | yes (`FillEdges`, the prologue) |
 | `global_prefetch_b8`, `v_nop`, `s_clause` | yes | yes | yes (`instOk_empty`) |
-| `s_load_b96`/`b256 ... nv`, `s_wait_kmcnt` | yes | yes | yes (MemLift) |
+| `s_load_b64`/`b96`/`b256 ... nv`, `s_wait_kmcnt` | yes | yes | yes (MemLift) |
 | `global_store_b32 ... scale_offset` | yes | yes | yes (`LaneStore`, per-lane addresses) |
 | `global_load_b32` | yes | yes | no |
 | `s_endpgm` | yes | yes | yes (`FillEdges`: the halt) |
-| `s_wait_xcnt` | yes | yes | no (only in `add3_i32_O0`) |
+| `s_wait_xcnt` | yes | yes | yes (`instOk_empty`: the generated body is empty; only in `add3_i32_O0`) |
 
 ## Assumptions of every result
 
@@ -75,5 +75,6 @@ The parser runs at elaboration time (`ll_def%`); the kernel does not re-check it
 
 `RjLLVM/Fill/Parse.lean` checks the parse of the 3,304-byte code object in the kernel: about
 2 minutes and 40 GB of memory with Lean v4.36.0. `RjLLVM/Add3Kernel/Parse.lean` (3,560 bytes):
-about 3 minutes and 62 GB. A CI runner with less memory cannot build the
+about 3 minutes and 62 GB. `RjLLVM/Add3KernelO0/Parse.lean` (3,688 bytes): about 3 minutes and
+63 GB. A CI runner with less memory cannot build the
 certificate modules.

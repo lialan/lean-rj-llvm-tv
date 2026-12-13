@@ -105,6 +105,14 @@ end {certNamespace}
 
 /-! ## Checks before Lean -/
 
+/-- The entry of `kernel` whose fixture target is byte for byte `target`, else the first entry of
+`kernel` (module docstring of `RjLLVMCli.Registry`). -/
+def selectEntry (root : System.FilePath) (kernel : String) (target : ByteArray) :
+    IO (Option Entry) := do
+  for e in lookupAll kernel do
+    if (← readBin? (root / e.fixtureTarget)) == some target then return some e
+  return lookup? kernel
+
 structure Files where
   source : ByteArray
   target : ByteArray
@@ -132,7 +140,7 @@ def preCheck (root : System.FilePath) (kernel : String) (f : Files) :
     return ← invalid (.mismatch s!"--kernel is {kernel} but the contract is for {ckernel}")
   unless bytesContain t ((ByteArray.mk #[0]) ++ kernel.toUTF8 ++ (ByteArray.mk #[0])) do
     return ← invalid (.mismatch s!"the target has no symbol {kernel}")
-  let some e := lookup? kernel |
+  let some e ← selectEntry root kernel t |
     return .error (.unknown (.unsupportedSource s!"kernel {kernel} is not in the registry"))
   let .ok canon := Json.parse e.contract |
     return .error (.unknown (.proofFailed s!"the registry contract of {kernel} is not valid JSON"))
@@ -359,7 +367,7 @@ def prove (o : Opts) (root : System.FilePath) (timeoutS : Nat) : IO UInt32 := do
     return ← write { info with verdict := .invalidInput (.malformed s!"cannot read {conP}") }
   let (e, source) ← match ← preCheck root kernel { source := src, target := tgt, contract := con } with
     | .ok r => pure r
-    | .error v => return ← write { info with verdict := v, entry? := lookup? kernel }
+    | .error v => return ← write { info with verdict := v, entry? := ← selectEntry root kernel tgt }
   info := { info with entry? := some e }
   IO.FS.writeBinFile (out / "input.ll") src
   IO.FS.writeBinFile (out / "kernel.hsaco") tgt

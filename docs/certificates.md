@@ -20,21 +20,39 @@ repository root. `rjtv` does not build the certificate module. Build it first, f
 
 ## Registry
 
-`RjLLVMCli/Registry.lean` lists the supported kernels. Each entry gives:
+`RjLLVMCli/Registry.lean` lists the supported kernels. A kernel can have more than one entry:
+one for each compile configuration with a certificate. Each entry gives:
 
 * the kernel name;
 * the certificate module and its top theorem;
 * the level of the theorem (`tv3`);
 * the `String` constant that holds the source text, and the `ByteArray` constant that holds the
   code object;
-* the fixture files that these constants were made from (`fixtures/<kernel>/input.ll` and
-  `fixtures/<kernel>/kernel.hsaco`);
+* the fixture files that these constants were made from (`fixtures/<fixture>/input.ll` and
+  `fixtures/<fixture>/kernel.hsaco`);
 * the canonical contract. `contracts/fill32.json` and `contracts/add3_32.json` are copies of it.
 
-| Kernel | Certificate module | Contract |
-|---|---|---|
-| `fill_i32` | `RjLLVM.Certificates.Fill` | `contracts/fill32.json` |
-| `add3_i32` | `RjLLVM.Certificates.Add3Kernel` | `contracts/add3_32.json` |
+| Kernel | Fixture | Certificate module | Contract |
+|---|---|---|---|
+| `fill_i32` | `fixtures/fill_i32` (`-O3`) | `RjLLVM.Certificates.Fill` | `contracts/fill32.json` |
+| `add3_i32` | `fixtures/add3_i32` (`-O3`) | `RjLLVM.Certificates.Add3Kernel` | `contracts/add3_32.json` |
+| `add3_i32` | `fixtures/add3_i32_O0` (`-O0`) | `RjLLVM.Certificates.Add3KernelO0` | `contracts/add3_32.json` |
+
+`--kernel` gives the kernel symbol. If the kernel has more than one entry, `rjtv` selects the
+entry whose fixture target is byte for byte equal to the `--target` file. There is no option for
+the configuration: the code object selects it, and `replay` selects the same entry from the
+certificate copy of the code object. If no entry matches, `rjtv` uses the first entry of the
+kernel, and the target check gives `certificateMismatch`. For example:
+
+```
+lake exe rjtv prove --source fixtures/add3_i32_O0/input.ll \
+  --target fixtures/add3_i32_O0/kernel.hsaco --kernel add3_i32 \
+  --contract contracts/add3_32.json --out build/add3_O0
+```
+
+`RjLLVM.Certificates.Add3KernelO0.add3_i32_O3_O0_agree` is the cross-check of the two `add3_i32`
+entries: for every input of the contract, the `-O3` and the `-O0` machines halt with the same
+bytes in `d`.
 
 ## Certificate layout
 
@@ -91,7 +109,7 @@ checks are one step: the first contract problem found gives the reason.
 | The target has no symbol `<kernel>` (byte search for `\0<kernel>\0`) | INVALID INPUT | `mismatch` |
 | The kernel is not in the registry | UNKNOWN | `unsupportedSource` |
 | The contract is not equal to the canonical contract (after JSON normalization) | UNKNOWN | `unsupportedSource` |
-| The source or the target is not byte for byte equal to the fixture file of the registry | INVALID INPUT | `certificateMismatch` |
+| The source or the target is not byte for byte equal to the fixture file of the selected registry entry | INVALID INPUT | `certificateMismatch` |
 
 Then `prove` writes the certificate and runs `lake env lean Cert.lean`:
 
