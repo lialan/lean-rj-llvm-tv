@@ -90,6 +90,11 @@ import RjLLVM.Refinement.Behavior
 import RjLLVM.Refinement.Deterministic
 import RjLLVM.Refinement.Observation
 import RjLLVM.Refinement.Refines
+import RjLLVM.Refinement.TV3
+import RjLLVM.Refinement.TgtAccess
+import RjLLVM.Refinement.TgtTrace
+import RjLLVM.Refinement.CheckedSync
+import RjLLVM.Refinement.Examples
 import RjLLVM.Tactic
 import RjLLVM.TV1
 import RjLLVM.Certificates.Add3Kernel
