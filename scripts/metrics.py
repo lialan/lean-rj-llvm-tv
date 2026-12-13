@@ -31,6 +31,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CERTS = [
     ("fill_i32", "fixtures/fill_i32", "contracts/fill32.json", []),
     ("add3_i32", "fixtures/add3_i32", "contracts/add3_32.json", []),
+    ("add3_i32", "fixtures/add3_i32_O0", "contracts/add3_32.json", []),
 ]
 
 VERDICTS = {0: "VERIFIED", 1: "COUNTEREXAMPLE", 2: "UNKNOWN", 3: "INVALID INPUT"}
@@ -66,10 +67,11 @@ def main():
 
     certs = []
     for kernel, fx, contract, extra in CERTS:
-        out = os.path.join(logs, "cert-" + kernel)
+        tag = os.path.basename(fx)
+        out = os.path.join(logs, "cert-" + tag)
         cmd = ["lake", "exe", "rjtv", "prove", "--source", fx + "/input.ll", "--target",
                fx + "/kernel.hsaco", "--kernel", kernel, "--contract", contract, "--out", out] + extra
-        rc, wall, peak, _ = run(cmd, os.path.join(logs, "prove-" + kernel + ".log"))
+        rc, wall, peak, _ = run(cmd, os.path.join(logs, "prove-" + tag + ".log"))
         e = {"kernel": kernel, "fixture": fx, "exit": rc, "verdict": VERDICTS.get(rc, "?"),
              "wall_s": round(wall, 1), "peak_kib": peak}
         try:
