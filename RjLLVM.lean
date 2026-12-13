@@ -5,6 +5,13 @@ import RjLLVM.Add3Kernel.KernelISA
 import RjLLVM.Add3Kernel.Launch
 import RjLLVM.Add3Kernel.Object
 import RjLLVM.Add3Kernel.Parse
+import RjLLVM.Add3KernelO0.Code
+import RjLLVM.Add3KernelO0.Hsaco
+import RjLLVM.Add3KernelO0.Inputs
+import RjLLVM.Add3KernelO0.KernelISA
+import RjLLVM.Add3KernelO0.Launch
+import RjLLVM.Add3KernelO0.Object
+import RjLLVM.Add3KernelO0.Parse
 import RjLLVM.Contract
 import RjLLVM.Fill.Code
 import RjLLVM.Fill.Inputs
@@ -17,6 +24,10 @@ import RjLLVM.ISA.Add3Body
 import RjLLVM.ISA.Add3Edges
 import RjLLVM.ISA.Add3Insts
 import RjLLVM.ISA.Add3Kernel
+import RjLLVM.ISA.Add3O0Body
+import RjLLVM.ISA.Add3O0Edges
+import RjLLVM.ISA.Add3O0Insts
+import RjLLVM.ISA.Add3O0Kernel
 import RjLLVM.ISA.Compose
 import RjLLVM.ISA.FillBody
 import RjLLVM.ISA.FillEdges
@@ -42,3 +53,4 @@ import RjLLVM.Outcome
 import RjLLVM.Tactic
 import RjLLVM.TV1
 import RjLLVM.Certificates.Add3Kernel
+import RjLLVM.Certificates.Add3KernelO0

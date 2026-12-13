@@ -35,8 +35,8 @@ open RjLLVM.ISA
 open RjLLVM.Fill (loaded_sub wordOf_of_nat kernAddr_eq dwordByte)
 open RjLLVM.Add3Kernel (kernAddr argPtr kernargAddr Contract ptr_of_bytes toNat_ofNat_of_fits)
 
-attribute [local instance high] RjLLVM.ISA.fillRegs
 set_option warn.classDefReducibility false
+attribute [local instance high] RjLLVM.ISA.fillRegs
 
 set_option hygiene false in
 local notation "cfg" => @WaveConfig.gfx1250R RjLLVM.ISA.fillRegs
