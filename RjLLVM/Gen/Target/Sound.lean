@@ -1,0 +1,546 @@
+-- SPDX-License-Identifier: MIT
+import RjLLVM.Gen.Target.Analyze
+import RjLLVM.Gen.Target.Facts
+import RjLLVM.ISA.Add3Body
+
+/-!
+# Elementwise kernels, target side: the analysis is sound
+
+`run_sound`: if the abstract interpretation `AState.run` of a list of instructions succeeds, then
+on a wave and bytes that the abstract state describes (`Rel`), the run-time requirements of the
+list hold (`TPre`) and the exit wave and bytes that `trun` gives are described by the final
+abstract state. The requirements need the final state's accesses to be allowed (`Bnd`): the
+kernarg bytes `[kernAddr, + kmax)`, 128 readable bytes at each loaded pointer, 128 writable bytes
+at the stored pointer.
+
+The values are those of the body's entry wave `s0` and the entry bytes `M`:
+
+* `argPtr ps M s0 k`: the 64-bit little-endian pointer at `kernAddr s0 + kargOff ps k`;
+* `tgtEnv ps M s0 l`: `buf k` is the dword at `argPtr ps M s0 k + 4 l`, `arg i` the dword at
+  `kernAddr s0 + kargOff ps i`, `lane` is `l`.
+-/
+
+set_option maxRecDepth 100000
+
+namespace RjLLVM.Gen.Target
+
+open RjIsa RjIsa.Machine RjIsa.Exec RjIsa.Mem RjIsa.Logic RjIsa.Logic.Cdna5
+  RjIsa.Logic.Examples.Cdna5 RjIsa.Logic.Cdna5.Auto
+open RjIsa.Logic.Cdna5.MemLift hiding cfg
+open RjLLVM.ISA
+open RjLLVM.Fill (kernAddr kernAddr_eq dwordByte)
+open RjIsa.Verify.MachineMem (DataOk)
+
+attribute [local instance high] RjLLVM.ISA.fillRegs
+set_option hygiene false in
+local notation "cfg" => @WaveConfig.gfx1250R RjLLVM.ISA.fillRegs
+
+/-! ## The values -/
+
+/-- The kernarg offset of parameter `k`. -/
+def kargOff (ps : List Param) (k : Nat) : Nat := (kargOffsets ps).getD k 0
+
+/-- Pointer parameter `k`: the 64-bit little-endian value at `kernAddr s + kargOff ps k`. -/
+def argPtr (ps : List Param) (M : Bytes) (s : WaveState cfg) (k : Nat) : BitVec 64 :=
+  pack (wordOf M ((kernAddr s).toNat + kargOff ps k + 4)) (wordOf M ((kernAddr s).toNat + kargOff ps k))
+
+/-- The environment of lane `l`: `buf k` is the dword at `argPtr ps M s k + 4 l`, `arg i` the
+dword at `kernAddr s + kargOff ps i`, `lane` is `l`. -/
+def tgtEnv (ps : List Param) (M : Bytes) (s : WaveState cfg) (l : Nat) : Env where
+  buf k := wordOf M ((argPtr ps M s k).toNat + 4 * l)
+  arg i := wordOf M ((kernAddr s).toNat + kargOff ps i)
+  lane := BitVec.ofNat 32 l
+
+/-! ## The relation -/
+
+/-- The value `v` of an SGPR meets its abstract value. -/
+def SVOk (M : Bytes) (s0 : WaveState cfg) : SV → BitVec 32 → Prop
+  | .kLo, v => v = s0.readCell (.sgpr 0)
+  | .kHi, v => v = s0.readCell (.sgpr 1)
+  | .karg o, v => v = wordOf M ((kernAddr s0).toNat + o)
+  | .unk, _ => True
+
+/-- The wave `t` and bytes `Mt` meet the abstract state `A` (entry wave `s0`, entry bytes `M`). -/
+structure Rel (ps : List Param) (M : Bytes) (s0 : WaveState cfg) (A : AState) (t : WaveState cfg)
+    (Mt : Bytes) : Prop where
+  exec : execOf t = execOf s0
+  sg : ∀ j, SVOk M s0 (A.sg j) (t.readCell (.sgpr j))
+  vg : ∀ r e, A.vg r = some e → ∀ l < 32, t.readCell (.vgpr r l) = e.eval (tgtEnv ps M s0 l)
+  mem0 : A.out = none → Mt = M
+  mem1 : ∀ p e, A.out = some (p, e) → ∃ (a : Nat → Nat) (byte : Nat → Nat → BitVec 8),
+    (∀ l < 32, a l = (argPtr ps M s0 p).toNat + 4 * l) ∧
+    (∀ l < 32, ∀ j < 4, byte l j = dwordByte (e.eval (tgtEnv ps M s0 l)) j) ∧
+    Mt = lstoreMem M (execOf s0) a 4 byte
+
+/-- The accesses of the abstract state are allowed. -/
+structure Bnd (ps : List Param) (L : Layout) (M : Bytes) (s0 : WaveState cfg) (A : AState) :
+    Prop where
+  karg : AccessOk L ⟨.read, kernAddr s0, A.kmax⟩
+  loads : ∀ p ∈ A.loads, AccessOk L ⟨.read, argPtr ps M s0 p, 128⟩
+  out : ∀ p e, A.out = some (p, e) → AccessOk L ⟨.write, argPtr ps M s0 p, 128⟩
+
+/-- `A'` extends `A`: more kernarg bytes, more loads, the same store. -/
+structure Le (A A' : AState) : Prop where
+  kmax : A.kmax ≤ A'.kmax
+  loads : ∀ p ∈ A.loads, p ∈ A'.loads
+  out : ∀ x, A.out = some x → A'.out = some x
+
+theorem Le.refl (A : AState) : Le A A := ⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩
+
+theorem Le.trans {A B C : AState} (h1 : Le A B) (h2 : Le B C) : Le A C :=
+  ⟨Nat.le_trans h1.kmax h2.kmax, fun p h => h2.loads p (h1.loads p h),
+    fun x h => h2.out x (h1.out x h)⟩
+
+theorem accessOk_sub {L : Layout} {k : AccessKind} {a a' : BitVec 64} {n n' d : Nat}
+    (h : AccessOk L ⟨k, a, n⟩) (ha : a'.toNat = a.toNat + d) (hd : d + n' ≤ n) :
+    AccessOk L ⟨k, a', n'⟩ := by
+  obtain ⟨h1, h2⟩ := h
+  refine ⟨?_, fun x hx => ?_⟩
+  · show a'.toNat + n' ≤ 2 ^ 64
+    have : a.toNat + n ≤ 2 ^ 64 := h1
+    omega
+  · show DataOk L k (a'.toNat + x)
+    have hx' : x < n' := hx
+    have := h2 (d + x) (show d + x < n by omega)
+    rwa [ha, Nat.add_assoc]
+
+theorem Bnd.of_le {ps : List Param} {L : Layout} {M : Bytes} {s0 : WaveState cfg} {A A' : AState}
+    (h : Bnd ps L M s0 A') (hle : Le A A') : Bnd ps L M s0 A :=
+  ⟨accessOk_sub h.karg (d := 0) rfl (by have := hle.kmax; omega),
+    fun p hp => h.loads p (hle.loads p hp), fun p e he => h.out p e (hle.out _ he)⟩
+
+/-! ## Parameters -/
+
+theorem idxAt_spec {want : Param} {o : Nat} :
+    ∀ (ps : List Param) (xs : List Nat) (j i : Nat), idxAt want o ps xs j = some i →
+      j ≤ i ∧ xs.getD (i - j) 0 = o
+  | [], _, _, _, h => by simp [idxAt] at h
+  | _ :: _, [], _, _, h => by simp [idxAt] at h
+  | p :: ps, x :: xs, j, i, h => by
+    simp only [idxAt] at h
+    split at h
+    · rename_i hc
+      simp only [Option.some.injEq] at h
+      subst h
+      simp [hc.2]
+    · obtain ⟨h1, h2⟩ := idxAt_spec ps xs (j + 1) i h
+      refine ⟨by omega, ?_⟩
+      rw [show i - j = (i - (j + 1)) + 1 by omega]
+      simpa using h2
+
+theorem paramAt_spec {ps : List Param} {want : Param} {o i : Nat} (h : paramAt ps want o = some i) :
+    kargOff ps i = o := by
+  have := (idxAt_spec ps (kargOffsets ps) 0 i h).2
+  simpa [kargOff] using this
+
+/-! ## Scalar load addresses -/
+
+theorem ofNat_and_not3 {off : Nat} (h4 : off % 4 = 0) :
+    (BitVec.ofNat 64 off &&& ~~~(BitVec.ofNat 64 3)) = BitVec.ofNat 64 off := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_ofNat]
+  rcases Nat.lt_or_ge i 2 with h | h
+  · have : Nat.testBit off i = false := by
+      rcases (show i = 0 ∨ i = 1 by omega) with rfl | rfl
+      · simp [Nat.testBit_zero]; omega
+      · rw [show (1 : Nat) = 0 + 1 from rfl, Nat.testBit_succ, Nat.testBit_zero]; simp; omega
+    simp [this]
+  · have : Nat.testBit 3 i = false :=
+      Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le (by decide : 3 < 2 ^ 2)
+        (Nat.pow_le_pow_right (by decide) h))
+    simp [this, hi]
+
+theorem sA_eq {t s0 : WaveState cfg} {S off : Nat}
+    (h0 : t.readCell (.sgpr S) = s0.readCell (.sgpr 0))
+    (h1 : t.readCell (.sgpr (S + 1)) = s0.readCell (.sgpr 1)) (h4 : off % 4 = 0) :
+    sA S (off : Int) (Operand.readLoc t) = kernAddr s0 + BitVec.ofNat 64 off := by
+  rw [kernAddr_eq]
+  simp only [sA, cellOf_readLoc, h0, h1, smemAddr, BitVec.ofInt_natCast, ofNat_and_not3 h4]
+  congr 1
+  simp
+
+theorem sA_toNat {t s0 : WaveState cfg} {S off : Nat}
+    (h0 : t.readCell (.sgpr S) = s0.readCell (.sgpr 0))
+    (h1 : t.readCell (.sgpr (S + 1)) = s0.readCell (.sgpr 1)) (h4 : off % 4 = 0)
+    (hb : (kernAddr s0).toNat + off < 2 ^ 64) :
+    (sA S (off : Int) (Operand.readLoc t)).toNat = (kernAddr s0).toNat + off := by
+  rw [sA_eq h0 h1 h4, BitVec.toNat_add, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega : off < 2 ^ 64),
+    Nat.mod_eq_of_lt hb]
+
+/-! ## Lane addresses -/
+
+theorem laneAddr_ptr {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {A : AState}
+    {t : WaveState cfg} {Mt : Bytes} {S V p : Nat} (hR : Rel ps M s0 A t Mt)
+    (hp : ptrAt ps A S = some p) (hV : A.vg V = some .lane)
+    (hA : (argPtr ps M s0 p).toNat + 128 ≤ 2 ^ 64) {l : Nat} (hl : l < 32) :
+    (laneAddr t S V 4 0 l).toNat = (argPtr ps M s0 p).toNat + 4 * l := by
+  have hS := hR.sg S
+  have hS1 := hR.sg (S + 1)
+  have hv : t.readCell (.vgpr V l) = BitVec.ofNat 32 l := hR.vg V .lane hV l hl
+  rcases e1 : A.sg S with _ | _ | o | _ <;> rcases e2 : A.sg (S + 1) with _ | _ | o' | _ <;>
+    simp [ptrAt, e1, e2] at hp
+  obtain ⟨rfl, hp⟩ := hp
+  have hk := paramAt_spec hp
+  rw [e1] at hS
+  rw [e2] at hS1
+  simp only [SVOk] at hS hS1
+  have e : laneAddr t S V 4 0 l = argPtr ps M s0 p + BitVec.ofNat 64 l * BitVec.ofNat 64 4 := by
+    simp only [laneAddr, argPtr, hk, hS, hS1, hv, RjLLVM.Fill.signExtend_ofNat_lt hl,
+      Nat.add_assoc]
+    exact BitVec.add_zero _
+  rw [e]
+  simp only [BitVec.toNat_add, BitVec.toNat_mul, BitVec.toNat_ofNat]
+  have e1 : l % 2 ^ 64 = l := Nat.mod_eq_of_lt (by omega)
+  have e2 : 4 % 2 ^ 64 = 4 := rfl
+  rw [e1, e2, Nat.mod_eq_of_lt (show l * 4 < 2 ^ 64 by omega), Nat.mod_eq_of_lt (by omega)]
+  omega
+
+/-! ## Sources -/
+
+theorem srcV_eval {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {A : AState}
+    {t : WaveState cfg} {Mt : Bytes} (hR : Rel ps M s0 A t Mt) {a : SrcK} {e : LExpr}
+    (h : srcExpr ps A a = some e) {l : Nat} (hl : l < 32) :
+    srcV t a l = e.eval (tgtEnv ps M s0 l) := by
+  cases a with
+  | vgpr r => exact hR.vg r e h l hl
+  | sgpr j =>
+    have hj := hR.sg j
+    rcases e1 : A.sg j with _ | _ | o | _ <;> simp [srcExpr, e1] at h
+    obtain ⟨i, hi, rfl⟩ := h
+    rw [e1] at hj
+    simp only [SVOk] at hj
+    rw [srcV_sgpr, hj]
+    simp only [LExpr.eval, tgtEnv, paramAt_spec hi]
+  | const v =>
+    simp only [srcExpr, Option.some.injEq] at h
+    subst h
+    simp [LExpr.eval]
+  | execLo => simp [srcExpr] at h
+
+/-! ## The waves after the steps -/
+
+theorem rel_loads {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {A : AState}
+    {t : WaveState cfg} {Mt : Bytes} (hR : Rel ps M s0 A t Mt) (x : List Nat) :
+    Rel ps M s0 { A with loads := x } t Mt :=
+  ⟨hR.exec, hR.sg, hR.vg, hR.mem0, hR.mem1⟩
+
+theorem rel_postW_nil {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {A : AState}
+    {t : WaveState cfg} {Mt : Bytes} (hR : Rel ps M s0 A t Mt) (n : Nat) (g : Option WaitTarget) :
+    Rel ps M s0 A (postW t [] n g) Mt := by
+  refine ⟨?_, fun j => ?_, fun r e he l hl => ?_, hR.mem0, hR.mem1⟩
+  · rw [RjLLVM.Fill.execOf_postW' t n g plainW_nil, hR.exec]
+  · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp), cellAfter_nil]
+    exact hR.sg j
+  · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp), cellAfter_nil]
+    exact hR.vg r e he l hl
+
+/-- A VALU write of `F` into `v[D]` on the EXEC lanes. -/
+theorem rel_vW {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {A : AState}
+    {t : WaveState cfg} {Mt : Bytes} (hR : Rel ps M s0 A t Mt)
+    (hex : ∀ l < 32, (execOf s0).getLsbD l = true) {D : Nat} (hD : D < 1024)
+    {F : Nat → BitVec 32} {e : LExpr} (hF : ∀ l < 32, F l = e.eval (tgtEnv ps M s0 l)) (n : Nat)
+    (g : Option WaitTarget) :
+    Rel ps M s0 (A.setV D e)
+      (postW t (RjIsa.Logic.Examples.Cdna5.vWrites D (execOf t) F (List.range 32)) n g) Mt := by
+  refine ⟨?_, fun j => ?_, fun r e' he l hl => ?_, hR.mem0, hR.mem1⟩
+  · rw [RjLLVM.Fill.execOf_postW' t n g (plainW_vWrites_range hD _ _), hR.exec]
+  · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp),
+      cellAfter_vWrites_other _ _ _ (by simp)]
+    exact hR.sg j
+  · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp),
+      cellAfter_vWrites_range _ _ _ _ _ hD, hR.exec]
+    simp only [AState.setV] at he
+    by_cases hr : r = D
+    · subst hr
+      simp only [ite_true, Option.some.injEq] at he
+      subst he
+      rw [ite_eq_left ⟨rfl, hl, hex l hl⟩]
+      exact hF l hl
+    · rw [ite_eq_right hr] at he
+      rw [ite_eq_right (fun h => hr h.1.symm)]
+      exact hR.vg r e' he l hl
+
+theorem cellAfter_loadW_vgpr (f : Bytes) (D : Nat) (A : BitVec 64) (r l : Nat) (v : BitVec 32) :
+    ∀ cnt, cellAfter (.vgpr r l) (loadW f D cnt A) v = v
+  | 0 => rfl
+  | cnt + 1 => by
+    have e : loadW f D (cnt + 1) A = loadW f D cnt A ++
+        [Operand.Write.word (.sgpr (D + cnt)) (wordOf f (A.toNat + 4 * cnt))] := by
+      simp [loadW, List.range_succ]
+    rw [e, cellAfter_append, cellAfter_loadW_vgpr f D A r l v cnt]
+    simp
+
+/-- `s_load` of `cnt` kernarg dwords at byte offset `off` into `s[D ..]`. -/
+theorem rel_sload {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {A : AState}
+    {t : WaveState cfg} (hR : Rel ps M s0 A t M) {D cnt S off n : Nat} (hD : D + cnt ≤ 128)
+    (hA : (sA S (off : Int) (Operand.readLoc t)).toNat = (kernAddr s0).toNat + off) :
+    Rel ps M s0 { A with
+        sg := fun j => if D ≤ j ∧ j < D + cnt then .karg (off + 4 * (j - D)) else A.sg j,
+        kmax := max A.kmax (off + 4 * cnt) }
+      (issuePost t (loadW M D cnt (sA S (off : Int) (Operand.readLoc t))) n) M := by
+  have hinb : ∀ i < cnt, (Cell.sgpr (D + i)).InBounds cfg := fun i hi =>
+    RjLLVM.Add3Kernel.sgpr_inb (by omega)
+  refine ⟨?_, fun j => ?_, fun r e he l hl => ?_, hR.mem0, hR.mem1⟩
+  · rw [execOf_post' n (plainW_loadW M _ hinb), hR.exec]
+  · rw [readCell_issuePost_eq _ _ _ (by simp) (by simp), RjLLVM.Add3Kernel.cellAfter_loadW_sgpr]
+    show SVOk M s0 (if D ≤ j ∧ j < D + cnt then _ else _) _
+    by_cases hj : D ≤ j ∧ j < D + cnt
+    · have hinbj : (Cell.sgpr j).InBounds cfg := RjLLVM.Add3Kernel.sgpr_inb (by omega)
+      simp only [hj, hinbj, and_self, ↓reduceIte, SVOk, hA, Nat.add_assoc]
+    · have hn : ¬ (D ≤ j ∧ j < D + cnt ∧ (Cell.sgpr j).InBounds cfg) := fun h => hj ⟨h.1, h.2.1⟩
+      simp only [hn, hj, ↓reduceIte]
+      exact hR.sg j
+  · rw [readCell_issuePost_eq _ _ _ (by simp) (by simp), cellAfter_loadW_vgpr]
+    exact hR.vg r e he l hl
+
+theorem plainW_movW' {D S : Nat} (hD : D + 1 ≤ 101) (s : WaveState cfg) : PlainW (movW D S s) :=
+  plainW_movW hD s
+
+/-- `s_mov_b64 s[D:D+1], s[S:S+1]`. -/
+theorem rel_smov {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {A : AState}
+    {t : WaveState cfg} {Mt : Bytes} (hR : Rel ps M s0 A t Mt) {D S : Nat} (hD : D + 1 ≤ 101) :
+    Rel ps M s0 { A with
+        sg := fun j => if j = D then A.sg S else if j = D + 1 then A.sg (S + 1) else A.sg j }
+      (postW t (movW D S t) 1 none) Mt := by
+  refine ⟨?_, fun j => ?_, fun r e he l hl => ?_, hR.mem0, hR.mem1⟩
+  · rw [RjLLVM.Fill.execOf_postW' t 1 none (plainW_movW hD t), hR.exec]
+  · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp)]
+    have hiD : (Cell.sgpr D).InBounds cfg := RjLLVM.Add3Kernel.sgpr_inb (by omega)
+    have hiD1 : (Cell.sgpr (D + 1)).InBounds cfg := RjLLVM.Add3Kernel.sgpr_inb (by omega)
+    show SVOk M s0 (if j = D then _ else if j = D + 1 then _ else _) _
+    simp only [movW, cellAfter_cons_word, cellAfter_nil, Cell.sgpr.injEq]
+    by_cases h1 : j = D + 1
+    · subst h1
+      simp only [hiD1, and_self, ↓reduceIte, show D + 1 ≠ D by omega]
+      exact hR.sg (S + 1)
+    · by_cases h0 : j = D
+      · subst j
+        simp only [hiD, and_self, ↓reduceIte, show (D + 1 = D) = False by simp, false_and]
+        exact hR.sg S
+      · simp only [h0, h1, Ne.symm h0, Ne.symm h1, false_and, ↓reduceIte]
+        exact hR.sg j
+  · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp)]
+    simp only [movW, cellAfter_cons_word, cellAfter_nil]
+    simp only [reduceCtorEq, false_and, ite_false]
+    exact hR.vg r e he l hl
+
+/-! ## One step -/
+
+theorem le_setV (A : AState) (D : Nat) (e : LExpr) : Le A (A.setV D e) :=
+  ⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩
+
+theorem step_le {ps : List Param} {i : TI} {A A' : AState} (h : A.step ps i = some A') : Le A A' := by
+  cases i with
+  | sload cls n D cnt S off =>
+    simp only [AState.step] at h
+    split at h
+    · split at h
+      · cases h
+        exact ⟨Nat.le_max_left _ _, fun _ h => h, fun _ h => h⟩
+      · cases h
+    · cases h
+  | wait cls n imm =>
+    simp only [AState.step] at h
+    split at h
+    · cases h; exact Le.refl _
+    · cases h
+  | nop cls n =>
+    simp only [AState.step, Option.some.injEq] at h
+    subst h; exact Le.refl _
+  | smov D S =>
+    simp only [AState.step] at h
+    split at h
+    · cases h; exact ⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩
+    · cases h
+  | vmov n D a =>
+    simp only [AState.step] at h
+    split at h
+    · obtain ⟨e, -, rfl⟩ := Option.map_eq_some_iff.mp h
+      exact le_setV _ _ _
+    · cases h
+  | vbin op n D a c =>
+    simp only [AState.step] at h
+    split at h
+    · split at h
+      · obtain ⟨e, -, rfl⟩ := Option.map_eq_some_iff.mp h
+        exact le_setV _ _ _
+      · cases h
+    · cases h
+  | vtern op n D a c e =>
+    simp only [AState.step] at h
+    split at h
+    · split at h
+      · obtain ⟨e, -, rfl⟩ := Option.map_eq_some_iff.mp h
+        exact le_setV _ _ _
+      · cases h
+    · cases h
+  | lload n D S V =>
+    simp only [AState.step] at h
+    split at h
+    · split at h
+      · obtain ⟨p, -, rfl⟩ := Option.map_eq_some_iff.mp h
+        exact ⟨Nat.le_refl _, fun _ h => List.mem_cons_of_mem _ h, fun _ h => h⟩
+      · cases h
+    · cases h
+  | lstore n S V R =>
+    simp only [AState.step] at h
+    split at h
+    · rename_i ho _ _
+      obtain ⟨p, -, rfl⟩ := Option.map_eq_some_iff.mp h
+      exact ⟨Nat.le_refl _, fun _ h => h, fun x h => by simp [ho] at h⟩
+    · cases h
+
+theorem run_le {ps : List Param} : ∀ (P : List TI) {A Af : AState}, A.run ps P = some Af → Le A Af
+  | [], A, Af, h => by
+    simp only [AState.run, Option.some.injEq] at h
+    subst h; exact Le.refl _
+  | i :: P, A, Af, h => by
+    simp only [AState.run] at h
+    split at h
+    · rename_i A' hA'
+      exact (step_le hA').trans (run_le P h)
+    · cases h
+
+theorem step_sound {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {L : Layout}
+    (hex : ∀ l < 32, (execOf s0).getLsbD l = true) {i : TI} {A A' : AState} {t : WaveState cfg}
+    {Mt : Bytes} (h : A.step ps i = some A') (hR : Rel ps M s0 A t Mt) (hB : Bnd ps L M s0 A') :
+    i.Pre {} L t ∧ Rel ps M s0 A' (i.wave t Mt) (i.mem t Mt) := by
+  cases i with
+  | sload cls n D cnt S off =>
+    simp only [AState.step] at h
+    split at h
+    · rename_i e1 e2 e3
+      split at h
+      · rename_i hc
+        cases h
+        obtain rfl := hR.mem0 e3
+        have h0 : t.readCell (.sgpr S) = s0.readCell (.sgpr 0) := by
+          have := hR.sg S; rw [e1] at this; exact this
+        have h1 : t.readCell (.sgpr (S + 1)) = s0.readCell (.sgpr 1) := by
+          have := hR.sg (S + 1); rw [e2] at this; exact this
+        have hk := hB.karg.1
+        have hkm : off + 4 * cnt ≤ max A.kmax (off + 4 * cnt) := Nat.le_max_right _ _
+        have hk' : (kernAddr s0).toNat + max A.kmax (off + 4 * cnt) ≤ 2 ^ 64 := hk
+        have hA := sA_toNat h0 h1 hc.1 (by omega)
+        exact ⟨accessOk_sub hB.karg hA (by simpa using hkm), rel_sload hR hc.2.2 hA⟩
+      · cases h
+    · cases h
+  | wait cls n imm =>
+    simp only [AState.step] at h
+    split at h
+    · rename_i hs
+      cases h
+      exact ⟨hs, rel_postW_nil hR n (some (waitT cls imm))⟩
+    · cases h
+  | nop cls n =>
+    simp only [AState.step, Option.some.injEq] at h
+    subst h
+    exact ⟨trivial, rel_postW_nil hR n none⟩
+  | smov D S =>
+    simp only [AState.step] at h
+    split at h
+    · rename_i hD
+      cases h
+      exact ⟨trivial, rel_smov hR hD⟩
+    · cases h
+  | vmov n D a =>
+    simp only [AState.step] at h
+    split at h
+    · rename_i hD
+      obtain ⟨e, he, rfl⟩ := Option.map_eq_some_iff.mp h
+      exact ⟨trivial, rel_vW hR hex hD (fun l hl => srcV_eval hR he hl) n none⟩
+    · cases h
+  | vbin op n D a c =>
+    simp only [AState.step] at h
+    split at h
+    · rename_i hD
+      split at h
+      · rename_i ea ec ha hc
+        obtain ⟨e, he, rfl⟩ := Option.map_eq_some_iff.mp h
+        refine ⟨trivial, rel_vW hR hex hD (fun l hl => ?_) n none⟩
+        rw [VBin.eval_expr he, srcV_eval hR ha hl, srcV_eval hR hc hl]
+      · cases h
+    · cases h
+  | vtern op n D a c e =>
+    simp only [AState.step] at h
+    split at h
+    · rename_i hD
+      split at h
+      · rename_i ea ec ee ha hc he'
+        obtain ⟨e, he, rfl⟩ := Option.map_eq_some_iff.mp h
+        refine ⟨trivial, rel_vW hR hex hD (fun l hl => ?_) n none⟩
+        rw [VTern.eval_expr he, srcV_eval hR ha hl, srcV_eval hR hc hl, srcV_eval hR he' hl]
+      · cases h
+    · cases h
+  | lload n D S V =>
+    simp only [AState.step] at h
+    split at h
+    · rename_i ho hv
+      split at h
+      · rename_i hD
+        obtain ⟨p, hp, rfl⟩ := Option.map_eq_some_iff.mp h
+        obtain rfl := hR.mem0 ho
+        have hBp := hB.loads p (List.mem_cons_self ..)
+        have hA := hBp.1
+        have ha := fun l (hl : l < 32) => laneAddr_ptr hR hp hv hA hl
+        refine ⟨⟨fun q l hql hl _ _ => ?_, fun l hl _ => ?_⟩, ?_⟩
+        · simp only [laneAddrs]
+          rw [ha q (by omega), ha l hl]
+          omega
+        · exact accessOk_sub hBp (ha l hl) (by omega)
+        · refine rel_loads (rel_vW hR hex hD (fun l hl => ?_) n none) _
+          simp only [laneAddrs, ha l hl, LExpr.eval, tgtEnv]
+      · cases h
+    · cases h
+  | lstore n S V R =>
+    simp only [AState.step] at h
+    split at h
+    · rename_i e ho hv hR'
+      obtain ⟨p, hp, rfl⟩ := Option.map_eq_some_iff.mp h
+      obtain rfl := hR.mem0 ho
+      have hBp := hB.out p e rfl
+      have hA := hBp.1
+      have ha := fun l (hl : l < 32) => laneAddr_ptr hR hp hv hA hl
+      refine ⟨⟨fun q l hql hl _ _ => ?_, fun l hl _ => ?_⟩, ?_⟩
+      · simp only [laneAddrs]
+        rw [ha q (by omega), ha l hl]
+        omega
+      · exact accessOk_sub hBp (ha l hl) (by omega)
+      · refine ⟨?_, fun j => ?_, fun r e' he l hl => ?_, (fun h => by cases h), fun p' e' he => ?_⟩
+        · rw [TI.wave, execOf_post' n plainW_nil, hR.exec]
+        · rw [TI.wave, readCell_issuePost_eq _ _ _ (by simp) (by simp), cellAfter_nil]
+          exact hR.sg j
+        · rw [TI.wave, readCell_issuePost_eq _ _ _ (by simp) (by simp), cellAfter_nil]
+          exact hR.vg r e' he l hl
+        · simp only [Option.some.injEq, Prod.mk.injEq] at he
+          obtain ⟨rfl, rfl⟩ := he
+          refine ⟨laneAddrs t S V 4 0, laneByte t R, fun l hl => ha l hl, fun l hl j hj => ?_, ?_⟩
+          · simp only [laneByte, Nat.div_eq_of_lt hj, Nat.mod_eq_of_lt hj, Nat.add_zero,
+              hR.vg R e hR' l hl, dwordByte]
+          · simp only [TI.mem, hR.exec]
+    · cases h
+
+/-! ## The run -/
+
+/-- **The analysis is sound.** -/
+theorem run_sound {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {L : Layout}
+    (hex : ∀ l < 32, (execOf s0).getLsbD l = true) :
+    ∀ (P : List TI) {A Af : AState} {t : WaveState cfg} {Mt : Bytes}, A.run ps P = some Af →
+      Rel ps M s0 A t Mt → Bnd ps L M s0 Af →
+      TPre {} L P (t, Mt) ∧ Rel ps M s0 Af (trun P (t, Mt)).1 (trun P (t, Mt)).2
+  | [], A, Af, t, Mt, h, hR, _ => by
+    simp only [AState.run, Option.some.injEq] at h
+    subst h
+    exact ⟨trivial, hR⟩
+  | i :: P, A, Af, t, Mt, h, hR, hB => by
+    simp only [AState.run] at h
+    split at h
+    · rename_i A' hA'
+      have hB' : Bnd ps L M s0 A' := hB.of_le (run_le P h)
+      obtain ⟨hpre, hR'⟩ := step_sound hex hA' hR hB'
+      obtain ⟨hT, hR''⟩ := run_sound hex P h hR' hB
+      exact ⟨⟨hpre, hT⟩, hR''⟩
+    · cases h
+
+end RjLLVM.Gen.Target

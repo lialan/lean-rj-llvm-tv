@@ -173,7 +173,7 @@ def AState.step (ps : List Param) (A : AState) : TI → Option AState
   | .sload _ _ D cnt S off =>
     match A.sg S, A.sg (S + 1), A.out with
     | .kLo, .kHi, none =>
-      if off % 4 = 0 ∧ D + cnt ≤ 128 then
+      if off % 4 = 0 ∧ 0 < cnt ∧ D + cnt ≤ 128 then
         some { A with
           sg := fun j => if D ≤ j ∧ j < D + cnt then .karg (off + 4 * (j - D)) else A.sg j,
           kmax := max A.kmax (off + 4 * cnt) }
