@@ -28,9 +28,21 @@ jobs:
             lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-
       - name: Check the dependency pins
         run: bash scripts/check_deps.sh
-      - name: Build (library, tests, certificates, tvlint)
-        run: lake build
+      - name: Build, prove, replay and regression tests, measured (build/metrics.json)
+        run: python3 scripts/metrics.py --out build/metrics.json
       - name: tvlint (axioms, sorry, unsafe and FFI rules)
         run: lake exe tvlint
-      - name: Mutation regression suite (rjdiff, docs/regression.md)
-        run: bash scripts/test_regress.sh
+      - name: Upstream checks (lean-nano-llvm tests, LL suite; lean-rj-isa and lean-rj-arith with their linters)
+        run: |
+          lake build lean-nano-llvm/Tests lean-nano-llvm/lean-nano-llvm
+          (cd .lake/packages/lean-nano-llvm && bash scripts/run_ll_tests.sh "$PWD/.lake/build/bin/lean-nano-llvm")
+          lake build lean-rj-isa/RjIsa lean-rj-isa/isalint lean-rj-arith/RjArith lean-rj-arith/rjlint
+          (cd .lake/packages/lean-rj-isa && lake exe isalint)
+          (cd .lake/packages/lean-rj-arith && lake exe rjlint)
+      - name: Upload metrics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: metrics
+          path: build/metrics.json
+          if-no-files-found: warn
