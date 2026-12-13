@@ -1,5 +1,6 @@
 import RjLLVMTest.Add3
 import RjLLVMTest.Add3Flags
+import RjLLVMTest.Async
 import RjLLVMTest.CheckedModule
 import RjLLVMTest.CheckedSync
 import RjLLVMTest.JointImport

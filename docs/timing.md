@@ -4,10 +4,14 @@ This file is the readable copy of the timing work of PR 05: what lean-rj-isa alr
 memory timing, the per-opcode timing table, the effect summaries of the decoded instructions, the
 asynchronous state, the static scoreboard checker and the wait mutants.
 
-**A passing timing check upgrades no certificate.** The certificates (`docs/certificates.md`)
-still rest on the synchronous model of `docs/support.md` ("Assumptions of every result"). The
-checker is evidence that the code's waits are sufficient in the asynchronous model below; PR 06
-must prove that this model refines the synchronous one before any result may use it.
+**A passing timing check alone upgrades no certificate.** The certificates
+(`docs/certificates.md`) still rest on the synchronous model of `docs/support.md` ("Assumptions of
+every result"). PR 06 (§7) adds a concrete asynchronous wave machine over the decoded body,
+proves that the checker's verdict makes every run of it safe and every complete run end in the
+synchronous final state, and gives the checked-async statement `EWCheckedAsync` for `fill_i32`,
+`add3_i32` (`-O3`) and `add3_i32` (`-O0`). That statement still rests on the named assumptions of
+§2: lean-rj-isa has no deferred completion, so the asynchronous machine is a model of this
+repository, not of lean-rj-isa.
 
 Modules:
 
@@ -16,7 +20,13 @@ Modules:
 | `RjLLVM/Timing/Table.lean` | the timing table as data (`table`, `tableVersion`), evidence per cell, the named assumptions, `table_evidenced`, `table_counter_meta`, `wait_targets` |
 | `RjLLVM/Timing/DecodeEffects.lean` | `decodeText` (whole text), `Op`, `DI`, `effOf`, `Eff`; the register and memory summaries `TI.rd/wr/mrd/mwr`; `decode_effects_sound`, `machine_step_effects` |
 | `RjLLVM/Timing/Check.lean` | `AsyncState`, `AStep`, `Reach`, the abstract state, `pending_sound`, the checker `checkOk`, `check_sound`, `timing`, `timing_sound` |
+| `RjLLVM/Timing/Async.lean` | PR 06: the asynchronous machine `WStep` (issue, capture, complete, `s_endpgm`, idle), `Fair`, the projection `proj`, `astep_proj`, `reach_proj`, `async_safe` |
+| `RjLLVM/Timing/Simulation.lean` | PR 06: `syncAt`, the simulation relation `Sim`, `sim_step`, `reach_sim`, `sim_step_sync`, `footprint_issue`, `async_refines_sync` |
+| `RjLLVM/Timing/Completion.lean` | PR 06: the measure, `step_measure`, `wait_blocked`, `no_deadlock`, `can_halt`, `fair_run_halts`, `asyncAssumptions`, the text check `asyncOkB`, `async_of_text` |
+| `RjLLVM/Refinement/Async.lean` | PR 06: `ew_trun_halt` (synchronous bytes = machine halt bytes), `EWCheckedAsync`, `ew_checked_async` |
+| `RjLLVM/Refinement/AsyncExamples.lean` | PR 06: `checked_async` for `fill_i32`, `add3_i32`, `add3_i32` `-O0` |
 | `RjLLVMTest/Timing.lean` | the verdict of every fixture and mutant, by `kernel_rfl` |
+| `RjLLVMTest/Async.lean` | PR 06: a request stays outstanding; the idle run never halts; a rejected text has no async check |
 | `scripts/test_timing.sh` | builds the mutants (`scripts/mutate.py`), reads their text (`scripts/text_words.py`), runs the checker, checks the rule that fires |
 
 ## 1. What lean-rj-isa models today (pin `c57c53c33c92`)
@@ -332,29 +342,146 @@ sure the three earlier loads have captured `s[2:3]`. `t_no_xcnt` shows the rule 
 
 Run: `scripts/test_timing.sh` (`test_timing: 21 passed, 0 failed`).
 
-## 7. What PR 06 must prove on top
+## 7. The asynchronous machine and checked-async (PR 06)
 
-The definitions above are the interface. PR 06 must:
+lean-rj-isa is not changed: its machine still completes every request at issue (§1). PR 06
+defines the asynchronous wave machine in this repository, over the decoded body, and connects it
+to the actual machine through the synchronous per-instruction run `trun` of PR 04.
 
-1. **Concrete asynchronous machine.** Define the wave step with outstanding requests on the
-   lean-rj-isa state: issue (acquire tokens, keep the request), capture (form the request from
-   the registers), completion (write the destination lanes / bytes, release the tokens), and an
-   XCNT; show that its projection on the effects is `AStep` (each concrete transition is an
-   `issue`, `capture` or `complete` of `P = effects ds`). This needs `decode_effects_sound` for the
-   UNKNOWN classes of §4 too (or a fixture-specific proof), and the split of `TI.wave` into issue,
-   capture and completion parts for `sload`, `lload`, `lstore`.
-2. **AllPrefixesSafe.** From `check_sound`: every reachable concrete state is scoreboard-safe.
-3. **AsyncRefinesSync.** Under `ScoreboardSafe P`, every complete asynchronous run ends in the
-   final state (registers, memory) of the synchronous run (`issueRouted1` completing at issue):
-   a commutation argument, using `SafeIssue` (no read or write of a not-ready register, no write of
-   an uncaptured source, no conflicting memory access) and `decode_effects_sound` (`dep`,
-   `frame`, `memDep`, `footDep`) to move each capture and completion back to its issue.
-4. **AllFairRunsComplete.** Every fair run (every outstanding request eventually captures and
-   completes) reaches `Halted`: `endShape P` (the program ends at its only `s_endpgm`), A-END, and
-   the fact that an `Enabled` wait becomes enabled after the completions (A-WAIT0 with
-   `counter_sound` and `ctrOk`/`xOk`: no saturation).
-5. Replace the assumptions A-ASYNC, A-CAPTURE, A-WAIT0, A-STORE-VIS, A-END by model facts where
-   lean-rj-isa gains the mechanism (an XCNT counter, a deferred completion), and bump
-   `tableVersion` for any row change.
+### 7.1 The machine (`RjLLVM/Timing/Async.lean`)
 
-Only then may the certificates drop the "completes at issue" assumption of `docs/support.md`.
+The program `WProg` is the body `P : List TI`, the effect list `E` of the whole kernel text and
+the index `k0` of the body's first instruction in `E` (4 for the elementwise kernels: the
+prologue is `s_setreg_imm32_b32`, `s_mov_b64`, `v_nop`, `global_prefetch_b8`).
+`compatTI t e` (checked per kernel by `WProg.okB`) says that `e` over-approximates `t`: `e.rd`
+contains `t.rd`; an ALU instruction has no request and writes in `e.wr ++ e.pw`; a load is a
+memory read that writes in `e.pw`; a store is a memory write.
+
+```lean
+structure WPend where
+  j : Nat; t : TI; e : Eff
+  si : WaveState cfg                 -- the wave at the issue (EXEC, addresses, footprint)
+  cap : Option (WaveState cfg)       -- the wave at the capture point, once captured
+structure WState where
+  k : Nat; s : WaveState cfg; M : Bytes; out : List WPend; ended : Bool
+def WState.Halted (st : WState) : Prop := st.ended = true ∧ st.out = []        -- A-END
+inductive WStep (A : WProg) : WState → WState → Prop
+  | alu   : P[k]? = some t → E[k0+k]? = some e → t.kind = .alu → e.Enabled (pends out) →
+            WStep A ⟨k, s, M, out, false⟩ ⟨k+1, t.wave s M, t.mem s M, out, false⟩
+  | req   : P[k]? = some t → E[k0+k]? = some e → t.kind ≠ .alu → e.Enabled (pends out) →
+            WStep A ⟨k, s, M, out, false⟩ ⟨k+1, issuePost s [] t.size, M, out ++ [⟨k, t, e, s, none⟩], false⟩
+  | endp  : E[k0 + P.length]? = some e → e.isEnd → e.Enabled (pends out) →
+            WStep A ⟨P.length, s, M, out, false⟩ ⟨P.length, s, M, out, true⟩
+  | capture (l₁ l₂ p) : p.cap = none →
+            WStep A ⟨k, s, M, l₁ ++ p :: l₂, en⟩ ⟨k, s, M, l₁ ++ {p with cap := some s} :: l₂, en⟩
+  | complete (l₁ l₂ p sc) : p.cap = some sc →
+            WStep A ⟨k, s, M, l₁ ++ p :: l₂, en⟩ ⟨k, applyWrites s (p.t.ws sc M), p.t.mem sc M, l₁ ++ l₂, en⟩
+  | idle  : WStep A st st
+structure Fair (f : Nat → WState) : Prop where
+  complete : ∀ n, ∀ p ∈ (f n).out, ∃ m, n ≤ m ∧ ∀ q ∈ (f m).out, q.j ≠ p.j
+  sched : ∀ n, ¬ (f n).Halted → (f n).out = [] → ∃ m, n ≤ m ∧ f (m + 1) ≠ f m
+```
+
+Where each assumption is in the model:
+
+| Assumption | In the model |
+|---|---|
+| A-ASYNC | `complete` takes any outstanding captured request (any position `l₁ ++ p :: l₂`), at any later step |
+| A-CAPTURE | `capture` at any step after the issue; `complete` needs the capture; the completion uses the captured wave `sc` (store data, addresses, EXEC); `footprint_issue`: the footprint at the capture is the footprint at the issue |
+| A-WAIT0 | an issue needs `e.Enabled` on the outstanding requests (`tokens ≤ n`, `uncapturedX ≤ n`) |
+| A-STORE-VIS | a store's bytes appear at its completion; an earlier visibility is not observable in the wave, since `SafeIssue.mem` allows no other memory request while a store is outstanding |
+| A-PREFETCH | the prologue runs synchronously (`bodyEntry`); its prefetch is an abstract request without counter or XCNT that never completes (`prefixOut`, `BaseOk`) and changes nothing |
+| A-END | `Halted` needs `ended` and no outstanding request |
+| A-NOTEXEC | `s_code_end` is not in the body; `WProg.okB` needs `s_endpgm` right after it |
+
+Fairness (`Fair`) is a hypothesis of progress only. The environment model `NoExternalReleases`
+is a hypothesis of the link to the machine only. `asyncAssumptions` lists the six ids; they are
+entries of `assumptions` (`asyncAssumptions_named`).
+
+### 7.2 Results
+
+```lean
+-- (a) projection and safety: no fairness
+theorem astep_proj (hA : A.Ok) (hb : BaseOk base) (h : WStep A st st') :
+    Check.AStep A.E (proj A base st) (proj A base st') ∨ proj A base st = proj A base st'
+theorem async_safe (hA : A.Ok) (hb : BaseOk base) (hbase : Reach A.E ⟨A.k0, base, false⟩)
+    (hsafe : ScoreboardSafe A.E) (h : WReach A σ0 st) (hend : st.ended = false)
+    (he : A.E[A.k0 + st.k]? = some e) : SafeIssue e (base ++ st.pends A.k0)
+-- (b) simulation
+structure Sim (A : WProg) (σ0) (st : WState) : Prop   -- ready / dst / src / memNoStore / memStore / memLoad / pair
+theorem sim_step (hA : A.Ok) (hS : Sim A σ0 st) (hsafe : …SafeIssue of the next issue…)
+    (h : WStep A st st') : Sim A σ0 st'
+theorem sim_step_sync (h : WStep A st st') : st'.k = st.k ∨ st'.k = st.k + 1
+theorem async_refines_sync (hA : A.Ok) (hb : BaseOk base) (hbase : Reach A.E ⟨A.k0, base, false⟩)
+    (hsafe : ScoreboardSafe A.E) (h : WReach A σ0 st) (hH : st.Halted) :
+    (∀ x, x ≠ .pcLo → x ≠ .pcHi → st.s.readCell x = (trun A.P σ0).1.readCell x) ∧
+      st.M = (trun A.P σ0).2
+-- (c) progress
+theorem wait_blocked (h : ¬ e.Enabled (st.pends k0)) : st.out ≠ []
+theorem no_deadlock (hA : A.Ok) (h : WReach A σ0 st) (hH : ¬ st.Halted) : ∃ st', WStep A st st' ∧ st' ≠ st
+theorem can_halt (hA : A.Ok) (σ0) : ∃ st, WReach A σ0 st ∧ st.Halted
+theorem fair_run_halts (hrun : WRun A σ0 f) (hfair : Fair f) : ∃ n, (f n).Halted
+-- (d) the machine
+theorem ew_trun_halt … : ∃ v, Reach (mstep cfg Table.forms5 inp) noExit (stR F bases bufs args) (.halt v) ∧
+    (∀ o, Reach … o → o.Done → o = .halt v) ∧
+    v.cu.mem.vm.mem.get = (trun r.prog (bodyEntry F bases bufs args inp)).2
+```
+
+`Sim A σ0 st` relates `st` to `syncAt A σ0 st.k = trun (P.take st.k) σ0`: a register cell that
+no outstanding request writes is equal (`ready`); a destination cell of an outstanding request
+`p` still has its value before `p` and the synchronous state has the value `p`'s synchronous
+step wrote (`dst`); the sources of `p` at its issue and at its capture point are its synchronous
+sources (`src`); with no outstanding store the memories are equal, an outstanding store is the
+only request and the synchronous memory is the memory after it, an outstanding load leaves the
+synchronous memory unchanged (`memNoStore`, `memStore`, `memLoad`: the pending store is an
+overlay); outstanding requests have disjoint destinations and respect each other's sources
+(`pair`). The proof uses `TI.dep`, `TI.frame`, `TI.ws_dep`, `TI.mem_dep`, `TI.foot_dep`,
+`TI.ws_sub` and the fields `rd`, `wr`, `src`, `mem` of `SafeIssue`.
+
+### 7.3 Checked-async (`RjLLVM/Refinement/Async.lean`)
+
+```lean
+structure EWCheckedAsync (D dl B name sp) (F : ObjFacts B name sp.params body) (Full) (P : List TI) (k0 : Nat) : Prop where
+  sync : EWCheckedSync D dl B name sp F Full
+  code : (∀ b, BodyFacts b body 0 P) ∧ asyncOkB (ewText body) k0 P = true ∧
+    (∃ ds, decodeText (ewText body) = .ok ds ∧ effects ds = .ok (ewEffects body) ∧ bodyOpsB ds k0 P = true) ∧
+    checkOk (ewEffects body) = true ∧ ScoreboardSafe (ewEffects body)
+  asyncSafe : ∀ i inp st, WReach (ewAProg body P k0) (bodyEntry F i.bases i.bufs i.args inp) st →
+    st.ended = false → ∀ e, (ewEffects body)[k0 + st.k]? = some e → SafeIssue e (ewBase body P k0 ++ st.pends k0)
+  asyncRefinesSync : ∀ i inp st, WReach … st → st.Halted →
+    (∀ x, x ≠ .pcLo → x ≠ .pcHi → st.s.readCell x = (trun P (bodyEntry …)).1.readCell x) ∧ st.M = (trun P (bodyEntry …)).2
+  asyncObs : ∀ i, ewC sp i → ∀ inp, NoExternalReleases inp → ∀ st, WReach … st → st.Halted →
+    ∃ v, Reach (mstep cfg Table.forms5 inp) noExit (stR F i.bases i.bufs i.args) (.halt v) ∧
+      (∀ o, Reach … o → o.Done → o = .halt v) ∧ v.cu.mem.vm.mem.get = st.M ∧ tgtObs st.M = ewObs sp F i
+  asyncComplete : ∀ i inp f, WRun (ewAProg body P k0) (bodyEntry …) f → Fair f → ∃ n, (f n).Halted
+  asyncCanComplete : ∀ i inp, ∃ st, WReach … st ∧ st.Halted
+  assumptions : asyncAssumptions = ["A-ASYNC", "A-CAPTURE", "A-WAIT0", "A-STORE-VIS", "A-PREFETCH", "A-END"] ∧
+    ∀ a ∈ asyncAssumptions, a ∈ RjLLVM.Timing.assumptions.map (·.1)
+  envModel : ∀ i p, (ewTgt F).init i p → NoExternalReleases p.1
+```
+
+`asyncObs` with `sync.projected` transfers the PR 04 refinement: the observation of every
+complete asynchronous run is the observation `ewObs sp F i` that the source allows.
+
+Instances (`RjLLVM/Refinement/AsyncExamples.lean`), each from the code object bytes, the
+`BodyFacts` of PR 04, and `asyncOkB (ewText body) 4 prog = true` by `decide +kernel` (this runs
+`timingOk` on the kernel text):
+
+* `RjLLVM.Refinement.Async.Examples.FillI32.checked_async`
+* `RjLLVM.Refinement.Async.Examples.Add3I32.checked_async` (`-O3`)
+* `RjLLVM.Refinement.Async.Examples.Add3I32O0.checked_async` (`-O0`)
+
+Axioms of all PR 06 results: `propext, Classical.choice, Quot.sound`.
+
+### 7.4 What is not proved
+
+1. The asynchronous machine is not derived from lean-rj-isa. The statement "every hardware
+   execution of the body is a run of `WStep`" is the content of A-ASYNC, A-CAPTURE, A-WAIT0,
+   A-STORE-VIS, A-PREFETCH, A-END. Replacing them by model facts needs a deferred completion and
+   an XCNT counter in lean-rj-isa (§1).
+2. `compatTI` is checked per kernel (`WProg.okB`, by `decide +kernel`), not proved for every
+   `TI` against `effOf`. The general statement would be
+   `∀ d t, d.op = .ti t → compatTI t (effOf d) = true` (with the class-173 `nop` as `waitX`).
+3. The prologue and `s_endpgm` run in the synchronous model (`bodyEntry`, `ew_launch_halt`).
+   The prologue has no counted request (`prefixOkB`), so this is the A-PREFETCH case only.
+4. One wave; other waves and external wait-counter releases are excluded (`NoExternalReleases`).

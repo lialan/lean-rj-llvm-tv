@@ -100,10 +100,15 @@ import RjLLVM.Refinement.TgtAccess
 import RjLLVM.Refinement.TgtTrace
 import RjLLVM.Refinement.CheckedSync
 import RjLLVM.Refinement.Examples
+import RjLLVM.Refinement.Async
+import RjLLVM.Refinement.AsyncExamples
 import RjLLVM.Tactic
 import RjLLVM.Timing.Check
 import RjLLVM.Timing.DecodeEffects
 import RjLLVM.Timing.Table
+import RjLLVM.Timing.Async
+import RjLLVM.Timing.Simulation
+import RjLLVM.Timing.Completion
 import RjLLVM.TV1
 import RjLLVM.Certificates.Add3Kernel
 import RjLLVM.Certificates.Add3KernelO0
