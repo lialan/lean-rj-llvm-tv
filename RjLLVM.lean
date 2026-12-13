@@ -86,6 +86,10 @@ import RjLLVM.LLVM.Run
 import RjLLVM.LLVM.Text
 import RjLLVM.Outcome
 import RjLLVM.LLVM.SourceGate
+import RjLLVM.Refinement.Behavior
+import RjLLVM.Refinement.Deterministic
+import RjLLVM.Refinement.Observation
+import RjLLVM.Refinement.Refines
 import RjLLVM.Tactic
 import RjLLVM.TV1
 import RjLLVM.Certificates.Add3Kernel
