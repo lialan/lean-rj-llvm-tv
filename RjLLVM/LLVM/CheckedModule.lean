@@ -1,0 +1,418 @@
+-- SPDX-License-Identifier: MIT
+import LeanNanoLlvm.AST.Parser.Module
+import RjLLVM.LLVM.AttrPolicy
+import RjLLVM.Gen.Source.Access
+
+/-!
+# The checked module
+
+`check text kernel` reads the raw module text and returns one `CheckedModule`, or the reason
+why the module is outside the supported class. Both the generated path (`RjLLVMCli.Gen`,
+`rjtv`) and the differential path (`RjLLVMDiff.Source`, `rjdiff`) build it, and both take the
+entry, the data layout and the parameter layout from it.
+
+The structure records:
+
+* the selected entry: an `amdgpu_kernel` returning `void`, the only definition of its name;
+* the target triple, the CPU and the Wave32 feature, and the DataLayout (text and parsed);
+* the declarations the kernel calls, with their type and attributes;
+* the parameter layout (type, attributes, name) and the analysis results: the specification
+  `spec` (`srcAnalyze`) and the actual accesses `accesses` (`srcAccesses`, loads with an unused
+  result included);
+* the class of every attribute and field (`RjLLVM.AttrPolicy`).
+
+The checks run in this order (so the first failing check gives the reason):
+
+1. the text: no unknown top-level line, no unparsable header, every `define` closed, every
+   attribute group defined once (INVALID INPUT for an ambiguous text);
+2. the target: one `target triple`, `amdgcn-amd-amdhsa` (INVALID INPUT); one
+   `target datalayout`, the one of the pinned LLVM (UNKNOWN);
+3. the entry: one definition of the name (INVALID INPUT), with the `amdgpu_kernel` calling
+   convention and `void` result (UNKNOWN: an ordinary function is not a kernel);
+4. every attribute of the kernel, of the declaration of `llvm.amdgcn.workitem.id.x`, of the call
+   sites, every instruction flag and metadata kind, by `AttrPolicy.classify` (a conflict between
+   two values of the same attribute: INVALID INPUT; rejected or unknown: UNKNOWN);
+5. the declarations and other definitions: the kernel calls only the work-item intrinsic, whose
+   declaration is `i32 ()` (`widDeclOk`); an unused declaration of an ordinary function is
+   accepted (irrelevant); no definition of an `llvm.*` name;
+6. the parse (lean-nano-llvm), `dlOk`, `srcAnalyze`, `srcAccesses`;
+7. the obligations of the accepted attributes against the actual accesses and the contract's
+   device: a store through a `readonly` parameter, a load through a `writeonly` one, or an
+   access outside `memory(...)` is undefined behaviour (UNKNOWN, `sourceUndefined`); a wrong
+   `target-cpu` or `target-features` contradicts the contract (INVALID INPUT).
+
+`widDeclOk` and `envOk` are the decidable facts about the parsed declaration and the module's
+function tables that `RjLLVM.LLVM.Projection` uses (`full_source_defined`,
+`projection_refines_full`).
+-/
+
+namespace RjLLVM.CheckedModule
+
+open LeanNanoLlvm LeanNanoLlvm.AST LeanNanoLlvm.Semantics RjLLVM.Gen RjLLVM.Gen.Source
+open RjLLVM.Manifest RjLLVM.AttrPolicy
+
+/-! ## The facts the proofs use -/
+
+/-- A return attribute of the declaration of the work-item intrinsic that keeps every
+work-item ID of the launch (0 to 31) as it is. -/
+def retAttrOk : ValueAttr → Bool
+  | .noundef => true
+  | .range lo hi => decide (lo = 0 ∧ 32 ≤ hi ∧ hi < 2 ^ 32)
+  | _ => false
+
+/-- The declaration of `llvm.amdgcn.workitem.id.x`: `i32 ()`, default calling convention, not
+`nobuiltin`, no parameter attributes, and return attributes that keep the IDs 0 to 31. -/
+def widDeclOk (d : Declaration) : Bool :=
+  d.type == .function (.ret (.int 32)) [] false && !d.isNoBuiltin && d.argAttrs.isEmpty &&
+    d.callingConv == "" && d.retAttrs.all retAttrOk
+
+/-- The function tables of the full module: no definition of the work-item intrinsic, and a
+declaration of it that `widDeclOk` accepts. Then the call of the intrinsic is the semantics'
+work-item ID (`MachineState.allowLibcallsFor`). -/
+def envOk (fns : AssocMap FunctionId Definition) (decls : AssocMap FunctionId Declaration) :
+    Bool :=
+  (fns.get? widName).isNone &&
+    match decls.get? widName with
+    | some d => widDeclOk d
+    | none => false
+
+/-! ## The checked module -/
+
+/-- Why a module is outside the class. -/
+inductive Reject where
+  /-- The text is ambiguous or contradicts the contract (INVALID INPUT). -/
+  | invalid (msg : String)
+  /-- The module is outside the supported class (UNKNOWN, `unsupportedSource`). -/
+  | unsupported (msg : String)
+  /-- The module has undefined behaviour (UNKNOWN, `sourceUndefined`). -/
+  | undefined (msg : String)
+  deriving DecidableEq, Repr
+
+def Reject.msg : Reject → String
+  | .invalid m | .unsupported m | .undefined m => m
+
+/-- A parameter of the kernel. -/
+structure ParamInfo where
+  name : String
+  param : Gen.Param
+  attrs : List String
+  deriving Repr
+
+/-- A declaration the kernel calls. -/
+structure DeclInfo where
+  name : String
+  line : Nat
+  /-- The return type and the parameter types, as written. -/
+  retTy : String
+  paramTys : List String
+  /-- The return attributes and the function attributes (groups resolved), as written. -/
+  retAttrs : List String
+  fnAttrs : List String
+  /-- The parsed declaration. -/
+  decl : Declaration
+
+/-- One classified field. -/
+structure AttrRecord where
+  line : Nat
+  pos : String
+  attr : String
+  cls : Cls
+  why : String
+  deriving Repr
+
+structure CheckedModule where
+  kernel : String
+  defn : Definition
+  dataLayout : DataLayout
+  dataLayoutText : String
+  triple : String
+  cpu : String
+  features : String
+  calledDecls : List DeclInfo
+  params : List ParamInfo
+  spec : EWSpec
+  accesses : List Access
+  attrs : List AttrRecord
+
+/-! ## The expected compile context (the contract's device) -/
+
+def expectedTriple : String := "amdgcn-amd-amdhsa"
+def expectedCpu : String := "gfx1250"
+def expectedFeatures : String := "+wavefrontsize32"
+def expectedDataLayout : String :=
+  "e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-p7:160:256:256:32-p8:128:128:128:48-p9:192:256:256:32-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048-n32:64-S32-A5-G1-ni:7:8:9"
+
+def widText : String := "llvm.amdgcn.workitem.id.x"
+
+/-! ## Helpers -/
+
+/-- The attributes of the groups `gs` (each group once). -/
+def groupAttrs (m : Manifest) (gs : List Nat) : Except Reject (List String) := do
+  let mut out : List String := []
+  for g in gs do
+    match m.groups.find? (·.2.1 == g) with
+    | some (_, _, as) => out := out ++ as
+    | none => throw (.invalid s!"attribute group #{g} is not defined")
+  return out
+
+/-- Two values of the same key (`"k"="v"`, `memory(...)`) in one attribute list. -/
+def conflict? (as : List String) : Option String := Id.run do
+  let mut seen : List (String × String) := []
+  for a in as do
+    let kv : Option (String × String) := match quoted? a with
+      | some (k, some v) => some (k, v)
+      | _ => if a.startsWith "memory(" then some ("memory", a) else none
+    if let some (k, v) := kv then
+      match seen.find? (·.1 == k) with
+      | some (_, v') => if v' != v then return some s!"{k}: {v'} and {v}"
+      | none => seen := (k, v) :: seen
+  return none
+
+def paramOfText : String → Option Gen.Param
+  | "ptr addrspace(1)" => some .ptr
+  | "i32" => some .i32
+  | _ => none
+
+/-- The decision for one field, recorded or turned into a rejection. -/
+def decide1 (line : Nat) (posName : String) (pos : Pos) (a : String) :
+    Except Reject (AttrRecord × List Obligation) :=
+  match classify pos a with
+  | .accept c obl why => .ok (⟨line, posName, a, c, why⟩, obl)
+  | .rejected why => .error (.unsupported s!"line {line}: {posName}: {a} is rejected: {why}")
+  | .unknown why => .error (.unsupported s!"line {line}: {posName}: {why} is not classified \
+(RjLLVM.AttrPolicy)")
+
+/-- Every field of `as` at `pos`. -/
+def decideAll (line : Nat) (posName : String) (pos : Pos) (as : List String) :
+    Except Reject (List AttrRecord × List Obligation) := do
+  let mut recs : List AttrRecord := []
+  let mut obls : List Obligation := []
+  for a in as do
+    let (r, o) ← decide1 line posName pos a
+    recs := recs ++ [r]
+    obls := obls ++ o
+  return (recs, obls)
+
+/-! ## The check -/
+
+/-- **The checked module** of `kernel` in the module text, or the reason there is none. -/
+def check (text kernel : String) : Except Reject CheckedModule := do
+  let m := Manifest.ofText text
+  -- 1. The text.
+  if let some (n, l) := m.other.head? then
+    throw (.unsupported s!"line {n}: the top-level line `{l}` is not supported")
+  if let some (n, l) := m.badHeaders.head? then
+    throw (.unsupported s!"line {n}: the header `{l}` is not supported")
+  if let some n := m.unclosed.head? then
+    throw (.invalid s!"line {n}: the definition has no closing brace")
+  for (n, g, _) in m.groups do
+    if (m.groups.filter (·.2.1 == g)).length > 1 then
+      throw (.invalid s!"line {n}: attribute group #{g} is defined more than once (the \
+attributes of the functions that use it are ambiguous)")
+  -- 2. The target.
+  let triple ← match m.triple with
+    | [(_, t)] => pure t
+    | [] => throw (.invalid "the module has no target triple: the compile context is not recorded")
+    | _ => throw (.invalid "the module has more than one target triple")
+  unless triple == expectedTriple do
+    throw (.invalid s!"the target triple is {triple}; the contract's device (gfx1250) needs \
+{expectedTriple}")
+  let dlText ← match m.dataLayout with
+    | [(_, t)] => pure t
+    | [] => throw (.unsupported "the module has no target datalayout")
+    | _ => throw (.invalid "the module has more than one target datalayout")
+  unless dlText == expectedDataLayout do
+    throw (.unsupported s!"the DataLayout `{dlText}` is not the AMDGPU layout of the pinned LLVM")
+  for (n, l) in m.metadata do
+    unless l.startsWith "!llvm.ident" || (l.startsWith "!" && (l.drop 1).toString.front.isDigit) do
+      throw (.unsupported s!"line {n}: the named metadata `{l}` is not supported")
+  -- 3. The entry.
+  let d ← match m.defs.filter (·.header.name == kernel) with
+    | [d] => pure d
+    | [] => throw (.invalid s!"the source has no definition of @{kernel}")
+    | _ => throw (.invalid s!"the source has more than one definition of @{kernel}")
+  let h := d.header
+  unless h.pre.contains "amdgpu_kernel" do
+    throw (.unsupported s!"line {h.line}: @{kernel} is an ordinary function (calling convention \
+{if h.pre.isEmpty then "ccc" else " ".intercalate h.pre}), not an amdgpu_kernel: it cannot be \
+the kernel")
+  unless h.retTy == "void" do
+    throw (.unsupported s!"line {h.line}: @{kernel} returns {h.retTy}, not void")
+  -- 4. The attributes of the kernel.
+  let mut recs : List AttrRecord := []
+  let mut obls : List Obligation := []
+  let (r, o) ← decideAll h.line "kernel" .kernelPre h.pre
+  recs := recs ++ r; obls := obls ++ o
+  let ga ← groupAttrs m h.groups
+  let fnAttrs := ga ++ h.inlineQuoted ++ (h.post.filter fun t =>
+    t != "local_unnamed_addr" && t != "unnamed_addr")
+  if let some c := conflict? fnAttrs then
+    throw (.invalid s!"line {h.line}: @{kernel} has conflicting attributes ({c})")
+  let (r, o) ← decideAll h.line "kernel" .kernelPost
+    (h.post.filter fun t => t == "local_unnamed_addr" || t == "unnamed_addr")
+  recs := recs ++ r; obls := obls ++ o
+  let (r, o) ← decideAll h.line "kernel" .kernelFn fnAttrs
+  recs := recs ++ r; obls := obls ++ o
+  let cpus := fnAttrs.filterMap fun a => match quoted? a with
+    | some ("target-cpu", some v) => some v
+    | _ => none
+  let feats := fnAttrs.filterMap fun a => match quoted? a with
+    | some ("target-features", some v) => some v
+    | _ => none
+  let cpu ← match cpus with
+    | [c] => pure c
+    | _ => throw (.invalid s!"@{kernel} has no \"target-cpu\": the compile context is not recorded")
+  let features ← match feats with
+    | [f] => pure f
+    | _ => throw (.invalid s!"@{kernel} has no \"target-features\": the wave size is not recorded")
+  let mut params : List ParamInfo := []
+  let mut pidx := 0
+  for p in h.params do
+    let some pp := paramOfText p.ty |
+      throw (.unsupported s!"line {h.line}: parameter {pidx} has the type {p.ty} (the class has \
+ptr addrspace(1) and i32)")
+    let (r, o) ← decideAll h.line s!"parameter %{p.name}" (.kernelParam pidx) p.attrs
+    recs := recs ++ r; obls := obls ++ o
+    params := params ++ [⟨p.name, pp, p.attrs⟩]
+    pidx := pidx + 1
+  -- The body: flags, metadata, calls.
+  let mut called : List String := []
+  for i in d.body do
+    for f in i.flags do
+      let (r, o) ← decide1 i.line s!"{i.opcode}" (.instFlag i.opcode) f
+      recs := recs ++ [r]; obls := obls ++ o
+    for md in i.metadata do
+      let (r, o) ← decide1 i.line s!"{i.opcode}" .metadata md
+      recs := recs ++ [r]; obls := obls ++ o
+    for c in i.callees do
+      unless c == widText do
+        throw (.unsupported s!"line {i.line}: the kernel calls @{c}; the class calls only \
+@{widText}")
+      unless called.contains c do called := called ++ [c]
+    if i.opcode == "call" then
+      let ga ← groupAttrs m (groupRefs i.callAttrs)
+      let inl := i.callAttrs.filter (!·.startsWith "#")
+      let (r, o) ← decideAll i.line "call site" .callSite (ga ++ inl ++ i.callPre)
+      recs := recs ++ r; obls := obls ++ o
+  -- 5. Declarations and other definitions.
+  let mut decls : List DeclInfo := []
+  for dc in m.decls do
+    if (m.decls.filter (·.name == dc.name)).length > 1 then
+      throw (.invalid s!"line {dc.line}: @{dc.name} is declared more than once")
+    if (m.defs.any (·.header.name == dc.name)) then
+      throw (.invalid s!"line {dc.line}: @{dc.name} is both declared and defined")
+    if dc.name == widText then
+      unless dc.retTy == "i32" && dc.params.isEmpty do
+        throw (.unsupported s!"line {dc.line}: the declaration of @{widText} is not `i32 ()`")
+      let (r, o) ← decideAll dc.line s!"@{widText}" .widRet dc.pre
+      recs := recs ++ r; obls := obls ++ o
+      let ga ← groupAttrs m dc.groups
+      let fa := ga ++ dc.inlineQuoted ++ dc.post
+      if let some c := conflict? fa then
+        throw (.invalid s!"line {dc.line}: @{widText} has conflicting attributes ({c})")
+      let (r, o) ← decideAll dc.line s!"@{widText}" .widFn fa
+      recs := recs ++ r; obls := obls ++ o
+      if called.contains dc.name then
+        let di : DeclInfo := ⟨dc.name, dc.line, dc.retTy, dc.params.map (·.ty), dc.pre, fa,
+          { name := widName, type := .int 32 }⟩
+        decls := decls ++ [di]
+    else if called.contains dc.name then
+      throw (.unsupported s!"line {dc.line}: the kernel calls @{dc.name}")
+    else if dc.name.startsWith "llvm." then
+      throw (.unsupported s!"line {dc.line}: the unused intrinsic declaration @{dc.name} is not \
+supported (its signature is not checked)")
+  for od in m.defs do
+    if od.header.name.startsWith "llvm." then
+      throw (.invalid s!"line {od.header.line}: the module defines @{od.header.name}, an \
+intrinsic name")
+  -- 6. The parse and the analysis.
+  let pm ← match Parser.parseLlvmModule text with
+    | .ok pm => pure pm
+    | .error e => throw (.unsupported s!"parse error: {e}")
+  let tl ← match pm.topLevel.resolveTypes with
+    | .ok tl => pure tl
+    | .error e => throw (.unsupported s!"type resolution: {e}")
+  let some defn := tl.entities.findSome? (fun
+      | .definition df => if df.prototype.name == .name kernel then some df else none
+      | _ => none) | throw (.invalid s!"the parser finds no definition of @{kernel}")
+  unless defn.prototype.callingConv == "amdgpu_kernel" do
+    throw (.unsupported s!"@{kernel}: the parser reads the calling convention \
+`{defn.prototype.callingConv}`, not amdgpu_kernel")
+  unless defn.args.length == params.length do
+    throw (.unsupported s!"@{kernel}: the parser and the manifest disagree on the parameters")
+  let dl := pm.dataLayout
+  unless dlOk dl do
+    throw (.unsupported "the DataLayout does not give the facts the proof needs (dlOk)")
+  let some sp := srcAnalyze defn dl |
+    throw (.unsupported s!"@{kernel} is not an elementwise kernel of the supported class \
+(docs/support.md)")
+  let some accs := srcAccesses defn sp |
+    throw (.unsupported s!"@{kernel}: no access list")
+  let pdecl? := tl.entities.findSome? fun
+    | .declaration dc => if dc.name == widName then some dc else none
+    | _ => none
+  let declsP ← decls.mapM fun di => do
+    let some pd := pdecl? | throw (.invalid s!"the parser finds no declaration of @{di.name}")
+    unless widDeclOk pd do
+      throw (.unsupported s!"line {di.line}: the declaration of @{widText} (return attributes \
+`{" ".intercalate di.retAttrs}`) is not one the proof covers (widDeclOk: i32 (), no nobuiltin, return attributes noundef or range(i32 0, hi) with \
+32 ≤ hi)")
+    pure { di with decl := pd }
+  unless called.isEmpty || !declsP.isEmpty do
+    throw (.invalid s!"the kernel calls @{widText} without a declaration")
+  -- 7. The obligations.
+  let reads (k : Nat) := accs.contains ⟨k, .read⟩
+  let writes (k : Nat) := accs.contains ⟨k, .write⟩
+  let pname (k : Nat) : String := ((params[k]?).map (·.name)).getD s!"{k}"
+  for ob in obls do
+    match ob with
+    | .noStore k =>
+      if writes k then throw (.undefined s!"@{kernel} stores through parameter %{pname k}, which \
+is readonly: undefined behaviour (LangRef, readonly)")
+    | .noLoad k =>
+      if reads k then throw (.undefined s!"@{kernel} loads through parameter %{pname k}, which is \
+writeonly: undefined behaviour (LangRef, writeonly)")
+    | .memArg p =>
+      if accs.any (·.kind == .read) && !p.allowsRead then
+        throw (.undefined s!"@{kernel} reads argument memory, which its memory(...) attribute \
+does not allow: undefined behaviour")
+      if accs.any (·.kind == .write) && !p.allowsWrite then
+        throw (.undefined s!"@{kernel} writes argument memory, which its memory(...) attribute \
+does not allow: undefined behaviour")
+    | .onlyWid =>
+      unless called.all (· == widText) do
+        throw (.unsupported s!"@{kernel} calls a function other than @{widText}")
+    | .noCall intr =>
+      if called.contains s!"llvm.amdgcn.{intr}" then
+        throw (.undefined s!"@{kernel} calls llvm.amdgcn.{intr} and has the hint that it does \
+not: undefined behaviour (AMDGPUUsage)")
+    | .alignDvd4 a =>
+      unless a ≠ 0 && 4 % a == 0 do
+        throw (.unsupported s!"align {a}: the contract aligns the buffers to 4 bytes only")
+    | .derefLe128 n =>
+      unless n ≤ 128 do
+        throw (.unsupported s!"dereferenceable({n}): the contract's buffers have 128 bytes")
+    | .rangeLanes lo hi =>
+      unless lo == 0 && 32 ≤ hi && hi < 2 ^ 32 do
+        throw (.unsupported s!"range(i32 {lo}, {hi}) on @{widText}: not the form range(i32 0, \
+hi) with 32 ≤ hi")
+    | .targetCpu v =>
+      unless v == expectedCpu do
+        throw (.invalid s!"\"target-cpu\"=\"{v}\": the contract's device is {expectedCpu}")
+    | .targetFeatures v =>
+      unless v == expectedFeatures do
+        if ((v.splitOn ",").contains "+wavefrontsize64") then
+          throw (.invalid s!"\"target-features\"=\"{v}\": the contract's wave size is 32")
+        else
+          throw (.unsupported s!"\"target-features\"=\"{v}\": only \"{expectedFeatures}\" is \
+supported")
+    | .isPtr k =>
+      unless isPtrAt sp.params k do
+        throw (.unsupported s!"parameter %{pname k}: a pointer attribute on a scalar")
+  return ⟨kernel, defn, dl, dlText, triple, cpu, features, declsP, params, sp, accs, recs⟩
+
+/-- The permission of each buffer that the accesses need (the `access` field of the canonical
+contract). -/
+def CheckedModule.perm (cm : CheckedModule) (k : Nat) : Perm := canonPerm cm.accesses k
+
+end RjLLVM.CheckedModule

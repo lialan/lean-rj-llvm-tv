@@ -167,7 +167,7 @@ def genContractCheck (kernel source : String) (contract : ByteArray) : Except Ve
   let (k, sp) ← analyzeSource source kernel
   let some ctext := String.fromUTF8? contract | throw (.invalidInput (.malformed "the contract"))
   let .ok cj := Json.parse ctext | throw (.invalidInput (.malformed "the contract is not valid JSON"))
-  unless jsonEquiv cj (ewContractJson kernel k.paramNames sp) do
+  unless jsonEquiv cj (ewContractJson kernel k.paramNames sp k.checked.accesses) do
     throw (.unknown (.unsupportedSource
       s!"the contract is not the canonical contract of {kernel} (`rjtv contract` prints it)"))
 

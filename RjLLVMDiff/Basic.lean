@@ -73,17 +73,18 @@ def parseHexBytes? (s : String) : Option ByteArray := do
 /-! ## The contract arguments -/
 
 inductive Access where
-  | read | write | readWrite
+  | read | write | readWrite | unused
   deriving DecidableEq, Repr
 
 def Access.writable : Access → Bool
-  | .read => false
+  | .read | .unused => false
   | _ => true
 
 def Access.name : Access → String
   | .read => "read"
   | .write => "write"
   | .readWrite => "readwrite"
+  | .unused => "unused"
 
 inductive ArgSpec where
   | buffer (name : String) (size align : Nat) (access : Access)
@@ -130,6 +131,7 @@ def contractInfo (j : Json) : Except InvalidReason ContractInfo := do
         | some "read" => pure Access.read
         | some "write" => pure Access.write
         | some "readwrite" | some "read_write" | none => pure Access.readWrite
+        | some "unused" => pure Access.unused
         | some x => throw (.malformed s!"{name}: unknown access {x}")
       pure (ArgSpec.buffer name size align access)
     | some "scalar" =>

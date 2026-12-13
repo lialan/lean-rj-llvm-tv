@@ -21,6 +21,7 @@ import RjLLVM.Certificates.Fill
 import RjLLVM.Fill.Object
 import RjLLVM.Fill.Parse
 import RjLLVM.Gen.Source
+import RjLLVM.Gen.Source.Access
 import RjLLVM.Gen.Source.Analyze
 import RjLLVM.Gen.Source.Entry
 import RjLLVM.Gen.Source.Examples
@@ -86,6 +87,10 @@ import RjLLVM.LLVM.Run
 import RjLLVM.LLVM.Text
 import RjLLVM.Outcome
 import RjLLVM.LLVM.SourceGate
+import RjLLVM.LLVM.AttrPolicy
+import RjLLVM.LLVM.CheckedModule
+import RjLLVM.LLVM.Manifest
+import RjLLVM.LLVM.Projection
 import RjLLVM.Refinement.Behavior
 import RjLLVM.Refinement.Deterministic
 import RjLLVM.Refinement.Observation
