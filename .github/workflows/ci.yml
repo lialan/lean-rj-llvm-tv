@@ -23,14 +23,17 @@ jobs:
     timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
-      - name: Add 48 GB of swap (parallel lean-rj-isa modules exceed the runner's 16 GB)
+      - name: Free disk space and add 20 GB of swap (parallel lean-rj-isa modules exceed the runner's 16 GB)
         run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
           sudo swapoff -a || true
-          sudo fallocate -l 48G /mnt/rjtv.swap
-          sudo chmod 600 /mnt/rjtv.swap
-          sudo mkswap /mnt/rjtv.swap
-          sudo swapon /mnt/rjtv.swap
+          sudo fallocate -l 20G /rjtv.swap
+          sudo chmod 600 /rjtv.swap
+          sudo mkswap /rjtv.swap
+          sudo swapon /rjtv.swap
           free -g
+          df -h /
       - name: Route git@github.com through HTTPS with the job token
         run: |
           git config --global url."https://x-access-token:${{ github.token }}@github.com/".insteadOf "git@github.com:"
