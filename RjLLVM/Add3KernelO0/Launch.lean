@@ -2,7 +2,7 @@
 import RjLLVM.Add3KernelO0.Code
 import RjLLVM.Add3KernelO0.Parse
 import RjLLVM.Add3Kernel.Launch
-import RjLLVM.ISA.LaunchBuffers
+import RjIsa.Logic.Cdna5.Lift.LaunchBuffers
 import RjLLVM.ISA.FillRegs
 import RjLLVM.Fill.Launch
 import RjIsa.Machine.Cdna5.Isa
@@ -34,6 +34,7 @@ at the entry PC on a code page. `add3_launch` collects the facts the later proof
 namespace RjLLVM.Add3KernelO0
 
 open RjIsa RjIsa.Launch RjIsa.Mem RjIsa.Machine RjLLVM.ISA
+open RjIsa.Logic.Cdna5.Lift
 open RjIsa.Verify.MachineMem (Scripted DataOk)
 open RjLLVM.Fill (ReadyOn)
 open RjLLVM.Add3Kernel (kernargAddr codeBase codeEnd kargBytes add3Buffers kargBytes_size

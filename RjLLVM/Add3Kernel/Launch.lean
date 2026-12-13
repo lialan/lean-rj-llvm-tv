@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT
 import RjLLVM.Add3Kernel.Code
 import RjLLVM.Add3Kernel.Parse
-import RjLLVM.ISA.LaunchBuffers
+import RjIsa.Logic.Cdna5.Lift.LaunchBuffers
 import RjLLVM.ISA.FillRegs
 import RjLLVM.Fill.Launch
 import RjIsa.Machine.Cdna5.Isa
@@ -48,6 +48,7 @@ block. It is `RjLLVM.Fill.fillConfig` (`add3Config_eq_fill`) and `WaveConfig.gfx
 namespace RjLLVM.Add3Kernel
 
 open RjIsa RjIsa.Launch RjIsa.Mem RjIsa.Machine RjLLVM.ISA
+open RjIsa.Logic.Cdna5.Lift
 open RjIsa.Verify.MachineMem (Scripted DataOk)
 open RjLLVM.Fill (ReadyOn)
 

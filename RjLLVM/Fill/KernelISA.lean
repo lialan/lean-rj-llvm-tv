@@ -30,6 +30,7 @@ open RjIsa.Logic.Examples.Cdna5 (Ready execOf)
 open RjIsa.Logic.Cdna5.MemLift (MInv AccessOk Bytes smemAddr wordOf wordAt_eq)
 open RjIsa.Verify.MachineMem (Scripted DataOk)
 open RjLLVM.ISA
+open RjIsa.Logic.Cdna5.Lift
 
 attribute [local instance high] RjLLVM.ISA.fillRegs
 set_option warn.classDefReducibility false

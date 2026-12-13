@@ -29,6 +29,7 @@ open RjIsa.Logic.Examples.Cdna5 (Ready execOf)
 open RjIsa.Logic.Cdna5.MemLift (MInv AccessOk Bytes smemAddr)
 open RjIsa.Verify.MachineMem (DataOk)
 open RjLLVM.ISA
+open RjIsa.Logic.Cdna5.Lift
 
 -- The launch's register counts (`fillRegs`: 128 SGPRs, 16 VGPRs).
 attribute [local instance high] RjLLVM.ISA.fillRegs

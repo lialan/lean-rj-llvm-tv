@@ -47,6 +47,7 @@ open RjIsa.Logic.Examples.Cdna5 (Ready execOf)
 open RjIsa.Logic.Cdna5.MemLift (MInv AccessOk Bytes wordOf)
 open RjIsa.Verify.MachineMem (Scripted DataOk)
 open RjLLVM.ISA
+open RjIsa.Logic.Cdna5.Lift
 open RjLLVM.Fill (dwordByte kernAddr kernAddr_eq loaded_sub wordOf_of_nat ReadyOn)
 open RjLLVM.Gen.Target (TgtResult EWKernel argPtr tgtEnv kargOff)
 open RjLLVM.LLVM.Add3K (bufOf)

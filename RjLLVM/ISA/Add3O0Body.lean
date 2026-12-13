@@ -30,7 +30,7 @@ scalar loads (the base `s[2:3]` holds `s[0:1]` of the entry wave until the last 
 `sA_eq`), `bufAddr M s i` and `execOf s` for the vector loads. The first four loads into `s[0:1]`
 are dead: the fifth overwrites `s[0:1]`.
 
-`body_reach` chains the run-invariant steps of `RjLLVM.ISA.LaneLoad` over the 21 instructions.
+`body_reach` chains the run-invariant steps of `RjIsa.Logic.Cdna5.Lift.LaneLoad` over the 21 instructions.
 Its conclusion is the one of `RjLLVM.Add3Kernel.body_reach` (`-O3`) with the same bytes
 `add3Mem M s`: the values `argPtr`, `bufPtr`, `bufAddr`, `inWord`, `sumHw`, `add3Mem` of
 `RjLLVM.Add3Kernel` depend only on the entry wave and the entry bytes. The `-O0` code adds the
@@ -48,6 +48,7 @@ open RjIsa RjIsa.Machine RjIsa.Exec RjIsa.Mem RjIsa.Logic RjIsa.Logic.Cdna5 RjIs
 open RjIsa.Logic.Cdna5.MemLift hiding cfg
 open RjIsa.Verify.MachineMem (DataOk)
 open RjLLVM.ISA
+open RjIsa.Logic.Cdna5.Lift
 open RjLLVM.Add3Kernel (kernAddr argPtr bufPtr bufAddr inWord sumHw add3Mem laneAddr_eq_bufPtr
   sgpr_inb bufAddr_ids laneAsc_ids accessOk_ids)
 

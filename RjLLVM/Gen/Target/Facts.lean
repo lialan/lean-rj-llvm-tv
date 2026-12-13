@@ -29,6 +29,7 @@ open RjIsa RjIsa.Machine RjIsa.Exec RjIsa.Mem RjIsa.Logic RjIsa.Logic.Cdna5
   RjIsa.Logic.Examples.Cdna5 RjIsa.Logic.Cdna5.Auto
 open RjIsa.Logic.Cdna5.MemLift hiding cfg
 open RjLLVM.ISA
+open RjIsa.Logic.Cdna5.Lift
 open RjIsa.Operand (ownsVgpr)
 
 attribute [local instance high] RjLLVM.ISA.fillRegs
@@ -126,7 +127,7 @@ theorem smov_ok {b : BitVec 64} {code : Array (BitVec 32)} {k D S : Nat}
       RjLLVM.Fill.movForm_kernel hnoT (hraw s)
   have hok : InstOk b code k 1 (movW D S) := by
     refine ⟨hk, fun s hr hpc => ⟨plainW_movW hD s, ?_⟩⟩
-    have h := RjLLVM.ISA.step_body (b := b) (code := code) (d := dOf 2 code k 1) rfl
+    have h := RjIsa.Logic.Cdna5.Lift.step_body (b := b) (code := code) (d := dOf 2 code k 1) rfl
       rfl RjLLVM.Fill.forms5_mov rfl rfl rfl rfl RjLLVM.Fill.movForm_kernel hub hr
       (by rw [hpc]; exact Examples.V5.fetch_at b code k hk hs) hd hsz
       (BodyOk.of_run (hbr s) rfl rfl (plainW_movW hD s))

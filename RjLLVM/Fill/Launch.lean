@@ -40,7 +40,7 @@ as they are; `fill_launch` gives the four fields of `Ready` for the launch's con
 
 namespace RjLLVM.Fill
 
-open RjIsa RjIsa.Launch RjIsa.Mem RjIsa.Machine RjLLVM.ISA
+open RjIsa RjIsa.Launch RjIsa.Mem RjIsa.Machine RjIsa.Logic.Cdna5.Lift
 open RjIsa.Verify.MachineMem (Scripted DataOk)
 
 set_option maxRecDepth 100000

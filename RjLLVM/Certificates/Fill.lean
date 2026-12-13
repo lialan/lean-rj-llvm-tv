@@ -46,7 +46,7 @@ namespace RjLLVM.Certificates.Fill
 open RjIsa RjIsa.Launch RjIsa.Machine RjIsa.Exec RjIsa.Mem RjIsa.Logic RjIsa.Logic.Cdna5
 open RjLLVM.Fill
 open RjLLVM.LLVM.Fill (SeqRun outMem filled ofBits valByte valByte_eq_ofBits kernel_source)
-open RjLLVM.ISA (noExit mstep)
+open RjIsa.Logic.Cdna5.Lift (noExit mstep)
 
 attribute [local instance high] RjLLVM.ISA.fillRegs
 set_option warn.classDefReducibility false
