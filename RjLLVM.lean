@@ -20,6 +20,13 @@ import RjLLVM.Fill.KernelISA
 import RjLLVM.Certificates.Fill
 import RjLLVM.Fill.Object
 import RjLLVM.Fill.Parse
+import RjLLVM.Gen.Source
+import RjLLVM.Gen.Source.Analyze
+import RjLLVM.Gen.Source.Entry
+import RjLLVM.Gen.Source.Examples
+import RjLLVM.Gen.Source.Lane
+import RjLLVM.Gen.Source.Model
+import RjLLVM.Gen.Source.Steps
 import RjLLVM.ISA.Add3Body
 import RjLLVM.ISA.Add3Edges
 import RjLLVM.ISA.Add3Insts
