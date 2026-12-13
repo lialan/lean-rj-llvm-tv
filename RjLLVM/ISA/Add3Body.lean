@@ -287,4 +287,50 @@ theorem v0_st (s : WaveState cfg) (M : Bytes) (l : Nat) :
   refine ⟨h3, h4, h5, ?_⟩
   simp [st8_vgpr, st7_vgpr, st6_vgpr, h5]
 
+/-! ### Lane addresses -/
+
+theorem laneAddrs_eq {t s : WaveState cfg} {M : Bytes} (i : Nat) (hi : i < 4)
+    (hsg : ∀ j, 4 ≤ j ∧ j < 12 → t.readCell (.sgpr j) = wordOf M ((kernAddr s).toNat + 4 * (j - 4)))
+    (hv : ∀ l, t.readCell (.vgpr 0 l) = s.readCell (.vgpr 0 l)) :
+    laneAddrs t (4 + 2 * i) 0 4 0 = bufAddr M s i := by
+  funext l
+  simp only [laneAddrs, laneAddr, bufAddr, argPtr, hv]
+  rw [hsg (4 + 2 * i + 1) (by omega), hsg (4 + 2 * i) (by omega)]
+  have e1 : (kernAddr s).toNat + 4 * (4 + 2 * i + 1 - 4) = (kernAddr s).toNat + 8 * i + 4 := by
+    omega
+  have e2 : (kernAddr s).toNat + 4 * (4 + 2 * i - 4) = (kernAddr s).toNat + 8 * i := by omega
+  rw [e1, e2]; exact congrArg BitVec.toNat (BitVec.add_zero _)
+
+theorem laneAddrs_st3 (s : WaveState cfg) (M : Bytes) :
+    laneAddrs (st3 s M) 6 0 4 0 = bufAddr M s 1 :=
+  laneAddrs_eq 1 (by decide) (fun _ hj => st3_sgpr s M hj) (fun l => (v0_st s M l).1)
+
+theorem laneAddrs_st4 (s : WaveState cfg) (M : Bytes) :
+    laneAddrs (st4 s M) 8 0 4 0 = bufAddr M s 2 :=
+  laneAddrs_eq 2 (by decide) (fun _ hj => st4_sgpr s M hj) (fun l => (v0_st s M l).2.1)
+
+theorem laneAddrs_st5 (s : WaveState cfg) (M : Bytes) :
+    laneAddrs (st5 s M) 10 0 4 0 = bufAddr M s 3 :=
+  laneAddrs_eq 3 (by decide) (fun _ hj => st5_sgpr s M hj) (fun l => (v0_st s M l).2.2.1)
+
+theorem laneAddrs_st8 (s : WaveState cfg) (M : Bytes) :
+    laneAddrs (st8 s M) 4 0 4 0 = bufAddr M s 0 :=
+  laneAddrs_eq 0 (by decide) (fun _ hj => st8_sgpr s M hj) (fun l => (v0_st s M l).2.2.2)
+
+theorem laneAddr_toNat (t : WaveState cfg) (S V sc : Nat) (ioff : BitVec 64) (l : Nat) :
+    (laneAddr t S V sc ioff l).toNat = laneAddrs t S V sc ioff l := rfl
+
+/-! ### The sum -/
+
+/-- `v1` after `v_add3_u32`, on an EXEC lane: the sum `sumHw`. -/
+theorem st8_v1 (s : WaveState cfg) (M : Bytes) {l : Nat} (hl : l < 32)
+    (he : (execOf s).getLsbD l = true) :
+    (st8 s M).readCell (.vgpr 1 l) = sumHw M s l := by
+  rw [st8_vgpr, ite_eq_left ⟨rfl, hl, he⟩, st7_vgpr, st7_vgpr, st7_vgpr]
+  simp only [st6_vgpr, st5_vgpr, st4_vgpr, hl, he, and_self, and_true,
+    show (1 : Nat) ≠ 3 from by decide, show (2 : Nat) ≠ 3 from by decide,
+    show (1 : Nat) ≠ 2 from by decide, ↓reduceIte]
+  rw [laneAddrs_st3, laneAddrs_st4, laneAddrs_st5]
+  rfl
+
 end RjLLVM.Add3Kernel
