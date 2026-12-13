@@ -1,0 +1,13 @@
+llvm: 24.0.0git (dad0d102e174a2df80d81c311c09a45d080bfe66)
+lld: AMD LLD 22.0.0 (/longer_pathname_so_that_rpms_can_support_packaging_the_debug_info_for_all_os_profiles/src/llvm-project/llvm f58b06dce1f9c15707c5f808fd002e18c2accf7e) (compatible with GNU linkers)
+target: amdgcn-amd-amdhsa cpu=gfx1250 attr=+wavefrontsize32
+commands:
+  /home/nod/llvm-project/build/bin/opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -mattr=+wavefrontsize32 -O3 -S source.ll -o input.ll
+  /home/nod/llvm-project/build/bin/llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -mattr=+wavefrontsize32 -O3 input.ll -o kernel.s
+  /home/nod/llvm-project/build/bin/llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -mattr=+wavefrontsize32 -O3 -filetype=obj input.ll -o kernel.o
+  /opt/rocm/llvm/bin/ld.lld -shared kernel.o -o kernel.hsaco
+sha256:
+  91eb11ef6392696f8ad7581cf50c0bcc5fd62fb5091c07649b294d579fef01fe  source.ll
+  f01da93ff63d888c99d581217942410b15332a5b74ae6210ad2a37b5fc1339dc  input.ll
+  77d626d572b341dbbee0deb8c8f783516a760ea11ea64cee2b7d67f5dda0a079  kernel.o
+  43d91517adb7ef355680a03d61de0178a38b98f8d99501d121b98a0426bf4b27  kernel.hsaco
