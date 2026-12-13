@@ -135,3 +135,24 @@ A command line error (unknown command, missing option) also gives 3.
 `scripts/test_rjtv.sh` runs the tool on bad inputs and on the fixtures. The `prove` cases on the
 fixtures expect exit code 2 (`openObligation`) while the certificate modules do not exist.
 Change them to 0 when the modules exist.
+
+## `rjdiff`: concrete differential tests
+
+`rjdiff` gives the verdict COUNTEREXAMPLE of plan §9. It runs the source and the target on
+concrete inputs that meet the contract and compares the buffers. It never gives VERIFIED: if no
+input shows a difference, the verdict is UNKNOWN (`openObligation`, "no counterexample in N
+trials; a test is not a proof").
+
+```
+lake exe rjdiff --source input.ll --target kernel.hsaco --kernel fill_i32 \
+  --contract contracts/fill32.json --out build/diff [--trials 16] [--seed 1] [--fuel 2000] \
+  [--source-fuel 100000] [--input build/diff/input.json]
+```
+
+`rjdiff` does not import `RjLLVM`. It parses the source at run time
+(`LeanNanoLlvm.AST.Parser.parseLlvmModule`) and runs the interpreter (`execStep`) for each
+work-item. It runs the target with `RjIsa.Launch.launch` and `Isa.cdna5.run`. The exit codes are
+the codes of `rjtv`. `DIR/result.json` has the verdict, the outcome of each trial and, for a
+counterexample, the input, the first differing byte, the writes outside the buffers and the replay
+command. `DIR/input.json` is the input of the counterexample; `--input` runs that one input
+again. See `docs/regression.md` for the rules and the regression suite.

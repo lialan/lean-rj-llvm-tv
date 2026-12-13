@@ -32,3 +32,5 @@ jobs:
         run: lake build
       - name: tvlint (axioms, sorry, unsafe and FFI rules)
         run: lake exe tvlint
+      - name: Mutation regression suite (rjdiff, docs/regression.md)
+        run: bash scripts/test_regress.sh
