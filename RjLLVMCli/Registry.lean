@@ -9,6 +9,12 @@ the tool does not check here that the module or the constants exist. Lean checks
 elaborates the generated `Cert.lean`; a missing module or theorem gives `UNKNOWN`
 (`openObligation`).
 
+A kernel can have more than one entry: one for each compile configuration that has a
+certificate (`add3_i32` at `-O3` and at `-O0`). The entries of one kernel differ in the code
+object. `rjtv` selects the entry whose fixture target is byte for byte equal to the given target
+(`RjLLVMCli.selectEntry`); if no entry matches, it uses the first entry of the kernel, and the
+target check gives `certificateMismatch`.
+
 `contract` is the canonical contract of the theorem. `prove` accepts a user contract only if it is
 equal to this one after JSON normalization. The files `contracts/*.json` are copies of these
 texts for the user; `scripts/test_rjtv.sh` checks that they agree.
@@ -98,10 +104,26 @@ def registry : List Entry := [
     fixtureSource := "fixtures/add3_i32/input.ll"
     fixtureTarget := "fixtures/add3_i32/kernel.hsaco"
     contractFile := "contracts/add3_32.json"
+    contract := add3Contract },
+  -- The same kernel compiled with `llc -O0`: the same source text and contract.
+  { kernel := "add3_i32"
+    certModule := "RjLLVM.Certificates.Add3KernelO0"
+    theoremName := "RjLLVM.Certificates.Add3KernelO0.add3_i32_O0_translation_valid"
+    level := .tv3
+    sourceConst := "RjLLVM.LLVM.Add3K.add3Src"
+    targetConst := "RjLLVM.Add3KernelO0.add3Hsaco"
+    fixtureSource := "fixtures/add3_i32_O0/input.ll"
+    fixtureTarget := "fixtures/add3_i32_O0/kernel.hsaco"
+    contractFile := "contracts/add3_32.json"
     contract := add3Contract }
 ]
 
+/-- The first entry of the kernel. -/
 def lookup? (kernel : String) : Option Entry :=
   registry.find? (·.kernel == kernel)
+
+/-- All entries of the kernel, in registry order. -/
+def lookupAll (kernel : String) : List Entry :=
+  registry.filter (·.kernel == kernel)
 
 end RjLLVMCli

@@ -8,7 +8,8 @@
 FIXTURE is one of the keys of `FIXTURES` (default `fill_i32`):
 
     fill_i32   RjLLVM/Fill/Object.lean         `RjLLVM.Fill.fillObject`
-    add3_i32   RjLLVM/Add3Kernel/Object.lean   `RjLLVM.Add3Kernel.add3Object`
+    add3_i32      RjLLVM/Add3Kernel/Object.lean     `RjLLVM.Add3Kernel.add3Object`
+    add3_i32_O0   RjLLVM/Add3KernelO0/Object.lean   `RjLLVM.Add3KernelO0.add3Object`
 
 The module holds one `ByteArray` constant, a literal of every byte of the file. `--check`
 regenerates the module text and compares it with the committed text, and it also parses the byte
@@ -26,6 +27,7 @@ PER_LINE = 24
 FIXTURES = {
     "fill_i32": ("Fill", "RjLLVM.Fill", "fillObject"),
     "add3_i32": ("Add3Kernel", "RjLLVM.Add3Kernel", "add3Object"),
+    "add3_i32_O0": ("Add3KernelO0", "RjLLVM.Add3KernelO0", "add3Object"),
 }
 
 HEADER = """\

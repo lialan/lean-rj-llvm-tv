@@ -7,7 +7,8 @@ usage: gen_hsaco.py <kernel.hsaco> <Lean module path> <namespace> <name>
 The second form takes the four arguments of a fixture from `FIXTURES`:
 
     fill_i32   RjLLVM/Fill/Hsaco.lean         `RjLLVM.Fill.fillHsaco`
-    add3_i32   RjLLVM/Add3Kernel/Hsaco.lean   `RjLLVM.Add3Kernel.add3Hsaco`
+    add3_i32      RjLLVM/Add3Kernel/Hsaco.lean     `RjLLVM.Add3Kernel.add3Hsaco`
+    add3_i32_O0   RjLLVM/Add3KernelO0/Hsaco.lean   `RjLLVM.Add3KernelO0.add3Hsaco`
 
 Run it from the repository root. The module holds the file's bytes in order (`<name>`) and its size (`<name>_size`). The
 certificate replay compares this constant with the file byte for byte (`scripts/check_hsaco.py`).
@@ -16,6 +17,7 @@ import hashlib, sys
 FIXTURES = {
     'fill_i32': ('RjLLVM/Fill/Hsaco.lean', 'RjLLVM.Fill', 'fillHsaco'),
     'add3_i32': ('RjLLVM/Add3Kernel/Hsaco.lean', 'RjLLVM.Add3Kernel', 'add3Hsaco'),
+    'add3_i32_O0': ('RjLLVM/Add3KernelO0/Hsaco.lean', 'RjLLVM.Add3KernelO0', 'add3Hsaco'),
 }
 if len(sys.argv) == 2 and sys.argv[1] in FIXTURES:
     src = f'fixtures/{sys.argv[1]}/kernel.hsaco'
