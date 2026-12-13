@@ -73,13 +73,15 @@ expect d_wrong_kernel 3 mismatch "$tmp/d" prove \
   --source "$fill/input.ll" --target "$fill/kernel.hsaco" --kernel fill_i32 \
   --contract contracts/add3_32.json --out "$tmp/d"
 
-# (f) prove on the real fill fixture. Until the module RjLLVM.Certificates.Fill exists, Lean
-# cannot import it and the verdict is UNKNOWN (openObligation). The case also checks that
+# (f) prove on the real fill fixture: VERIFIED tv3. The case also checks that
 # contracts/fill32.json is the canonical contract of the registry (else: unsupportedSource).
-expect f_prove_fill 2 openObligation "$tmp/f" prove \
+expect f_prove_fill 0 - "$tmp/f" prove \
   --source "$fill/input.ll" --target "$fill/kernel.hsaco" --kernel fill_i32 \
   --contract contracts/fill32.json --out "$tmp/f"
-echo "     note: f_prove_fill expects exit 2 now; change it to 0 when RjLLVM.Certificates.Fill exists"
+if ! grep -q '"level": "tv3"' "$tmp/f/result.json"; then
+  echo "FAIL f_prove_fill: result.json does not record level tv3"
+  fails=$((fails + 1))
+fi
 
 # The same for add3_i32 and contracts/add3_32.json.
 expect f_prove_add3 2 openObligation "$tmp/f3" prove \
@@ -94,7 +96,7 @@ expect e_replay_changed_source 3 - - replay \
   --certificate "$tmp/f" --source "$tmp/changed.ll" --target "$fill/kernel.hsaco"
 
 # replay with the same files gives the recorded verdict.
-expect replay_same 2 - - replay \
+expect replay_same 0 - - replay \
   --certificate "$tmp/f" --source "$fill/input.ll" --target "$fill/kernel.hsaco"
 if ! grep -q "matches the recorded verdict" "$tmp/replay_same.log"; then
   echo "FAIL replay_same: the verdict does not match the recorded verdict"
