@@ -456,4 +456,277 @@ theorem texelAccess_lload {c : WaveConfig} (s : WaveState c) {q : Mem.Cdna5.Vect
   · rfl
   · exact Verify.MachineMem.getD_zeros 128 j
 
+/-! ## The completion -/
+
+/-- The four bytes of a response slot. -/
+theorem slice_lload {resp : Array (BitVec 8)} {g : Nat → BitVec 8} {E : BitVec 64}
+    {a : Nat → Nat} (hr : ∀ j, resp.getD j 0 = lloadResp g E a j) {l : Nat}
+    (hl : l ∈ Lanes.lanesOf E.toNat 32) :
+    BitVec.ofNat 32 (leValue (slice resp (l * 4) 4)) = wordOf g (a l) := by
+  have e : slice resp (l * 4) 4 = #[g (a l), g (a l + 1), g (a l + 2), g (a l + 3)] := by
+    have hs : (slice resp (l * 4) 4).size = 4 := by simp [slice]
+    apply Array.ext
+    · rw [hs]; rfl
+    · intro j h1 _
+      rw [hs] at h1
+      simp only [slice, Array.getElem_map, Array.getElem_range]
+      rw [hr]
+      unfold lloadResp
+      have e1 : (l * 4 + j) / 4 = l := by omega
+      have e2 : (l * 4 + j) % 4 = j := by omega
+      rw [e1, e2, ite_eq_left hl]
+      obtain _ | _ | _ | _ | j := j
+      · rfl
+      · rfl
+      · rfl
+      · rfl
+      · omega
+  rw [e]
+  rfl
+
+theorem foldl_congr_mem {α β : Type} {f₁ f₂ : α → β → α} :
+    ∀ (ls : List β) (x : α), (∀ y ∈ ls, ∀ z, f₁ z y = f₂ z y) → ls.foldl f₁ x = ls.foldl f₂ x
+  | [], _, _ => rfl
+  | y :: ls, x, h => by
+    rw [List.foldl_cons, List.foldl_cons, h y (List.mem_cons_self ..)]
+    exact foldl_congr_mem ls _ fun y' hy' => h y' (List.mem_cons_of_mem _ hy')
+
+/-- **The completion of a per-lane one-dword load** writes `wordOf g (a l)` into `v[D]` lane `l`
+for every EXEC lane, in ascending lane order. -/
+theorem writeVgprResult_lload (Y : WaveState cfg) {q : Mem.Cdna5.VectorReq} {E : BitVec 64}
+    {a : Nat → Nat} {D : Nat} (h : GLoadReqL q E a D) (g : Nat → BitVec 8)
+    {resp : Array (BitVec 8)} (hr : ∀ j, resp.getD j 0 = lloadResp g E a j)
+    (hD : ownsVgpr cfg D 1 = true) :
+    writeVgprResult Y q.toVectorReq resp E =
+      (Lanes.lanesOf E.toNat 32).foldl (fun Y l => Y.writeCell (.vgpr D l) (wordOf g (a l))) Y := by
+  have hat : q.toVectorReq.atomicOp = .none := h.atomic
+  have hcnt : destinationVgprCount q.toVectorReq = 1 := by
+    have hb : q.toVectorReq.bufferComponents = 0 := h.buf
+    have hn : q.toVectorReq.numElems = 1 := h.ne
+    have he : q.toVectorReq.elemSize = 4 := h.es
+    simp [destinationVgprCount, hb, hn, he, hat]
+  have hdst : q.toVectorReq.dstRegBase = some D := h.dst
+  have hex : q.toVectorReq.execMask = E := h.exec
+  have hwf : q.toVectorReq.wfSize = 32 := h.wf
+  have hn : q.toVectorReq.numElems = 1 := h.ne
+  have he : q.toVectorReq.elemSize = 4 := h.es
+  have hse : q.toVectorReq.signExtend = false := h.sext
+  have hhi : q.toVectorReq.d16Hi = false := h.d16hi
+  have hlo : q.toVectorReq.d16Lo = false := h.d16lo
+  have hoob : Mem.lanesOf (E &&& ~~~E) 32 = [] := by
+    have : E &&& ~~~E = 0 := by simp
+    rw [this]
+    exact Verify.MachineMem.lanesOf_bv_zero 32
+  unfold writeVgprResult
+  simp only [hat, hcnt, hdst, hex, hwf, hn, he, hse, hhi, hlo, Option.getD_some, hD,
+    bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, Bool.not_true, hoob, List.foldl_nil]
+  apply foldl_congr_mem
+  intro l hl Z
+  simp only [List.range_one, List.foldl_cons, List.foldl_nil, Nat.add_zero, Nat.zero_mul,
+    Bool.false_and, Bool.false_eq_true, ↓reduceIte, Nat.one_mul, Nat.min_self, Bool.or_self,
+    Bool.and_false]
+  rw [show Mem.lanesOf E 32 = Lanes.lanesOf E.toNat 32 from rfl] at *
+  rw [slice_lload hr hl]
+
+/-! ## The wave after the issue -/
+
+/-- The VGPR writes of a per-lane one-dword load into `v[D]`: lane `l` of `E` gets the dword of
+the bytes `g` at `a l`. -/
+def lloadW (g : Nat → BitVec 8) (E : BitVec 64) (a : Nat → Nat) (D : Nat) : List Write :=
+  Examples.Cdna5.vWrites D E (fun l => wordOf g (a l)) (List.range 32)
+
+theorem applyWrites_vWrites (D : Nat) (E : BitVec 64) (F : Nat → BitVec 32) :
+    ∀ (ls : List Nat) (Y : WaveState cfg), applyWrites Y (Examples.Cdna5.vWrites D E F ls) =
+      (ls.filter (E.toNat.testBit ·)).foldl (fun Y l => Y.writeCell (.vgpr D l) (F l)) Y
+  | [], _ => rfl
+  | l :: ls, Y => by
+    rw [Examples.Cdna5.vWrites_cons, RjIsa.Operand.applyWrites_append, List.filter_cons,
+      BitVec.testBit_toNat]
+    by_cases hl : E.getLsbD l = true
+    · simp only [hl, ↓reduceIte, List.foldl_cons]
+      rw [← applyWrites_vWrites D E F ls]
+      show applyWrites (applyWrite Y (.word (.vgpr D l) (F l))) _ = _
+      rw [Operand.applyWrite_word]
+    · simp only [hl, Bool.false_eq_true, ↓reduceIte]
+      exact applyWrites_vWrites D E F ls Y
+
+theorem writeCell_vgpr_wait (x : WaveState cfg) (r l : Nat) (v : BitVec 32) (w : WaitCounters) :
+    ({ x with wait := w } : WaveState cfg).writeCell (.vgpr r l) v =
+      { x.writeCell (.vgpr r l) v with wait := w } := rfl
+
+theorem foldl_writeVgpr_wait (D : Nat) (F : Nat → BitVec 32) (w : WaitCounters) :
+    ∀ (L : List Nat) (x : WaveState cfg),
+      L.foldl (fun s l => s.writeCell (.vgpr D l) (F l)) ({ x with wait := w } : WaveState cfg) =
+        { L.foldl (fun s l => s.writeCell (.vgpr D l) (F l)) x with wait := w }
+  | [], _ => rfl
+  | l :: L, x => by
+    simp only [List.foldl_cons]
+    rw [writeCell_vgpr_wait]
+    exact foldl_writeVgpr_wait D F w L _
+
+theorem foldl_writeVgpr_wait_eq (D : Nat) (F : Nat → BitVec 32) :
+    ∀ (L : List Nat) (x : WaveState cfg),
+      (L.foldl (fun s l => s.writeCell (.vgpr D l) (F l)) x).wait = x.wait
+  | [], _ => rfl
+  | l :: L, x => by
+    simp only [List.foldl_cons]
+    rw [foldl_writeVgpr_wait_eq D F L]
+    rfl
+
+/-- Acquiring then releasing one LOADcnt token restores a VMCNT below the maximum. -/
+theorem loadcnt_roundtrip (w : WaitCounters) (h : w.vmcnt.toNat < 63) :
+    [WaitCounterType.loadcnt].foldl WaitCounters.decrement
+      ([WaitCounterType.loadcnt].foldl WaitCounters.increment w) = w := by
+  have hv : BitVec.ofNat 8 (min (w.vmcnt.toNat + 1) WaitCounters.vmcntMax) - 1 = w.vmcnt := by
+    apply BitVec.eq_of_toNat_eq
+    have := w.vmcnt.isLt
+    have h1 : (1 : BitVec 8).toNat = 1 := rfl
+    simp only [WaitCounters.vmcntMax, BitVec.toNat_sub, BitVec.toNat_ofNat, h1]
+    omega
+  simp only [List.foldl_cons, List.foldl_nil, WaitCounters.increment, WaitCounters.decrement,
+    WaitCounters.satInc, hv]
+
+/-- The post-state of a load issue is the plain issue of its VGPR writes when the LOADcnt round
+trip is the identity. -/
+theorem lload_post (s : WaveState cfg) (k D : Nat) (E : BitVec 64) (F : Nat → BitVec 32)
+    (p : BitVec 64) (hp : p = s.pc + BitVec.ofNat 64 (4 * k)) (hv : s.wait.vmcnt.toNat < 63) :
+    ({ Mem.Issue.release ((Lanes.lanesOf E.toNat 32).foldl
+        (fun Y l => Y.writeCell (.vgpr D l) (F l))
+        (Mem.Issue.acquire (issuePre s) [.loadcnt])) [.loadcnt] with pc := p } : WaveState cfg) =
+      issuePost s (Examples.Cdna5.vWrites D E F (List.range 32)) k := by
+  unfold issuePost
+  rw [WaveSctrl.raiseAluCauses_zero, applyWrites_vWrites, hp]
+  have hw := loadcnt_roundtrip s.wait hv
+  have ha : Mem.Issue.acquire (issuePre s) [.loadcnt] =
+      { issuePre s with wait := List.foldl WaitCounters.increment (issuePre s).wait [.loadcnt] } :=
+    rfl
+  rw [ha, foldl_writeVgpr_wait]
+  simp only [Mem.Issue.release]
+  rw [foldl_writeVgpr_wait_eq]
+  rw [show (issuePre s).wait = s.wait from rfl, hw]
+  rfl
+
+/-! ## The issue -/
+
+/-- The gfx1250 initiation of a per-lane global load whose EXEC lanes ascend: its transfers. -/
+theorem initiate5_lload (s : WaveState cfg) {q : Mem.Cdna5.VectorReq} {E : BitVec 64}
+    {a : Nat → Nat} {D : Nat} (h : GLoadReqL q E a D) (hasc : LaneAsc E a 4) (pc : BitVec 64)
+    (m : MemSys) (htop : ∀ l < 32, E.getLsbD l = true → a l + 4 ≤ 2 ^ 64)
+    (hdata : ∀ l < 32, E.getLsbD l = true → ∀ x, a l ≤ x → x < a l + 4 →
+      DataOk m.vm.layout .read x)
+    (hs : Scripted m.vm) (hp : 0 < m.vm.layout.pageBytes) :
+    ∃ st' m', Mem.Cdna5.Pipe.initiate s
+        { p := .vector { req := q.toVectorReq, pipe := .global, issuePc := pc } } m =
+      (.complete, none, { p := .vector st', privateMemviol := false }, m') ∧
+      st'.req = q.toVectorReq ∧ (∀ j, st'.response.getD j 0 = lloadResp m.vm.mem.get E a j) ∧
+      m'.vm.mem = m.vm.mem ∧ m'.vm.layout = m.vm.layout ∧ Scripted m'.vm ∧ m'.lds = m.lds := by
+  obtain ⟨st', m', e, r1, r2, r3, r4, r5, r6⟩ := texelAccess_lload s h hasc pc m htop hdata hs hp
+  refine ⟨st', m', ?_, r1, r2, r3, r4, r5, r6⟩
+  have hl : q.toVectorReq.laneMask = E := h.lanes
+  have hat : Mem.rejectsAtomic q.toVectorReq false = false := by
+    simp [Mem.rejectsAtomic, h.atomic]
+  have hpa : Mem.rejectsPrivateAtomic q.toVectorReq E = false := by
+    simp [Mem.rejectsPrivateAtomic, h.scratch]
+  have hpl : (Pipeline.global == Pipeline.local) = false := rfl
+  unfold Mem.Cdna5.Pipe.initiate Mem.Cdna5.Pipe.initiateGlobal
+  simp only [hl, hat, hpa, hpl, Bool.false_eq_true, ↓reduceIte, Verify.MachineMem.zero_and64,
+    Verify.MachineMem.and_not_zero64, Verify.MachineMem.zero_bne64, e,
+    Verify.MachineMem.zero_beq64, Bool.or_true]
+
+/-- The gfx1250 completion of a plain load is the VGPR completion of its request's lanes. -/
+theorem complete5_load (s : WaveState cfg) (st : VState) (m : MemSys)
+    (hl : st.req.isLoad = true) (hds2 : st.req.ds2Active = false) (ht : st.req.transpose = 0)
+    (hlds : st.req.ldsDst = false) (hb : st.req.bufferComponents = 0) :
+    Mem.Cdna5.Pipe.complete s { p := .vector st, privateMemviol := false } m =
+      some (writeVgprResult s st.req st.response st.req.laneMask, m) := by
+  have htr : Mem.Cdna5.Pipe.transposed st = some st := by
+    simp [Mem.Cdna5.Pipe.transposed, ht]
+  have hld : Mem.Cdna5.Pipe.ldsDstLanes st = st := by
+    simp [Mem.Cdna5.Pipe.ldsDstLanes, hlds]
+  unfold Mem.Cdna5.Pipe.complete
+  simp only [Bool.false_eq_true, ↓reduceIte, htr, Option.bind_some, hld,
+    Verify.MachineMem.completeVector_load s st m.lds hb hl hlds hds2 ht, Option.map_some]
+
+theorem memIssue_lload {w : Array (BitVec 32)} {d : Decode.Cdna5.DecodedInst} {k : Nat}
+    {name : String} {bf : Mem.Cdna5.MemFn} {vt : Variant} {q : Mem.Cdna5.VectorReq}
+    {E : BitVec 64} {a : Nat → Nat} {D : Nat} {s : WaveState cfg} {m : MemSys}
+    (hd : Decode.Cdna5.decodeWindow Decode.Cdna5.gfx1250Features w = .ok (d, k))
+    (hsz : d.words.size = k)
+    (hform : Table.forms5 d.cls = some (Mem.Cdna5.memForm name bf))
+    (hmeta : Mem.Cdna5.Issue.metaOf (Step.Cdna5.instOfDecoded d) = some vt)
+    (hva : vt.addressing = .global) (htok : vt.info.tokens = [.loadcnt])
+    (hbody : (ExceptT.run (bf cfg (Step.Cdna5.instOfDecoded d))).run (readLoc s) =
+      .ok { result := { writes := [] }, req := some (.global q) })
+    (hq : GLoadReqL q E a D) (hasc : LaneAsc E a 4) (hD : ownsVgpr cfg D 1 = true)
+    (htop : ∀ l < 32, E.getLsbD l = true → a l + 4 ≤ 2 ^ 64)
+    (hdata : ∀ l < 32, E.getLsbD l = true → ∀ x, a l ≤ x → x < a l + 4 →
+      DataOk m.vm.layout .read x)
+    (hs : Scripted m.vm) (hp : 0 < m.vm.layout.pageBytes) (hvm : s.wait.vmcnt.toNat < 63) :
+    ∃ dn, Machine.Cdna5.memIssue cfg Table.forms5 w s m = .ok (.done dn) ∧
+      dn.fx.cancelled = false ∧ dn.post = issuePost s (lloadW m.vm.mem.get E a D) k ∧
+      dn.mem.vm.mem = m.vm.mem ∧ dn.mem.vm.layout = m.vm.layout ∧ Scripted dn.mem.vm := by
+  have hwf : Step.Cdna5.wrongFamily cfg = none := rfl
+  have hcls : (Step.Cdna5.instOfDecoded d).cls = d.cls := rfl
+  have hb' : (ExceptT.run (bf cfg (Step.Cdna5.instOfDecoded d))).run
+      (readLoc (issuePre s)) = .ok { result := { writes := [] }, req := some (.global q) } := by
+    rw [readLoc_issuePre]; exact hbody
+  unfold Machine.Cdna5.memIssue
+  rw [hd]
+  simp only [hwf, hcls, hform]
+  rw [executeLocked_memForm (q := .global q) (by
+    change Rd.run (readLoc (issuePre s)) _ = _
+    exact hb')]
+  rw [formRequest_memForm (q := .global q) (by
+    change Rd.run (readLoc (issuePre s)) _ = _
+    exact hb')]
+  simp only [WaveSctrl.raiseAluCauses_zero, issuePre_eq]
+  have he : (issuePre s).execError.isSome = false := rfl
+  have hc : ((issuePre s).trap.pendingAluCauses &&& (issuePre s).aluExceptionTrapEnables != 0) =
+      false := by
+    show ((0 : BitVec 32) &&& _ != 0) = false
+    simp
+  have hm : ((Mem.Cdna5.memForm name bf).mem.isNone &&
+      (Mem.Cdna5.memForm name bf).memAt.isNone &&
+      (Mem.Cdna5.Gen.Meta.classMeta d.cls).isSome) = false := rfl
+  simp only [he, hc, hm, Bool.false_eq_true, ↓reduceIte]
+  have hlsd : Mem.Cdna5.Pipe.ldsSourceData (cfg).waveSize.lanes (issuePre s).exec m.lds q = q := by
+    simp [Mem.Cdna5.Pipe.ldsSourceData, hq.ldsSrc]
+  have hun : Mem.Cdna5.Pipe.unmodeled (issuePre s).ident.clusterSize.toNat q = none := by
+    simp [Mem.Cdna5.Pipe.unmodeled, hq.cluster]
+  have hrv : ∀ pc, _ := fun pc => routeVector5_global (issuePre s) (some vt) q.toVectorReq
+    pc (by simp [hva])
+  have htag : ((Mem.Cdna5.MemRequest.global q).tag == "local") = false := rfl
+  simp only [Machine.Cdna5.issueRequest1, hmeta, hlsd, hun, htag, Bool.false_eq_true,
+    ↓reduceIte, hrv, hq.block]
+  unfold Machine.Cdna5.issueRouted1
+  have htk : ∀ pc, Mem.Issue.tokensOf (some vt)
+      (.vector { req := q.toVectorReq, pipe := .global, issuePc := pc }) =
+      [.loadcnt] := by
+    intro pc
+    simp [Mem.Issue.tokensOf, htok]
+  simp only [htk]
+  obtain ⟨st', m', hI, i1, i2, i3, i4, i5, i6⟩ := initiate5_lload
+    (Mem.Issue.acquire (issuePre s) [.loadcnt]) hq hasc s.clearExecError.pc
+    (Mem.Issue.stamp (Mem.Issue.acquire (issuePre s) [.loadcnt]) m) htop hdata hs hp
+  simp only [hI]
+  have hcu : (VmOutcome.complete == VmOutcome.unavailable) = false := rfl
+  have hcc : (VmOutcome.complete == VmOutcome.complete) = true := rfl
+  have hC := complete5_load (Mem.Issue.acquire (issuePre s) [.loadcnt]) st' m'
+    (by rw [i1]; exact hq.isLoad) (by rw [i1]; exact hq.ds2) (by rw [i1]; exact hq.transpose)
+    (by rw [i1]; exact hq.ldsDst) (by rw [i1]; exact hq.buf)
+  simp only [hcu, hcc, Bool.false_eq_true, ↓reduceIte, hC]
+  have hW : writeVgprResult (Mem.Issue.acquire (issuePre s) [.loadcnt]) st'.req st'.response
+      st'.req.laneMask = (Lanes.lanesOf E.toNat 32).foldl
+        (fun Y l => Y.writeCell (.vgpr D l) (wordOf m.vm.mem.get (a l)))
+        (Mem.Issue.acquire (issuePre s) [.loadcnt]) := by
+    rw [i1, show q.toVectorReq.laneMask = E from hq.lanes]
+    exact writeVgprResult_lload _ hq m.vm.mem.get i2 hD
+  simp only [hW]
+  subst hsz
+  refine ⟨_, rfl, rfl, ?_, ?_, ?_, ?_⟩ <;> dsimp only
+  · exact lload_post s _ D E _ _ rfl hvm
+  · exact i3
+  · exact i4
+  · exact i5
+
 end RjLLVM.ISA
