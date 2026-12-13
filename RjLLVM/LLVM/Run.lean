@@ -2,6 +2,7 @@
 import LeanNanoLlvm.Semantics.Exec.Soundness
 import LeanNanoLlvm.Semantics.DeterminismInstr
 import LeanNanoLlvm.Semantics.Behaviours
+import RjLLVM.Tactic
 
 /-!
 # Deterministic LLVM runs
@@ -98,11 +99,16 @@ theorem not_diverges {c : Config} (h : DetHalts v m c) : ¬ Diverges c := by
 
 end DetHalts
 
+/-- `c` is a running configuration. -/
+def isRunning : Config → Bool
+  | .running _ => true
+  | _ => false
+
 /-- The checkable form of `DetHalts`: `n` interpreter steps under the default oracle. -/
 def DetOk : Nat → Config → RegisterValue → MemoryState → Prop
   | 0, c, v, m => c = .halted v m
   | n + 1, c, v, m =>
-    (∃ st, c = .running st) ∧ c.nextChoiceFree = true ∧
+    isRunning c = true ∧ c.nextChoiceFree = true ∧
     (∀ o, (execStep o c).1 = none ∧ (execStep o c).2.1 = (execStep default c).2.1) ∧
     DetOk n (execStep default c).2.1 v m
 
@@ -114,14 +120,17 @@ theorem DetOk.cfg {n : Nat} {c : Config} {v : RegisterValue} {m : MemoryState}
     (h : DetOk n c v m) : c = .halted v m ∨ ∃ st, c = .running st := by
   cases n with
   | zero => exact Or.inl h
-  | succ n => exact Or.inr h.1
+  | succ n =>
+    obtain ⟨h1, -⟩ := h
+    cases c <;> simp_all [isRunning]
 
 /-- **Soundness of the checkable form.** -/
 theorem DetOk.detHalts : ∀ {n : Nat} {c : Config} {v : RegisterValue} {m : MemoryState},
     Config.WellFormed c → DetOk n c v m → DetHalts v m c
   | 0, c, v, m, _, h => by cases h; exact .halted
-  | n + 1, c, v, m, hwf, ⟨⟨st, hst⟩, hcf, hind, hrest⟩ => by
-    subst hst
+  | n + 1, c, v, m, hwf, ⟨hrun, hcf, hind, hrest⟩ => by
+    obtain ⟨st, rfl⟩ : ∃ st, c = .running st := by
+      cases c <;> simp_all [isRunning]
     have hs : Step (.running st) (execStep default (.running st)).1
         (execStep default (.running st)).2.1 :=
       execStep_sound (o' := (execStep default (.running st)).2.2) hwf rfl
@@ -131,5 +140,15 @@ theorem DetOk.detHalts : ∀ {n : Nat} {c : Config} {v : RegisterValue} {m : Mem
     obtain ⟨h1, h2⟩ := Step.det_of_exec hcf
       (fun o => ⟨by rw [(hind o).1, hev], by rw [(hind o).2]⟩) hs''
     exact ⟨h1.trans hev, erase_eq_of_running_or_halted h2 hrest.cfg⟩
+
+
+
+/-- Prove `DetOk n c v m` by evaluating the interpreter on the (symbolic) configuration: each
+step's conjuncts by definitional unfolding, the oracle by cases. -/
+macro "det_ok" : tactic => `(tactic| (
+  repeat refine ⟨by kernel_rfl, by kernel_rfl,
+    fun o => by cases o; exact ⟨by kernel_rfl, by kernel_rfl⟩, ?_⟩
+  show _ = _
+  kernel_rfl))
 
 end RjLLVM.LLVM

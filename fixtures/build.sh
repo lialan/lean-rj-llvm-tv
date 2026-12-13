@@ -22,6 +22,6 @@ for c in "${cmds[@]}"; do eval "$c" 2> >(grep -v 'no subarch' >&2); done
   echo "llvm: $("$LLVM_BIN/llc" --version | sed -n 's/.*LLVM version //p') ($(git -C "$LLVM_BIN/../.." rev-parse HEAD 2>/dev/null || echo unknown))"
   echo "lld: $("$LLD" --version)"
   echo "target: $TRIPLE cpu=$CPU attr=$ATTR"
-  echo "commands:"; for c in "${cmds[@]}"; do echo "  ${c//$HOME/~}"; done
+  echo "commands:"; for c in "${cmds[@]}"; do echo "  ${c//$HOME/'~'}"; done
   echo "sha256:"; sha256sum source.ll input.ll kernel.o kernel.hsaco | sed 's/^/  /'
 } > build.txt
