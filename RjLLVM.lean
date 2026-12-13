@@ -38,6 +38,8 @@ import RjLLVM.Gen.Launch.Dispatch
 import RjLLVM.Gen.Launch.Image
 import RjLLVM.Gen.Launch.Kernarg
 import RjLLVM.Gen.Launch.Segs
+import RjLLVM.Gen.TV3
+import RjLLVM.ISA.LoadedBytes
 import RjLLVM.Gen.Kernels.Add3I32.Hsaco
 import RjLLVM.Gen.Kernels.Add3I32.Parse
 import RjLLVM.Gen.Kernels.Add3I32.Note
