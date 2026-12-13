@@ -74,5 +74,6 @@ The parser runs at elaboration time (`ll_def%`); the kernel does not re-check it
 ## Memory needed to check the proofs
 
 `RjLLVM/Fill/Parse.lean` checks the parse of the 3,304-byte code object in the kernel: about
-2 minutes and 40 GB of memory with Lean v4.36.0. A CI runner with less memory cannot build the
+2 minutes and 40 GB of memory with Lean v4.36.0. `RjLLVM/Add3Kernel/Parse.lean` (3,560 bytes):
+about 3 minutes and 62 GB. A CI runner with less memory cannot build the
 certificate modules.
