@@ -1,0 +1,23 @@
+name = "lean-rj-llvm-tv"
+version = "0.1.0"
+defaultTargets = ["RjLLVM", "RjLLVMTest", "tvlint"]
+
+[[require]]
+name = "lean-rj-isa"
+git = "git@github.com:lialan/lean-rj-isa.git"
+rev = "755114a086299f7e921062636d1eb07dedd5f240"
+
+[[lean_lib]]
+name = "RjLLVM"
+
+[[lean_lib]]
+name = "RjLLVMTest"
+globs = ["RjLLVMTest", "RjLLVMTest.+"]
+
+[[lean_lib]]
+name = "RjLLVMLint"
+
+[[lean_exe]]
+name = "tvlint"
+root = "RjLLVMLint.Main"
+supportInterpreter = true
