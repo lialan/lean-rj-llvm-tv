@@ -428,4 +428,88 @@ theorem body_reach (hrel : ∀ k, inp.releases k = []) {b : BitVec 64} {w0 : Wai
     reach_step J6 p6 (by decide) hs e7 <| reach_step J7 p7 (by decide) hs e8 <|
     reach_step J8 p8 (by decide) hs e9 <| reach_end J9 p9 hs
 
+/-! ## Lane ids in `v0` -/
+
+/-- With `v0[l] = l`, lane `l`'s address in buffer `i` is `argPtr M s i + 4 l` (no wrap below
+`2^64`). -/
+theorem bufAddr_ids {M : Bytes} {s : WaveState cfg}
+    (hv : ∀ l < 32, s.readCell (.vgpr 0 l) = BitVec.ofNat 32 l) {i : Nat}
+    (hA : (argPtr M s i).toNat + 128 ≤ 2 ^ 64) {l : Nat} (hl : l < 32) :
+    bufAddr M s i l = (argPtr M s i).toNat + 4 * l := by
+  simp only [bufAddr, bufPtr, hv l hl, RjLLVM.Fill.signExtend_ofNat_lt hl, BitVec.toNat_add,
+    BitVec.toNat_mul, BitVec.toNat_ofNat]
+  have e1 : l % 2 ^ 64 = l := Nat.mod_eq_of_lt (by omega)
+  have e2 : 4 % 2 ^ 64 = 4 := rfl
+  rw [e1, e2, Nat.mod_eq_of_lt (show l * 4 < 2 ^ 64 by omega), Nat.mod_eq_of_lt (by omega)]
+  omega
+
+theorem laneAsc_ids {M : Bytes} {s : WaveState cfg}
+    (hv : ∀ l < 32, s.readCell (.vgpr 0 l) = BitVec.ofNat 32 l) {i : Nat}
+    (hA : (argPtr M s i).toNat + 128 ≤ 2 ^ 64) : LaneAsc (execOf s) (bufAddr M s i) 4 := by
+  intro p l hpl hl _ _
+  rw [bufAddr_ids hv hA (by omega), bufAddr_ids hv hA hl]
+  omega
+
+/-- With `v0[l] = l`, lane `l`'s dword of input buffer `i` is the dword at `argPtr M s i + 4 l`. -/
+theorem inWord_ids {M : Bytes} {s : WaveState cfg}
+    (hv : ∀ l < 32, s.readCell (.vgpr 0 l) = BitVec.ofNat 32 l) {i : Nat}
+    (hA : (argPtr M s i).toNat + 128 ≤ 2 ^ 64) {l : Nat} (hl : l < 32) :
+    inWord M s i l = wordOf M ((argPtr M s i).toNat + 4 * l) := by
+  rw [inWord, bufAddr_ids hv hA hl]
+
+theorem accessOk_ids {M : Bytes} {s : WaveState cfg} {L : Layout} {k : AccessKind}
+    (hv : ∀ l < 32, s.readCell (.vgpr 0 l) = BitVec.ofNat 32 l) {i : Nat}
+    (hA : (argPtr M s i).toNat + 128 ≤ 2 ^ 64)
+    (hd : ∀ x < 128, DataOk L k ((argPtr M s i).toNat + x)) {l : Nat} (hl : l < 32) :
+    AccessOk L ⟨k, bufPtr M s i l, 4⟩ := by
+  have e : (bufPtr M s i l).toNat = (argPtr M s i).toNat + 4 * l := bufAddr_ids hv hA hl
+  refine ⟨?_, fun x (hx : x < 4) => ?_⟩
+  · show (bufPtr M s i l).toNat + 4 ≤ 2 ^ 64
+    omega
+  · show DataOk L k ((bufPtr M s i l).toNat + x)
+    rw [e, Nat.add_assoc]
+    exact hd _ (by omega)
+
+/-- **The body with lane ids in `v0` and a full EXEC.** With `v0[l] = l`, the 32 lanes in EXEC,
+the 128 bytes at each of the four pointers below `2^64`, readable data at the inputs
+(`i = 1, 2, 3`) and writable data at the output (`i = 0`), the region reaches its exit `u` (run
+invariant as in `body_reach`), where byte `j` of each slot `l < 32` at `argPtr M s 0 + 4 l` is
+byte `j` of `sumHw M s l`, the hardware's sum of the three input dwords at
+`argPtr M s i + 4 l`, and every byte outside `[argPtr M s 0, argPtr M s 0 + 128)` keeps its
+value. -/
+theorem body_reach_ids (hrel : ∀ k, inp.releases k = []) {b : BitVec 64} {w0 : WaitCounters}
+    {L : Layout} (Pr : Isa.cdna5.State cfg → Prop) {st : Isa.cdna5.State cfg} {s : WaveState cfg}
+    {M : Bytes} (hJ : MInv inp b bodyCode w0 L st s M) (hpc : s.pc = b)
+    (hroom : w0.kmcnt.toNat < 30 ∧ w0.lgkmcnt.toNat < 62 ∧ w0.vmcnt.toNat < 63 ∧
+      w0.vscnt.toNat < 63)
+    (hwk : kmWait.satisfied w0 = true) (hwl : lcWait.satisfied w0 = true)
+    (hload : AccessOk L ⟨.read, kernAddr s, 32⟩)
+    (hv : ∀ l < 32, s.readCell (.vgpr 0 l) = BitVec.ofNat 32 l)
+    (hex : ∀ l < 32, (execOf s).getLsbD l = true)
+    (hA : ∀ i < 4, (argPtr M s i).toNat + 128 ≤ 2 ^ 64)
+    (hin : ∀ i, 1 ≤ i → i < 4 → ∀ x < 128, DataOk L .read ((argPtr M s i).toNat + x))
+    (hout : ∀ x < 128, DataOk L .write ((argPtr M s 0).toNat + x)) :
+    ∃ u, Reach ((mregion b bodyCode.size Pr).sys (mmachine cfg Table.forms5 inp))
+        ((mregion b bodyCode.size Pr).exitTest (mmachine cfg Table.forms5 inp)) st (.exit u) ∧
+      MInv inp b bodyCode w0 L u (bodyExit s M) (add3Mem M s) ∧
+      (∀ l < 32, ∀ j < 4,
+        u.cu.mem.vm.mem.get ((argPtr M s 0).toNat + 4 * l + j) =
+          RjLLVM.Fill.dwordByte (sumHw M s l) j) ∧
+      (∀ x, x < (argPtr M s 0).toNat ∨ (argPtr M s 0).toNat + 128 ≤ x →
+        u.cu.mem.vm.mem.get x = M x) := by
+  obtain ⟨u, hu, hJ'⟩ := body_reach hrel Pr hJ hpc hroom hwk hwl hload
+    (fun i h1 h2 l hl _ => accessOk_ids hv (hA i h2) (hin i h1 h2) hl)
+    (fun l hl _ => accessOk_ids hv (hA 0 (by decide)) hout hl)
+    (fun i hi => laneAsc_ids hv (hA i hi))
+  refine ⟨u, hu, hJ', fun l hl j hj => ?_, fun x hx => ?_⟩
+  · rw [hJ'.mem]
+    have := lstoreMem_asc (laneAsc_ids hv (hA 0 (by decide))) hl (hex l hl) hj
+      (byte := fun l j => RjLLVM.Fill.dwordByte (sumHw M s l) j) (M := M)
+    rw [bufAddr_ids hv (hA 0 (by decide)) hl] at this
+    exact this
+  · rw [hJ'.mem]
+    refine lstoreMem_out fun l hl _ hc => ?_
+    rw [bufAddr_ids hv (hA 0 (by decide)) hl] at hc
+    omega
+
 end RjLLVM.Add3Kernel
