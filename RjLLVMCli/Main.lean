@@ -191,6 +191,15 @@ structure LeanRun where
   output : String
   wallMs : Nat
 
+/-- `ELAN_TOOLCHAIN` set to the toolchain in `root/lean-toolchain`, unless the caller already
+set `ELAN_TOOLCHAIN`. Empty when the file is missing. -/
+def toolchainEnv (root : System.FilePath) : IO (Array (String × Option String)) := do
+  if (← IO.getEnv "ELAN_TOOLCHAIN").isSome then return #[]
+  let f := root / "lean-toolchain"
+  if !(← f.pathExists) then return #[]
+  let tc := (← IO.FS.readFile f).trimAscii.toString
+  return if tc.isEmpty then #[] else #[("ELAN_TOOLCHAIN", some tc)]
+
 /-- `lean file` with the repository's `LEAN_PATH`, and `extra` (a directory of generated
 `.olean` files) before it; `-o olean` when given. -/
 def runLeanIn (root : System.FilePath) (cwd file : System.FilePath) (extra : Option System.FilePath)
@@ -203,12 +212,15 @@ def runLeanIn (root : System.FilePath) (cwd file : System.FilePath) (extra : Opt
   let leanArgs : Array String := #[file.toString] ++
     (match olean with | some o => #["-o", o.toString] | none => #[])
   let script := "if [ -n \"$0\" ]; then LEAN_PATH=\"$0:$LEAN_PATH\"; export LEAN_PATH; fi; exec lean \"$@\""
+  -- The elan proxies choose the toolchain from the working directory. `cwd` is often a
+  -- certificate directory with no `lean-toolchain`, so pin the repository's toolchain.
+  let tcEnv ← toolchainEnv root
   let t0 ← IO.monoMsNow
   let out ← IO.Process.output {
     cmd := "timeout",
     args := #["-k", "10", toString timeoutS, lake, "--dir", root.toString, "env", "sh", "-c",
       script, pre] ++ leanArgs,
-    cwd := some cwd }
+    cwd := some cwd, env := tcEnv }
   let t1 ← IO.monoMsNow
   return { exitCode := out.exitCode, output := out.stdout ++ out.stderr, wallMs := t1 - t0 }
 

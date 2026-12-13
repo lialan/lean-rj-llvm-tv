@@ -37,6 +37,14 @@ CERTS = [
 VERDICTS = {0: "VERIFIED", 1: "COUNTEREXAMPLE", 2: "UNKNOWN", 3: "INVALID INPUT"}
 
 
+TOKEN_RE = re.compile(r"(x-access-token:|ghs_|gh[pousr]_)[A-Za-z0-9_.\-]+")
+
+
+def redact(s):
+    """Replace GitHub tokens (CI routes git through a job token; lake prints remote URLs)."""
+    return TOKEN_RE.sub(lambda m: m.group(1) + "***", s)
+
+
 def run(cmd, log):
     """Run cmd from ROOT; return (exit code, wall seconds, peak KiB of this child, output)."""
     before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
@@ -44,11 +52,12 @@ def run(cmd, log):
     p = subprocess.run(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     wall = time.monotonic() - t0
     after = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    out = redact(p.stdout)
     with open(log, "w") as f:
-        f.write(p.stdout)
+        f.write(out)
     # ru_maxrss of RUSAGE_CHILDREN is the largest child so far; report it only if this run raised
     # it, else report the earlier maximum as an upper bound.
-    return p.returncode, wall, max(after, before), p.stdout
+    return p.returncode, wall, max(after, before), out
 
 
 def main():
@@ -56,7 +65,7 @@ def main():
     ap.add_argument("--out", default=os.path.join(ROOT, "build", "metrics.json"))
     ap.add_argument("--skip-build", action="store_true")
     a = ap.parse_args()
-    logs = tempfile.mkdtemp(prefix="rjtv-metrics-")
+    logs = tempfile.mkdtemp(prefix="rjtv-metrics-", dir=os.environ.get("RUNNER_TEMP"))
     m = {"logs": logs}
 
     if not a.skip_build:
