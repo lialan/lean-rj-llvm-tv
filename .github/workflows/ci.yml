@@ -1,15 +1,17 @@
 name: CI
 
-# Two jobs.
+# Two jobs. Exactly one of them runs.
 #
-# * `light` runs on a GitHub-hosted runner (16 GB): the dependency pins, the upstream checks, the
-#   tools (`rjtv`, `rjdiff`), the unit tests, and the rjtv and regression tests without a Lean
-#   proof run (RJTV_TEST_NO_PROOF, RJTV_REGRESS_NO_PROOF).
-# * `full` needs a runner with at least 64 GB of memory: the kernel checks of the code object
-#   parses need 25 to 63 GB (docs/support.md, "Memory needed to check the proofs"). It runs only
-#   when the repository variable RJTV_FULL_RUNNER names that runner's labels as a JSON string or
-#   array (for example `["self-hosted", "rjtv-64g"]`). It builds everything, runs every test with
-#   the proofs, tvlint, and records build/metrics.json.
+# * `full` runs when the repository variable RJTV_FULL_RUNNER names the labels of a runner with at
+#   least 64 GB of memory, as a JSON string or array (now `["self-hosted", "rjtv-64g"]`: the
+#   runner `nod-rjtv`, user `ghrunner`). The kernel checks of the code object parses need 25 to
+#   63 GB (docs/support.md, "Memory needed to check the proofs"). It runs the upstream checks,
+#   builds everything, runs every test with the proofs, tvlint, and records build/metrics.json.
+#   The workspace and its .lake stay between runs, so a push rebuilds only what changed.
+# * `light` is the fallback when RJTV_FULL_RUNNER is empty. It runs on a GitHub-hosted runner
+#   (16 GB): the dependency pins, the upstream checks, the tools (`rjtv`, `rjdiff`), the unit
+#   tests, and the rjtv and regression tests without a Lean proof run (RJTV_TEST_NO_PROOF,
+#   RJTV_REGRESS_NO_PROOF).
 
 on:
   push:
@@ -17,8 +19,14 @@ on:
   pull_request:
   workflow_dispatch:
 
+# One self-hosted runner: a newer push to the same branch cancels the older run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   light:
+    if: ${{ vars.RJTV_FULL_RUNNER == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
@@ -74,15 +82,34 @@ jobs:
     timeout-minutes: 600
     steps:
       - uses: actions/checkout@v4
-      - name: Route git@github.com through HTTPS with the job token
+        with:
+          # Keep the untracked .lake (build products and packages) between runs.
+          clean: false
+      - name: Route git@github.com through HTTPS with the job token (job-local git config)
         run: |
-          git config --global url."https://x-access-token:${{ github.token }}@github.com/".insteadOf "git@github.com:"
-      - name: Install elan
+          # A file in RUNNER_TEMP, not ~/.gitconfig: the token expires with the job.
+          cfg="$RUNNER_TEMP/gitconfig"
+          git config --file "$cfg" url."https://x-access-token:${{ github.token }}@github.com/".insteadOf "git@github.com:"
+          echo "GIT_CONFIG_GLOBAL=$cfg" >> "$GITHUB_ENV"
+      - name: Install elan (once per runner)
         run: |
-          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          if [ ! -x "$HOME/.elan/bin/elan" ]; then
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       - name: Check the dependency pins
         run: bash scripts/check_deps.sh
+      - name: Upstream checks (lean-nano-llvm tests, LL suite; lean-rj-isa and lean-rj-arith with their linters)
+        run: |
+          # The unexpander tests read `Tests/ll/*.ll` relative to the working directory, which
+          # is the repository root when the package is a dependency.
+          ln -sfn .lake/packages/lean-nano-llvm/Tests Tests
+          lake build lean-nano-llvm/Tests lean-nano-llvm/lean-nano-llvm
+          rm Tests
+          (cd .lake/packages/lean-nano-llvm && bash scripts/run_ll_tests.sh "$PWD/.lake/build/bin/lean-nano-llvm")
+          lake build lean-rj-isa/RjIsa lean-rj-isa/isalint lean-rj-arith/RjArith lean-rj-arith/rjlint
+          lake exe lean-rj-isa/isalint
+          lake exe lean-rj-arith/rjlint
       - name: Build, prove, replay and regression tests, measured (build/metrics.json)
         run: python3 scripts/metrics.py --out build/metrics.json
       - name: tvlint (axioms, sorry, unsafe and FFI rules)
