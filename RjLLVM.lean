@@ -12,11 +12,17 @@ import RjLLVM.Fill.KernelISA
 import RjLLVM.Certificates.Fill
 import RjLLVM.Fill.Object
 import RjLLVM.Fill.Parse
+import RjLLVM.ISA.Add3Body
+import RjLLVM.ISA.Add3Code
+import RjLLVM.ISA.Add3Edges
+import RjLLVM.ISA.Add3Insts
+import RjLLVM.ISA.Add3Kernel
 import RjLLVM.ISA.Compose
 import RjLLVM.ISA.FillBody
 import RjLLVM.ISA.FillEdges
 import RjLLVM.ISA.FillKernel
 import RjLLVM.ISA.FillRegs
+import RjLLVM.ISA.LaneLoad
 import RjLLVM.ISA.LaneProg
 import RjLLVM.ISA.LaneRuns
 import RjLLVM.ISA.LaneStore
