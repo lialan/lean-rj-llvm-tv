@@ -1,6 +1,7 @@
 import RjLLVM.Add3Kernel.Code
 import RjLLVM.Add3Kernel.Hsaco
 import RjLLVM.Add3Kernel.Inputs
+import RjLLVM.Add3Kernel.KernelISA
 import RjLLVM.Add3Kernel.Launch
 import RjLLVM.Add3Kernel.Object
 import RjLLVM.Add3Kernel.Parse
@@ -40,3 +41,4 @@ import RjLLVM.LLVM.Text
 import RjLLVM.Outcome
 import RjLLVM.Tactic
 import RjLLVM.TV1
+import RjLLVM.Certificates.Add3Kernel

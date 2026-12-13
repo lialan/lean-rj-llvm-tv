@@ -83,11 +83,14 @@ if ! grep -q '"level": "tv3"' "$tmp/f/result.json"; then
   fails=$((fails + 1))
 fi
 
-# The same for add3_i32 and contracts/add3_32.json.
-expect f_prove_add3 2 openObligation "$tmp/f3" prove \
+# The same for add3_i32 and contracts/add3_32.json: VERIFIED tv3.
+expect f_prove_add3 0 - "$tmp/f3" prove \
   --source "$add3/input.ll" --target "$add3/kernel.hsaco" --kernel add3_i32 \
   --contract contracts/add3_32.json --out "$tmp/f3"
-echo "     note: f_prove_add3 expects exit 2 now; change it to 0 when RjLLVM.Certificates.Add3Kernel exists"
+if ! grep -q '"level": "tv3"' "$tmp/f3/result.json"; then
+  echo "FAIL f_prove_add3: result.json does not record level tv3"
+  fails=$((fails + 1))
+fi
 
 # (e) replay with a source that differs from the certificate copy.
 cp "$fill/input.ll" "$tmp/changed.ll"
