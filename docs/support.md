@@ -8,9 +8,9 @@ outside the tables is `UNKNOWN`.
 
 | Level | Status |
 |---|---|
-| TV1 (function against region, register map) | ADD3 corpus, both code sequences |
-| TV2 (region with memory) | not yet |
-| TV3 (code object, launch to completion) | not yet |
+| TV1 (function against region, register map) | ADD3 corpus, both code sequences, real `llc` output |
+| TV2 (region with memory) | `fill_i32` body (`fill_kernel_ids`, inside the TV3 proof) |
+| TV3 (code object, launch to completion) | `fill_i32` (`RjLLVM.Certificates.Fill.fill_i32_translation_valid`) |
 
 ## Source (LLVM IR)
 
@@ -21,6 +21,11 @@ outside the tables is `UNKNOWN`.
 | `zext nneg`, `getelementptr` on `ptr addrspace(1)` | supported in the interpreter | proof use: `fill_i32` |
 | `store i32` to `addrspace(1)` | supported in the interpreter | proof use: `fill_i32` |
 | `llvm.amdgcn.workitem.id.{x,y,z}` | supported with `SemanticsConfig.workItemId?` | launch environment |
+| `load i32` from `addrspace(1)` | supported in the interpreter | proof use: `add3_i32` (source side) |
+| `shl`/`lshr`/`ashr` by at least the width, `lshr exact` losing bits | poison (LangRef) | `RjLLVMTest/Poison.lean` |
+| `udiv` by zero, `br` on poison | UB, not `Defined` | `RjLLVMTest/Poison.lean` |
+| `freeze` of a non-poison value | the value | `RjLLVMTest/Poison.lean` |
+| `freeze` of poison | oracle choice: outside the deterministic proof route | UNKNOWN |
 | other `llvm.amdgcn.*` | UNKNOWN | static error in the interpreter |
 
 ### Parser fidelity
@@ -41,12 +46,13 @@ The parser runs at elaboration time (`ll_def%`); the kernel does not re-check it
 | Item | Decode | Execute | Single-side proof |
 |---|---|---|---|
 | `v_add_nc_u32`, `v_add3_u32`, `s_delay_alu` | yes | yes | yes (`ProgOk`) |
-| `s_setreg_imm32_b32` (MODE), `s_mov_b64` | yes | yes | no |
+| `s_setreg_imm32_b32` (MODE), `s_mov_b64` | yes | yes | yes (`FillEdges`, the prologue) |
 | `global_prefetch_b8`, `v_nop`, `s_clause` | yes | yes | yes (`instOk_empty`) |
 | `s_load_b96`/`b256 ... nv`, `s_wait_kmcnt` | yes | yes | yes (MemLift) |
-| `global_store_b32 ... scale_offset` | yes | yes | no |
+| `global_store_b32 ... scale_offset` | yes | yes | yes (`LaneStore`, per-lane addresses) |
 | `global_load_b32` | yes | yes | no |
-| `s_endpgm` | yes | yes | no |
+| `s_endpgm` | yes | yes | yes (`FillEdges`: the halt) |
+| `s_wait_xcnt` | yes | yes | no (only in `add3_i32_O0`) |
 
 ## Assumptions of every result
 
@@ -54,3 +60,19 @@ The parser runs at elaboration time (`ll_def%`); the kernel does not re-check it
 * Launch: one workgroup of 32 work-items, one wave32, the device `DeviceConfig.mi455x`.
 * The memory system completes every access (the launch's access script).
 * No concurrent writer or observer of the buffers.
+
+## Compile configurations
+
+| Fixture | IR | `llc` | Code |
+|---|---|---|---|
+| `fill_i32` | `opt -O3` of `source.ll` | `-O3` | `s_load_b96`, one `global_store_b32` |
+| `add3_i32` | `opt -O3` of `source.ll` | `-O3` | `s_load_b256`, three `global_load_b32`, `v_add3_u32 v1, v2, v1, v3` |
+| `add3_i32_O0` | the `add3_i32` `input.ll`, byte for byte | `-O0` | eight `s_load_b64`, `s_wait_xcnt`, `v_add3_u32 v1, v1, v2, v3` |
+
+`-global-isel`, `-O1` and `+cumode` give the same `add3_i32` code as `-O3` at the pinned LLVM.
+
+## Memory needed to check the proofs
+
+`RjLLVM/Fill/Parse.lean` checks the parse of the 3,304-byte code object in the kernel: about
+2 minutes and 40 GB of memory with Lean v4.36.0. A CI runner with less memory cannot build the
+certificate modules.
