@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT
 import RjLLVMDiff.Source
 import RjLLVMDiff.Target
+import RjLLVMCli.Gate
 
 /-!
 # `rjdiff`: a concrete differential test (plan §9, COUNTEREXAMPLE)
@@ -263,6 +264,8 @@ def run (o : Opts) : IO UInt32 := do
   unless c.kernel == kernel do
     return ← invalid (.mismatch s!"--kernel is {kernel} but the contract is for {c.kernel}")
   let some stext := String.fromUTF8? src | return ← invalid (.malformed "the source is not UTF-8")
+  -- A source with undefined behaviour gives no counterexample (RjLLVMCli.Gate).
+  if let some v := gateVerdict? stext then return ← write v [] none
   let prog ← match loadSource stext c with
     | .ok p => pure p
     | .error (true, m) => return ← write (.unknown (.unsupportedSource m)) [] none

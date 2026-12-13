@@ -2,3 +2,4 @@
 *.olean
 fixtures/*/kernel.o
 /build/
+__pycache__/

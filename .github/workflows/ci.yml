@@ -58,6 +58,8 @@ jobs:
             lake-light-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-
       - name: Check the dependency pins
         run: bash scripts/check_deps.sh
+      - name: Check that the embedded IR texts equal the fixture files
+        run: python3 scripts/sync_src_texts.py --check
       - name: Upstream checks (lean-nano-llvm tests, LL suite; lean-rj-isa and lean-rj-arith with their linters)
         run: |
           # The unexpander tests read `Tests/ll/*.ll` relative to the working directory, which
@@ -104,6 +106,8 @@ jobs:
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       - name: Check the dependency pins
         run: bash scripts/check_deps.sh
+      - name: Check that the embedded IR texts equal the fixture files
+        run: python3 scripts/sync_src_texts.py --check
       - name: Upstream checks (lean-nano-llvm tests, LL suite; lean-rj-isa and lean-rj-arith with their linters)
         run: |
           # The unexpander tests read `Tests/ll/*.ll` relative to the working directory, which

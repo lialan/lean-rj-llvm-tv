@@ -32,6 +32,7 @@ inductive UnknownReason where
   | openObligation (what : String)
   | resourceLimit (what : String)
   | proofFailed (what : String)
+  | sourceUndefined (what : String)
   deriving DecidableEq, Repr
 
 inductive InvalidReason where
@@ -72,6 +73,7 @@ def reason : Verdict → Option (String × String)
   | .unknown (.openObligation w) => some ("openObligation", w)
   | .unknown (.resourceLimit w) => some ("resourceLimit", w)
   | .unknown (.proofFailed w) => some ("proofFailed", w)
+  | .unknown (.sourceUndefined w) => some ("sourceUndefined", w)
   | .invalidInput (.contractUnsat w) => some ("contractUnsat", w)
   | .invalidInput (.malformed w) => some ("malformed", w)
   | .invalidInput (.mismatch w) => some ("mismatch", w)

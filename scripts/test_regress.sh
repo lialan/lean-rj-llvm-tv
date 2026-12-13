@@ -200,6 +200,12 @@ fi
 # The same input on the unmodified add3_i32: no difference.
 diff_case orig_add3_abc 2 "$nocex" "$add3/input.ll" "$add3/kernel.hsaco" add3_i32 "$ac" --input "$tmp/abc.json"
 
+# 3b. opt's raw output (input.raw.ll) gives "amdgpu-no-workitem-id-x" to a kernel that calls
+# llvm.amdgcn.workitem.id.x: undefined behaviour (AMDGPUUsage). rjdiff must not report a
+# counterexample from such a source: UNKNOWN (sourceUndefined), also for a wrong target.
+diff_case raw_fill_ub 2 sourceUndefined "$fill/input.raw.ll" "$fill/kernel.hsaco" fill_i32 "$fc"
+diff_case raw_add3_ub_mutant 2 sourceUndefined "$add3/input.raw.ll" "$tmp/m/swap_src.hsaco" add3_i32 "$ac"
+
 # 4. A source with an unsupported intrinsic: UNKNOWN (unsupportedSource).
 python3 - "$fill/input.ll" "$tmp/unsupported.ll" <<'EOF'
 import sys

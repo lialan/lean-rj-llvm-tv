@@ -77,6 +77,41 @@ expect d_wrong_kernel 3 mismatch "$tmp/d" prove \
   --source "$fill/input.ll" --target "$fill/kernel.hsaco" --kernel fill_i32 \
   --contract contracts/add3_32.json --out "$tmp/d"
 
+# (h) The source gate (RjLLVMCli.Gate, docs/investigations/amdgpu-no-workitem-id-x.md): opt's raw
+# output (input.raw.ll) gives "amdgpu-no-workitem-id-x" to kernels that call
+# llvm.amdgcn.workitem.id.x, which AMDGPUUsage defines as undefined behaviour. The gate runs
+# before the registry selection (fill_i32) and before the generation (xorsub_i32).
+expect h_gate_registry 2 sourceUndefined "$tmp/h1" prove \
+  --source "$fill/input.raw.ll" --target "$fill/kernel.hsaco" --kernel fill_i32 \
+  --contract contracts/fill32.json --out "$tmp/h1"
+"$rjtv" contract --source fixtures/xorsub_i32/input.ll --kernel xorsub_i32 >"$tmp/xorsub.json" 2>/dev/null
+expect h_gate_generated 2 sourceUndefined "$tmp/h2" prove \
+  --source fixtures/xorsub_i32/input.raw.ll --target fixtures/xorsub_i32/kernel.hsaco \
+  --kernel xorsub_i32 --contract "$tmp/xorsub.json" --out "$tmp/h2"
+expect h_gate_gen 2 - - gen --source fixtures/xorsub_i32/input.raw.ll \
+  --target fixtures/xorsub_i32/kernel.hsaco --kernel xorsub_i32 --out "$tmp/h3"
+expect h_gate_contract 2 - - contract --source fixtures/xorsub_i32/input.raw.ll --kernel xorsub_i32
+if ! grep -q 'amdgpu-no-workitem-id-x' "$tmp/h1/result.json"; then
+  echo "FAIL h_gate_registry: result.json has no source_gate finding"; fails=$((fails + 1))
+fi
+
+# (i) Profiles (RjLLVMCli.Profile): a strong profile needs evidence that no certificate has yet,
+# so the verdict is UNKNOWN (openObligation) with the open obligations; never a downgrade.
+expect i_checked_sync 2 openObligation "$tmp/i1" prove \
+  --source "$fill/input.ll" --target "$fill/kernel.hsaco" --kernel fill_i32 \
+  --contract contracts/fill32.json --out "$tmp/i1" --profile checked-sync
+expect i_checked_async 2 openObligation "$tmp/i2" prove \
+  --source fixtures/xorsub_i32/input.ll --target fixtures/xorsub_i32/kernel.hsaco \
+  --kernel xorsub_i32 --contract "$tmp/xorsub.json" --out "$tmp/i2" --profile checked-async
+expect i_bad_profile 3 - - prove \
+  --source "$fill/input.ll" --target "$fill/kernel.hsaco" --kernel fill_i32 \
+  --contract contracts/fill32.json --out "$tmp/i3" --profile strict
+if ! grep -q '"profile": "checked-sync"' "$tmp/i1/result.json" \
+    || ! grep -q 'full_source_defined' "$tmp/i1/result.json"; then
+  echo "FAIL i_checked_sync: result.json lacks the profile or the open obligations"
+  fails=$((fails + 1))
+fi
+
 # The cases below run Lean on the certificate modules: the registry modules must be built
 # (`lake build`, 40 to 63 GB, docs/support.md), the generated one needs about 25 GB.
 # RJTV_TEST_NO_PROOF=1 skips them (the GitHub-hosted CI job).
@@ -86,6 +121,11 @@ if [ "${RJTV_TEST_NO_PROOF:-0}" != 1 ]; then
   expect f_prove_fill 0 - "$tmp/f" prove \
     --source "$fill/input.ll" --target "$fill/kernel.hsaco" --kernel fill_i32 \
     --contract contracts/fill32.json --out "$tmp/f"
+  if ! grep -q '"guarantee": "MODEL_ONLY"' "$tmp/f/result.json" \
+      || ! grep -q '"profile": "legacy-sync"' "$tmp/f/result.json"; then
+    echo "FAIL f_prove_fill: a default VERIFIED must be legacy-sync, MODEL_ONLY"
+    fails=$((fails + 1))
+  fi
   if ! grep -q '"level": "tv3"' "$tmp/f/result.json"; then
     echo "FAIL f_prove_fill: result.json does not record level tv3"
     fails=$((fails + 1))

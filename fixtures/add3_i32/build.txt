@@ -1,13 +1,21 @@
-llvm: 24.0.0git (dad0d102e174a2df80d81c311c09a45d080bfe66)
+llvm: 24.0.0git (built from 4991ea572754f3b9411c6ec4afc8ccf506369633, /home/nod/llvm-project/build/bin/../include/llvm/Support/VCSRevision.h)
 lld: AMD LLD 22.0.0 (/longer_pathname_so_that_rpms_can_support_packaging_the_debug_info_for_all_os_profiles/src/llvm-project/llvm f58b06dce1f9c15707c5f808fd002e18c2accf7e) (compatible with GNU linkers)
 target: amdgcn-amd-amdhsa cpu=gfx1250 attr=+wavefrontsize32
+tool binaries (sha256):
+  db4bb6deb9876aa3ab532eb10ebd5eec154442d1c3013fb0c6feafabc73e914e  /home/nod/llvm-project/build/bin/opt
+  2c404c906bbdee1b01d51bd47396cf2019fd771e545d40458796f68a8a1de53f  /home/nod/llvm-project/build/bin/llc
+  0f4f1c3dbc1c1037d98bc9a06516434c8f2a47c6d648176e6a6df9e787dc1500  /home/nod/llvm-project/build/bin/llvm-objdump
+  1acc06a3f8b12bc310919be73b79952279993fa82a984140e4e623df36487da7  /opt/rocm/llvm/bin/ld.lld
 commands:
-  ~/llvm-project/build/bin/opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -mattr=+wavefrontsize32 -O3 -S source.ll -o input.ll
-  ~/llvm-project/build/bin/llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -mattr=+wavefrontsize32 -O3 input.ll -o kernel.s
-  ~/llvm-project/build/bin/llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -mattr=+wavefrontsize32 -O3 -filetype=obj input.ll -o kernel.o
+  /home/nod/llvm-project/build/bin/opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -mattr=+wavefrontsize32 -O3 -S source.ll -o input.raw.ll
+  python3 scripts/strip_abi_hints.py input.raw.ll input.ll
+    strip_abi_hints: @add3_i32: removed "amdgpu-no-workitem-id-x" from group #1
+  /home/nod/llvm-project/build/bin/llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -mattr=+wavefrontsize32 -O3 input.ll -o kernel.s
+  /home/nod/llvm-project/build/bin/llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -mattr=+wavefrontsize32 -O3 -filetype=obj input.ll -o kernel.o
   /opt/rocm/llvm/bin/ld.lld -shared kernel.o -o kernel.hsaco
 sha256:
   616b7d8d08761dcc078450fe8007839f3a643ecfd5c286e4c16b71f63b98877c  source.ll
-  5aefa91ace1f58fa5c43482c4c27edaff1322f4ea85cf11258ca2e70502db25f  input.ll
+  5aefa91ace1f58fa5c43482c4c27edaff1322f4ea85cf11258ca2e70502db25f  input.raw.ll
+  15533dd1c0ed3ebd3f368cbf6af16a48d06a2e8b975420ecc3049191dacd1fa2  input.ll
   788aaa14c944c19c1a23542f8ee9efdf1fb613780b4b6245250ab34419136fae  kernel.o
   0dfee957cb331916a8990a0526c15e655aff1874568584fad091062f05f4a6d7  kernel.hsaco

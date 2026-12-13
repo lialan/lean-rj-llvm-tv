@@ -37,6 +37,11 @@ inductive UnknownReason where
   | resourceLimit (what : String)
   /-- The proof attempt failed without a counterexample. -/
   | proofFailed (what : String)
+  /-- The source has undefined behaviour under the documented LLVM semantics for every input
+  (for example an `"amdgpu-no-workitem-id-x"` function that calls `llvm.amdgcn.workitem.id.x`,
+  AMDGPUUsage). No certificate proves `SourceDefined` for it, and no backend counterexample is
+  reported from it. -/
+  | sourceUndefined (what : String)
   deriving DecidableEq, Repr
 
 /-- Why an input is invalid. -/

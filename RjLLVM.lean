@@ -85,6 +85,7 @@ import RjLLVM.LLVM.Load
 import RjLLVM.LLVM.Run
 import RjLLVM.LLVM.Text
 import RjLLVM.Outcome
+import RjLLVM.LLVM.SourceGate
 import RjLLVM.Tactic
 import RjLLVM.TV1
 import RjLLVM.Certificates.Add3Kernel

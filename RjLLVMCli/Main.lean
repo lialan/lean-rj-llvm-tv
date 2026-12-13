@@ -4,6 +4,8 @@ import RjLLVMCli.Verdict
 import RjLLVMCli.Registry
 import RjLLVMCli.Contract
 import RjLLVMCli.Gen
+import RjLLVMCli.Gate
+import RjLLVMCli.Profile
 
 /-!
 # `rjtv`: the certificate command-line tool (plan §9)
@@ -122,8 +124,8 @@ structure Files where
 /-- The checks that do not need Lean. Returns the registry entry (`none`: no hand-written
 certificate binds these two files, so the certificate is generated, `RjLLVMCli.Gen`) and the
 source text, or the verdict of the run. The order of the checks fixes which reason a bad input
-gets. -/
-def preCheck (root : System.FilePath) (kernel : String) (f : Files) :
+gets. With `gate := false` the source gate is skipped (`replay` runs it itself). -/
+def preCheck (root : System.FilePath) (kernel : String) (f : Files) (gate : Bool := true) :
     IO (Except Verdict (Option Entry × String)) := do
   let invalid (r : InvalidReason) := pure (Except.error (Verdict.invalidInput r))
   let t := f.target
@@ -143,6 +145,9 @@ def preCheck (root : System.FilePath) (kernel : String) (f : Files) :
     return ← invalid (.mismatch s!"--kernel is {kernel} but the contract is for {ckernel}")
   unless bytesContain t ((ByteArray.mk #[0]) ++ kernel.toUTF8 ++ (ByteArray.mk #[0])) do
     return ← invalid (.mismatch s!"the target has no symbol {kernel}")
+  -- The source gate runs before the registry selection and the generation (RjLLVMCli.Gate).
+  if gate then
+    if let some v := gateVerdict? source then return .error v
   let mut found : Option Entry := none
   for e in lookupAll kernel do
     if found.isNone && (← readBin? (root / e.fixtureTarget)) == some t
@@ -318,7 +323,9 @@ def trustedComponents : List String := [
   "the LLVM IR parser of lean-nano-llvm: it runs at elaboration time (`ll_def%`) and the kernel \
 does not check it again",
   "the gfx1250 ISA model of lean-rj-isa (it mirrors rocjitsu e74d2436)",
-  "rjtv: the byte comparisons, the generation of Cert.lean and the reading of the Lean output"]
+  "rjtv: the byte comparisons, the generation of Cert.lean and the reading of the Lean output",
+  "the source gate (RjLLVM.SourceGate): rjtv runs it on the raw text; the kernel does not check \
+it"]
 
 def notTrusted : List String := [
   "opt, llc and ld.lld: the result is about the files, not about the tools that made them"]
@@ -329,6 +336,10 @@ def unmodeled : List String := [
   "Launch: one workgroup of 32 work-items, one wave32, the device `DeviceConfig.mi455x`.",
   "The memory system completes every access (the launch's access script).",
   "No concurrent writer or observer of the buffers.",
+  "Memory timing: every global load and store completes in the machine step that issues it; the \
+s_wait instructions are satisfied when they issue. Other completion orders are not covered.",
+  "Source environment: each work-item runs with empty function and declaration tables \
+(laneCall), not with the full module.",
   "The parser drops argument `nofree writeonly` and function attributes (`memory(...)`, \
 `mustprogress`, `amdgpu-no-*`, `target-cpu`); a source property that comes from a dropped \
 attribute is not available to the proof."]
@@ -348,6 +359,8 @@ structure ResultInfo where
   leanWallMs? : Option Nat
   leanExitCode? : Option UInt32
   replay : String
+  profile : Profile := .legacySync
+  gate : List String := []
 
 /-- A JSON object with the fields in the given order (`Json.pretty` sorts the keys). -/
 def renderOrdered (fields : List (String × Json)) : String :=
@@ -376,6 +389,13 @@ def resultFields (root : System.FilePath) (r : ResultInfo) : IO (List (String ×
     ("lean_wall_ms", match r.leanWallMs? with | some n => toJson n | none => Json.null),
     ("lean_exit_code", match r.leanExitCode? with
       | some n => toJson n.toNat | none => Json.null),
+    ("profile", Json.str r.profile.name),
+    ("guarantee", match r.verdict with
+      | .verified _ => Json.str r.profile.guarantee
+      | _ => Json.null),
+    ("claim", Json.str r.profile.claim),
+    ("open_obligations", toJson r.profile.obligations),
+    ("source_gate", toJson r.gate),
     ("trusted", toJson trustedComponents),
     ("not_trusted", toJson notTrusted),
     ("unmodeled", toJson unmodeled)]
@@ -404,12 +424,19 @@ def usage : String :=
   rjtv contract --source <input.ll> --kernel <name>   (print the canonical contract)
   rjtv gen --source <input.ll> --target <kernel.hsaco> --kernel <name> --out <dir>
             (write the generated certificate modules, without the Lean run)
-options: --root <repository root> (default: current directory), --timeout <seconds> (default 1200)
+options: --root <repository root> (default: current directory), --timeout <seconds> (default 1200),
+  --profile legacy-sync|checked-sync|checked-async (prove; default legacy-sync, shown as MODEL_ONLY)
 exit codes: 0 VERIFIED, 1 COUNTEREXAMPLE, 2 UNKNOWN, 3 INVALID INPUT"
 
 def finish (kernel : String) (v : Verdict) (extra : String := "") : IO UInt32 := do
   IO.println s!"rjtv: {v.summary} kernel={kernel}{extra}"
   return v.exitCode
+
+/-- The profile part of the summary line. -/
+def profileNote (p : Profile) (v : Verdict) : String :=
+  match v with
+  | .verified _ => s!" profile={p.name} ({p.guarantee})"
+  | _ => s!" profile={p.name}"
 
 def usageError (msg : String) : IO UInt32 := do
   IO.eprintln s!"rjtv: {msg}\n{usage}"
@@ -426,6 +453,8 @@ def prove (o : Opts) (root : System.FilePath) (timeoutS : Nat) : IO UInt32 := do
   let (srcP, tgtP, kernel, conP, outP) ← match args with
     | .ok a => pure a
     | .error m => return ← usageError m
+  let some profile := Profile.parse? ((o.get? "profile").getD "legacy-sync") |
+    return ← usageError s!"unknown profile {(o.get? "profile").getD ""}"
   let out : System.FilePath := outP
   IO.FS.createDirAll out
   for f in certFiles do
@@ -437,19 +466,27 @@ def prove (o : Opts) (root : System.FilePath) (timeoutS : Nat) : IO UInt32 := do
     command := "prove", verdict := .invalidInput (.malformed ""), kernel, entry? := none,
     sourcePath := srcP, targetPath := tgtP, contractPath := conP,
     sourceSha? := ← sha256? srcP, targetSha? := ← sha256? tgtP, contractSha? := ← sha256? conP,
-    axioms := [], leanWallMs? := none, leanExitCode? := none, replay }
+    axioms := [], leanWallMs? := none, leanExitCode? := none, replay, profile }
   let write (i : ResultInfo) : IO UInt32 := do
     IO.FS.writeFile (out / "result.json") (renderOrdered (← resultFields root i))
-    finish kernel i.verdict s!" out={outP}"
+    finish kernel i.verdict s!"{profileNote profile i.verdict} out={outP}"
   let some src ← readBin? srcP |
     return ← write { info with verdict := .invalidInput (.malformed s!"cannot read {srcP}") }
   let some tgt ← readBin? tgtP |
     return ← write { info with verdict := .invalidInput (.malformed s!"cannot read {tgtP}") }
   let some con ← readBin? conP |
     return ← write { info with verdict := .invalidInput (.malformed s!"cannot read {conP}") }
+  info := { info with gate := match String.fromUTF8? src with
+    | some s => gateFindings s
+    | none => [] }
   let (e?, source) ← match ← preCheck root kernel { source := src, target := tgt, contract := con } with
     | .ok r => pure r
     | .error v => return ← write { info with verdict := v, entry? := ← selectEntry root kernel tgt }
+  -- A strong profile needs evidence that no certificate supplies yet; never downgrade.
+  unless profile == .legacySync do
+    let v : Verdict := .unknown (.openObligation
+      s!"profile {profile.name}: {profile.obligations.length} open obligations (result.json open_obligations)")
+    return ← write { info with entry? := ← selectEntry root kernel tgt, verdict := v }
   IO.FS.writeBinFile (out / "input.ll") src
   IO.FS.writeBinFile (out / "kernel.hsaco") tgt
   IO.FS.writeBinFile (out / "contract.json") con
@@ -482,6 +519,7 @@ def contractCmd (o : Opts) : IO UInt32 := do
   let some src ← readBin? srcP | finish kernel (.invalidInput (.malformed s!"cannot read {srcP}"))
   let some source := String.fromUTF8? src |
     finish kernel (.invalidInput (.malformed "the source is not UTF-8 text"))
+  if let some v := gateVerdict? source then return ← finish kernel v
   match analyzeSource source kernel with
   | .error v => finish kernel v
   | .ok (k, sp) =>
@@ -501,6 +539,9 @@ def genCmd (o : Opts) (root : System.FilePath) : IO UInt32 := do
   IO.FS.createDirAll out
   let some src ← readBin? srcP | return ← finish kernel (.invalidInput (.malformed s!"cannot read {srcP}"))
   let some tgt ← readBin? tgtP | return ← finish kernel (.invalidInput (.malformed s!"cannot read {tgtP}"))
+  let some stext := String.fromUTF8? src |
+    return ← finish kernel (.invalidInput (.malformed "the source is not UTF-8 text"))
+  if let some v := gateVerdict? stext then return ← finish kernel v
   IO.FS.writeBinFile (out / "input.ll") src
   IO.FS.writeBinFile (out / "kernel.hsaco") tgt
   match ← generate root out kernel with
@@ -547,14 +588,24 @@ def replay (o : Opts) (root : System.FilePath) (timeoutS : Nat) : IO UInt32 := d
   let recVerdict := (rj.getObjValAs? String "verdict").toOption.getD "?"
   let recKind := (rj.getObjValAs? Json "reason" >>= (·.getObjValAs? String "kind")).toOption
   let recLevel := (rj.getObjValAs? String "level").toOption
-  let compare (v : Verdict) : IO UInt32 := do
+  -- A certificate without a profile field is from before the profiles: legacy-sync.
+  let profile := ((rj.getObjValAs? String "profile").toOption.bind Profile.parse?).getD .legacySync
+  -- The source gate decides the verdict when it finds something; the original theorem is still
+  -- checked and its result is shown (`original_theorem=`).
+  let gateV := (String.fromUTF8? copies[0]!).bind gateVerdict?
+  let compare (v0 : Verdict) : IO UInt32 := do
+    let v := gateV.getD v0
     let same := v.label == recVerdict && (v.reason.map (·.1)) == recKind &&
       (v.level?.map (·.name)) == recLevel
     let rec_ := s!"{recVerdict}{(recLevel.map (" " ++ ·)).getD ""}{(recKind.map (" (" ++ · ++ ")")).getD ""}"
+    let orig := if gateV.isSome then s!" original_theorem=\"{v0.summary}\"" else ""
     finish kernel v
-      s!" recorded={rec_} {if same then "matches the recorded verdict" else "DIFFERS from the recorded verdict"}"
+      s!"{profileNote profile v}{orig} recorded={rec_} {if same then "matches the recorded verdict" else "DIFFERS from the recorded verdict"}"
+  unless profile == .legacySync do
+    return ← compare (.unknown (.openObligation
+      s!"profile {profile.name}: {profile.obligations.length} open obligations"))
   let files : Files := { source := copies[0]!, target := copies[1]!, contract := copies[2]! }
-  let (e?, source) ← match ← preCheck root kernel files with
+  let (e?, source) ← match ← preCheck root kernel files (gate := false) with
     | .ok r => pure r
     | .error v => return ← compare v
   -- A generated certificate: write the modules again from the copies, compare, build.
