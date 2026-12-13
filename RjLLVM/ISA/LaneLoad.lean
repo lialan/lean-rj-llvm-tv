@@ -1,0 +1,459 @@
+-- SPDX-License-Identifier: MIT
+-- Candidate for upstream lean-rj-isa.
+import RjLLVM.ISA.LaneStore
+
+/-!
+# The machine step of a per-lane global load
+
+`global_load_b32 v[D], v[V], s[S:S+1] [offset:ioff] [scale_offset]` with SADDR: every EXEC lane
+`l` reads the four bytes at its own address `laneAddr s S V sc ioff l` (as for the per-lane store,
+`RjLLVM.ISA.LaneStore`) and writes their little-endian dword into `v[D]` lane `l`.
+
+The gfx1250 machine issues a global load as one step (`Machine.Cdna5.issueRouted1`): the wave
+acquires LOADcnt (`vmcnt`), the transfers read the bytes into the response, the completion
+(`Mem.Pipeline.writeVgprResult`) writes the destination lanes, and the wave releases LOADcnt. So
+after the issue the destination holds the loaded dwords and the counters are those before the
+issue (`lload_post`, with `vmcnt < 63`). An `s_wait_loadcnt 0` after the loads is then a wait on
+counters that are already zero.
+
+* `gload_runS`: the body of a GLOBAL load with SADDR forms the request of `gaddrReqS` with the
+  destination `v[D]` (`gloadQS`); `gloadReqL_of`: that request is a per-lane load request
+  (`GLoadReqL`).
+* `transferRequests_reads`: the load transfers of a request list read the backing into the
+  response, request after request (`readReq`); `foldl_readReq_runs`: for good lane-ordered runs,
+  lane by lane (`laneRead`); `lloadResp_getD`: byte `4 l + j` of the response is byte `j` at lane
+  `l`'s address on an EXEC lane, `0` elsewhere.
+* `writeVgprResult_lload`: the completion writes `wordOf M (a l)` into `v[D]` lane `l` for every
+  EXEC lane, the writes `lloadW` (`Logic.Examples.Cdna5.vWrites`).
+* `memIssue_lload`, `machine_step_lload`: the memory issue and the machine step: the wave is
+  `issuePost s (lloadW ..) n`, the bytes, the layout and the script stay.
+
+As for the store, the lanes must ascend (`LaneAsc`): the coalescer then takes the lane-ordered
+path. Other lane orders take the reordered paths of `Lanes.coalescedRuns`, which this file does
+not cover.
+-/
+
+set_option maxRecDepth 100000
+
+namespace RjLLVM.ISA
+
+open RjIsa RjIsa.Machine RjIsa.Exec RjIsa.Operand RjIsa.Mem RjIsa.Glue.Mem RjIsa.Logic
+open RjIsa.Logic.Cdna5
+open RjIsa.Logic.Cdna5.MemLift
+open RjIsa.Verify.MachineMem (Scripted DataOk mem_lanesOf foldl_add_req)
+
+-- Generic over the wave's register counts (`Gfx1250Regs`); the launch supplies its own.
+set_option linter.unusedSectionVars false
+variable [Gfx1250Regs]
+set_option hygiene false in
+local notation "cfg" => WaveConfig.gfx1250R
+
+variable {inp : Inputs}
+
+/-! ## The body -/
+
+/-- A GLOBAL load descriptor of one dword (`global_load_b32`). -/
+def gloadSpec (name : String) : Mem.Cdna5.Flat.Spec :=
+  { name, seg := .global, shape := .load, elemSize := 4, numElems := 1 }
+
+/-- The request a GLOBAL load with SADDR hands over: the lane addresses of `gaddrReqS`, the
+destination `v[vdst]`. -/
+def gloadQS (name : String) (F : Mem.Cdna5.Flat.Fields) (s : WaveState cfg) :
+    Mem.Cdna5.VectorReq :=
+  gaddrReqS F s { (gloadSpec name).baseReq F with dstRegBase := some F.vdst } F.vaddr
+
+set_option maxHeartbeats 1000000 in
+/-- **The body of a GLOBAL load with SADDR** (any `scale_offset`) under VGPR-MSB mode 0: the
+request of `gloadQS`, no write, no event. -/
+theorem gload_runS (name : String) (F : Mem.Cdna5.Flat.Fields) (s : WaveState cfg)
+    (hm : s.vgprMsbMode = 0) (hF : SaddrOkL F) :
+    ((gloadSpec name).run {} cfg F).run (readLoc s) =
+      { result := { writes := [], events := [] }, req := some (.global (gloadQS name F s)) } := by
+  have hg : ∀ env, _ := fun env =>
+    gaddr_runS env F s { (gloadSpec name).baseReq F with dstRegBase := some F.vdst } F.vaddr rfl
+      hF (vgprP_run s hm _ _)
+  simp only [gloadSpec] at hg
+  simp [Mem.Cdna5.Flat.Spec.run, gloadSpec, Mem.Cdna5.Flat.Spec.setsDst,
+    Mem.Cdna5.Flat.Spec.transposeEventsP, hg, vgprP_run s hm, gloadQS]
+
+theorem gload_body (name : String) (i : Cdna5.Inst) (g : Loc → BitVec 64) :
+    (ExceptT.run ((gloadSpec name).body {} cfg i)).run g =
+      .ok (((gloadSpec name).run {} cfg (Mem.Cdna5.Flat.Fields.ofWords i.words)).run g) := by
+  simp [Mem.Cdna5.Flat.Spec.body, liftRd, ExceptT.lift, ExceptT.run, ExceptT.mk, Rd.run_map]
+
+/-- The request of a plain one-dword global load into `v[D]` on the lanes of `E`, lane `l` at
+`a l`. -/
+structure GLoadReqL (q : Mem.Cdna5.VectorReq) (E : BitVec 64) (a : Nat → Nat) (D : Nat) :
+    Prop where
+  lanes : q.laneMask = E
+  exec : q.execMask = E
+  wf : q.wfSize = 32
+  ne : q.numElems = 1
+  es : q.elemSize = 4
+  addr : ∀ l ∈ Lanes.lanesOf E.toNat 32, Lanes.addr q.addrs l = a l
+  dst : q.dstRegBase = some D
+  isLoad : q.isLoad = true
+  atomic : q.atomicOp = .none
+  scratch : q.requiresScratchBacking = false
+  swizzle : q.scratchSwizzle = false
+  elems : q.elementLaneMasks = #[]
+  transpose : q.transpose = 0
+  ldsDst : q.ldsDst = false
+  ds2 : q.ds2Active = false
+  ldsSrc : q.ldsSrc = false
+  cluster : q.clusterMulticast = false
+  block : q.isBlockTransfer = false
+  buf : q.bufferComponents = 0
+  sext : q.signExtend = false
+  d16hi : q.d16Hi = false
+  d16lo : q.d16Lo = false
+
+/-- **The request of a GLOBAL load** of one dword with SADDR, under VGPR-MSB mode 0: every EXEC
+lane loads from its lane address (scale `scaleOf F 1`) into `v[vdst]`. -/
+theorem gloadReqL_of (name : String) (F : Mem.Cdna5.Flat.Fields) (s : WaveState cfg)
+    (hm : s.vgprMsbMode = 0) (hF : SaddrOkL F) (hoV : ownsVgpr cfg F.vaddr 1 = true) :
+    ((gloadSpec name).run {} cfg F).run (readLoc s) =
+      { result := { writes := [], events := [] }, req := some (.global (gloadQS name F s)) } ∧
+    GLoadReqL (gloadQS name F s) s.execMask
+      (laneAddrs s F.saddr F.vaddr (scaleOf F 1) (Mem.Cdna5.Flat.signedIoffset F)) F.vdst := by
+  refine ⟨gload_runS name F s hm hF, ?_⟩
+  refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+    rfl, rfl, rfl, rfl⟩
+  intro l hl
+  obtain ⟨hl1, hl2⟩ := mem_lanesOf.1 hl
+  have hE : s.execMask.getLsbD l = true := by rw [← BitVec.testBit_toNat]; exact hl2
+  rw [Verify.MachineMem.addrs_getD _ (by omega)]
+  have ha : Mem.Cdna5.Flat.active cfg s.execMask l = true := by
+    simp [Mem.Cdna5.Flat.active, hE]
+    exact hl1
+  show ((Vector.ofFn fun l : Fin 64 =>
+    if Mem.Cdna5.Flat.active cfg s.execMask l.val then
+      pack (s.readCell (.sgpr (F.saddr + 1))) (s.readCell (.sgpr F.saddr)) +
+        ((regionLanesP cfg F.vaddr 1 s.execMask 0).run (readLoc s) l.val).signExtend 64 *
+          BitVec.ofNat 64 (if F.scaleOffset then 4 * 1 else 1) +
+          Mem.Cdna5.Flat.signedIoffset F
+    else _)[l]'(by omega)).toNat = _
+  rw [Vector.getElem_ofFn]
+  simp only [ha, ↓reduceIte]
+  rw [regionLanesP_run5 s F.vaddr 1 s.execMask 0 hoV hl1 hE]
+  rfl
+
+/-! ## The transfers -/
+
+/-- The request list of a load whose EXEC lanes ascend: one request per lane-ordered run. -/
+theorem reqsOf_lload {q : Mem.Cdna5.VectorReq} {E : BitVec 64} {a : Nat → Nat} {D : Nat}
+    (h : GLoadReqL q E a D) (hasc : LaneAsc E a 4)
+    (htop : ∀ l < 32, E.getLsbD l = true → a l + 4 ≤ 2 ^ 64) :
+    Verify.MachineMem.reqsOf q.toVectorReq E =
+      { requests := ((Lanes.laneOrderedRuns q.toVectorReq.addrs E.toNat 32 4).map
+          (runReq 4)).toArray } := by
+  have hlane : ∀ l < 32, E.toNat.testBit l = true →
+      Lanes.addr q.toVectorReq.addrs l = a l := fun l h1 h2 => h.addr l (mem_lanesOf.2 ⟨h1, h2⟩)
+  unfold Verify.MachineMem.reqsOf
+  by_cases hE : (E != 0) = true
+  · rw [ite_eq_left hE]
+    unfold appendRequests
+    have hel : q.toVectorReq.elementLaneMasks = #[] := h.elems
+    simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte, hel, Array.isEmpty_empty,
+      Bool.not_true]
+    have hst : q.toVectorReq.numElems * q.toVectorReq.elemSize = 4 := by
+      show q.numElems * q.elemSize = 4
+      rw [h.ne, h.es]
+    have hwf : q.toVectorReq.wfSize = 32 := h.wf
+    rw [hst, hwf, coalescedRuns_asc (by decide)
+      (fun p l hpl hl hp hlb => by
+        have hp32 : p < 32 := by omega
+        rw [hlane p hp32 hp, hlane l hl hlb]
+        exact hasc p l hpl hl (by rw [← BitVec.testBit_toNat]; exact hp)
+          (by rw [← BitVec.testBit_toNat]; exact hlb))
+      (fun l hl hlb => by
+        rw [hlane l hl hlb]; exact htop l hl (by rw [← BitVec.testBit_toNat]; exact hlb))]
+    rw [foldl_add_req (runReq 4) (fun p r hr => by simp only [hr, ↓reduceIte]; rfl)
+      (fun r hr => ((laneOrderedRuns_runs _ _ _ (by decide : 0 < 4)).1 r hr).1)]
+    show ({ requests := #[] ++ _ } : Progress) = _
+    rw [Array.empty_append]
+  · have hz : E = 0 := by simpa using hE
+    rw [ite_eq_right hE, hz]
+    have : Lanes.lanesOf (0 : BitVec 64).toNat 32 = [] := lanesOf_nil_of_mod (by simp)
+    unfold Lanes.laneOrderedRuns
+    rw [this]
+    rfl
+
+/-- The bytes of the response after request `r` reads the backing `g`. -/
+def readReq (g : Nat → BitVec 8) (buf : Nat → BitVec 8) (r : TReq) : Nat → BitVec 8 := fun j =>
+  if r.offset ≤ j ∧ j < r.offset + r.size then g (r.address + (j - r.offset)) else buf j
+
+/-- A read request the transfers complete: plain, its slots in the response, its bytes data
+bytes. -/
+structure RReqOk (L : Layout) (N : Nat) (r : TReq) : Prop where
+  plain : r.reordered = 0
+  fits : r.offset + r.size ≤ N
+  top : r.address + r.size ≤ 2 ^ 64
+  data : ∀ x, r.address ≤ x → x < r.address + r.size → DataOk L .read x
+
+/-- **The load transfers of a request list**: every request from the progress index completes
+and reads its bytes of the backing into its slots of the response (`readReq`); the backing, the
+layout, the script and the LDS stay. -/
+theorem transferRequests_reads (L : Layout) (hp : 0 < L.pageBytes) (N : Nat) :
+    ∀ (fuel : Nat) (st : VState) (m : MemSys),
+      (∀ r ∈ st.progress.requests.toList.drop st.progress.index, RReqOk L N r) →
+      st.progress.completed = 0 → st.req.isLoad = true → st.response.size = N →
+      st.progress.requests.size - st.progress.index < fuel →
+      m.vm.layout = L → Scripted m.vm →
+      (transferRequests fuel st m).1 = .complete ∧
+      (transferRequests fuel st m).2.1.req = st.req ∧
+      (transferRequests fuel st m).2.1.response.size = N ∧
+      (fun j => (transferRequests fuel st m).2.1.response.getD j 0) =
+        (st.progress.requests.toList.drop st.progress.index).foldl (readReq m.vm.mem.get)
+          (fun j => st.response.getD j 0) ∧
+      (transferRequests fuel st m).2.2.vm.mem = m.vm.mem ∧
+      (transferRequests fuel st m).2.2.vm.layout = L ∧
+      Scripted (transferRequests fuel st m).2.2.vm ∧
+      (transferRequests fuel st m).2.2.lds = m.lds
+  | 0, _, _, _, _, _, _, hf, _, _ => absurd hf (Nat.not_lt_zero _)
+  | fuel + 1, st, m, hR, hc, hl, hN, hf, hL, hs => by
+    by_cases hi : st.progress.index < st.progress.requests.size
+    · have hget : st.progress.requests[st.progress.index]? =
+          some st.progress.requests[st.progress.index] := Array.getElem?_eq_getElem hi
+      have hd := Verify.MachineMem.drop_cons_of_lt hi
+      have hr := hR st.progress.requests[st.progress.index] (by rw [hd]; exact List.mem_cons_self ..)
+      generalize hq : st.progress.requests[st.progress.index] = q at hget hr hd
+      have hreord : (q.reordered != 0) = false := by simp [hr.plain]
+      unfold transferRequests
+      simp only [hget, hreord, Bool.false_eq_true, ↓reduceIte, hl, hc, Bool.not_false,
+        Bool.true_and, Bool.false_and]
+      rw [Verify.MachineMem.transfer_eq _ _ _ _ _ _ _ hr.top]
+      have hdx : ∀ x, q.address + 0 ≤ x → x < q.address + q.size →
+          DataOk m.vm.layout .read x := by
+        intro x h1 h2
+        rw [hL]
+        exact hr.data x (by omega) h2
+      obtain ⟨t1, t2, t3, t4, t5, t6⟩ := Verify.MachineMem.transferLoop_read q.address q.size
+        q.offset (q.size + 1) 0 m.vm st.response hs (by rw [hL]; exact hp) (by omega)
+        (Nat.zero_le _) (by have := hr.fits; omega) hdx
+      generalize htr : Vm.transferLoop (q.size + 1) m.vm .read q.address q.size q.offset 0
+        st.response = tr at t1 t2 t3 t4 t5 t6
+      obtain ⟨o, done, buf, vm⟩ := tr
+      simp only at t1 t2 t3 t4 t5 t6
+      subst t1
+      simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+      try simp only [Nat.add_zero] at t3
+      obtain ⟨i1, i2, i3, i4, i5, i6, i7, i8⟩ := transferRequests_reads L hp N fuel
+        { st with
+          response := buf
+          progress := { st.progress with index := st.progress.index + 1, completed := 0 } }
+        { m with vm := vm }
+        (fun r hr' => by
+          have : r ∈ st.progress.requests.toList.drop st.progress.index := by
+            rw [hd]; exact List.mem_cons_of_mem _ hr'
+          exact hR r this)
+        rfl hl (by show buf.size = N; rw [t2, hN])
+        (by show st.progress.requests.size - (st.progress.index + 1) < fuel; omega)
+        (by show vm.layout = L; rw [t5, hL]) t6
+      refine ⟨i1, i2, i3, ?_, i5.trans t4, i6, i7, i8⟩
+      rw [i4, hd, List.foldl_cons]
+      show List.foldl (readReq vm.mem.get) (fun j => buf.getD j 0) _ = _
+      rw [t4]
+      congr 1
+      funext j
+      rw [t3 j]
+      simp only [readReq]
+    · have hget : st.progress.requests[st.progress.index]? = none :=
+        Array.getElem?_eq_none (by omega)
+      rw [Verify.MachineMem.transferRequests_none hget]
+      refine ⟨rfl, rfl, hN, ?_, rfl, hL, hs, rfl⟩
+      rw [Verify.MachineMem.drop_nil_of_le (by omega)]
+      rfl
+
+/-! ## The response of good runs -/
+
+/-- The read of lane `l`: the `S` bytes of the backing `g` at `a l` into the lane's slot. -/
+def laneRead (a : Nat → Nat) (S : Nat) (g : Nat → BitVec 8) (buf : Nat → BitVec 8) (l : Nat) :
+    Nat → BitVec 8 :=
+  fun j => if l * S ≤ j ∧ j < l * S + S then g (a l + (j - l * S)) else buf j
+
+theorem readReq_range (g : Nat → BitVec 8) (a : Nat → Nat) {S : Nat} (f A : Nat) :
+    ∀ (k : Nat) (buf : Nat → BitVec 8), (∀ i < k, a (f + i) = A + i * S) →
+      readReq g buf ⟨A, f * S, k * S, 0⟩ = (List.range' f k).foldl (laneRead a S g) buf
+  | 0, buf, _ => by
+    funext j
+    simp only [readReq, Nat.zero_mul, Nat.add_zero, List.range'_zero, List.foldl_nil]
+    rw [ite_eq_right (by omega)]
+  | k + 1, buf, h => by
+    rw [List.range'_1_concat, List.foldl_append, ← readReq_range g a f A k buf
+      (fun i hi => h i (by omega))]
+    have hk := h k (by omega)
+    funext j
+    simp only [List.foldl_cons, List.foldl_nil, laneRead, readReq, hk]
+    have e1 : (f + k) * S = f * S + k * S := Nat.add_mul ..
+    have e2 : (k + 1) * S = k * S + S := Nat.succ_mul ..
+    rw [e1, e2]
+    by_cases hx : f * S + k * S ≤ j ∧ j < f * S + k * S + S
+    · rw [ite_eq_left hx, ite_eq_left (by omega)]
+      congr 1
+      omega
+    · rw [ite_eq_right hx]
+      by_cases hy : f * S ≤ j ∧ j < f * S + k * S
+      · rw [ite_eq_left hy, ite_eq_left (by omega)]
+      · rw [ite_eq_right hy, ite_eq_right (by omega)]
+
+theorem readReq_runG {addrs : Array Nat} {S : Nat} (hS : 0 < S) (g : Nat → BitVec 8)
+    (buf : Nat → BitVec 8) {r : Lanes.Run} (h : RunG addrs S r) :
+    readReq g buf (runReq S r) = (runLanes S r).foldl (laneRead (Lanes.addr addrs) S g) buf := by
+  obtain ⟨-, k, -, hsz, ha⟩ := h
+  have hk : r.size / S = k := by rw [hsz, Nat.mul_div_cancel _ hS]
+  unfold runReq runLanes
+  rw [hk]
+  show readReq g buf ⟨r.address, r.firstLane * S, r.size, 0⟩ = _
+  rw [hsz]
+  exact readReq_range g _ r.firstLane r.address k buf ha
+
+/-- **The requests of good runs** read the lanes of the runs in order. -/
+theorem foldl_readReq_runs {addrs : Array Nat} {S : Nat} (hS : 0 < S) (g : Nat → BitVec 8) :
+    ∀ (rs : List Lanes.Run) (buf : Nat → BitVec 8), (∀ r ∈ rs, RunG addrs S r) →
+      (rs.map (runReq S)).foldl (readReq g) buf =
+        (rs.flatMap (runLanes S)).foldl (laneRead (Lanes.addr addrs) S g) buf
+  | [], _, _ => rfl
+  | r :: rs, buf, h => by
+    rw [List.map_cons, List.foldl_cons, List.flatMap_cons, List.foldl_append,
+      readReq_runG hS g buf (h r (List.mem_cons_self ..))]
+    exact foldl_readReq_runs hS g rs _ (fun q hq => h q (List.mem_cons_of_mem _ hq))
+
+theorem foldl_laneRead_congr {a₁ a₂ : Nat → Nat} {S : Nat} (g : Nat → BitVec 8) :
+    ∀ (ls : List Nat) (buf : Nat → BitVec 8), (∀ l ∈ ls, a₁ l = a₂ l) →
+      ls.foldl (laneRead a₁ S g) buf = ls.foldl (laneRead a₂ S g) buf
+  | [], _, _ => rfl
+  | l :: ls, buf, h => by
+    rw [List.foldl_cons, List.foldl_cons]
+    have e : laneRead a₁ S g buf l = laneRead a₂ S g buf l := by
+      funext j
+      simp only [laneRead, h l (List.mem_cons_self ..)]
+    rw [e]
+    exact foldl_laneRead_congr g ls _ fun l' hl' => h l' (List.mem_cons_of_mem _ hl')
+
+/-- The lane reads of four bytes in any order: byte `j` is byte `j % 4` of lane `j / 4`'s read
+when that lane is in the list. -/
+theorem foldl_laneRead_apply (a : Nat → Nat) (g : Nat → BitVec 8) :
+    ∀ (ls : List Nat) (buf : Nat → BitVec 8) (j : Nat),
+      ls.foldl (laneRead a 4 g) buf j = if j / 4 ∈ ls then g (a (j / 4) + j % 4) else buf j
+  | [], _, j => by simp
+  | l :: ls, buf, j => by
+    rw [List.foldl_cons, foldl_laneRead_apply a g ls _ j]
+    simp only [laneRead, List.mem_cons]
+    by_cases h1 : j / 4 ∈ ls
+    · simp [h1]
+    · rw [ite_eq_right h1]
+      by_cases h2 : l * 4 ≤ j ∧ j < l * 4 + 4
+      · have e : j / 4 = l := by omega
+        rw [ite_eq_left h2, ite_eq_left (.inl e), e]
+        congr 1
+        omega
+      · have e : ¬ (j / 4 = l ∨ j / 4 ∈ ls) := by
+          rintro (h | h)
+          · exact h2 (by omega)
+          · exact h1 h
+        rw [ite_eq_right h2, ite_eq_right e]
+
+/-- The response of a per-lane one-dword load: byte `j % 4` at lane `j / 4`'s address for an
+EXEC lane below 32, else `0`. -/
+def lloadResp (g : Nat → BitVec 8) (E : BitVec 64) (a : Nat → Nat) (j : Nat) : BitVec 8 :=
+  if j / 4 ∈ Lanes.lanesOf E.toNat 32 then g (a (j / 4) + j % 4) else 0
+
+/-- `texelAccess` on a plain load: the response is zeroed to its size, then the requests of the
+lanes are built and transferred. -/
+theorem texelAccess_load_eq' {c : WaveConfig} (s : WaveState c) (st : VState) (m : MemSys)
+    (E : BitVec 64) (hsc : st.req.requiresScratchBacking = false)
+    (hsw : st.req.scratchSwizzle = false) (hat : st.req.atomicOp = .none)
+    (hl : st.req.isLoad = true) (hr : st.response = #[]) (hpr : st.progress = {}) :
+    texelAccess s st m E =
+      ((transferRequests ((Verify.MachineMem.reqsOf st.req E).requests.size + 1)
+          { st with response := zeros (st.req.wfSize * st.req.numElems * st.req.elemSize),
+                    progress := Verify.MachineMem.reqsOf st.req E } m).1, none,
+        (transferRequests ((Verify.MachineMem.reqsOf st.req E).requests.size + 1)
+          { st with response := zeros (st.req.wfSize * st.req.numElems * st.req.elemSize),
+                    progress := Verify.MachineMem.reqsOf st.req E } m).2.1,
+        (transferRequests ((Verify.MachineMem.reqsOf st.req E).requests.size + 1)
+          { st with response := zeros (st.req.wfSize * st.req.numElems * st.req.elemSize),
+                    progress := Verify.MachineMem.reqsOf st.req E } m).2.2) := by
+  unfold texelAccess
+  simp only [hsc, Bool.false_and, Bool.false_eq_true, ↓reduceIte, hsw, hat, bne_self_eq_false,
+    hl, hr, Array.isEmpty_empty, Bool.true_and, hpr, Verify.MachineMem.and_not_zero64,
+    beq_self_eq_true]
+  rfl
+
+/-- **The transfers of a per-lane load whose EXEC lanes ascend** complete and fill the response
+with `lloadResp`; the backing, the layout, the script and the LDS stay. -/
+theorem texelAccess_lload {c : WaveConfig} (s : WaveState c) {q : Mem.Cdna5.VectorReq}
+    {E : BitVec 64} {a : Nat → Nat} {D : Nat} (h : GLoadReqL q E a D) (hasc : LaneAsc E a 4)
+    (pc : BitVec 64) (m : MemSys)
+    (htop : ∀ l < 32, E.getLsbD l = true → a l + 4 ≤ 2 ^ 64)
+    (hdata : ∀ l < 32, E.getLsbD l = true → ∀ x, a l ≤ x → x < a l + 4 →
+      DataOk m.vm.layout .read x)
+    (hs : Scripted m.vm) (hp : 0 < m.vm.layout.pageBytes) :
+    ∃ st' m', texelAccess s ({ req := q.toVectorReq, pipe := .global, issuePc := pc } : VState) m E =
+      (.complete, none, st', m') ∧ st'.req = q.toVectorReq ∧
+      (∀ j, st'.response.getD j 0 = lloadResp m.vm.mem.get E a j) ∧
+      m'.vm.mem = m.vm.mem ∧ m'.vm.layout = m.vm.layout ∧ Scripted m'.vm ∧ m'.lds = m.lds := by
+  rw [texelAccess_load_eq' s _ m E h.scratch h.swizzle h.atomic h.isLoad rfl rfl,
+    reqsOf_lload h hasc htop]
+  obtain ⟨hR, hflat⟩ := laneOrderedRuns_runs q.toVectorReq.addrs E.toNat 32 (by decide : 0 < 4)
+  generalize Lanes.laneOrderedRuns q.toVectorReq.addrs E.toNat 32 4 = R at hR hflat
+  have hlane : ∀ r ∈ R, ∀ i < r.size / 4, r.firstLane + i ∈ Lanes.lanesOf E.toNat 32 := by
+    intro r hr i hi
+    rw [← hflat]
+    exact List.mem_flatMap.2 ⟨r, hr, by simp [runLanes]; omega⟩
+  have hE : ∀ l ∈ Lanes.lanesOf E.toNat 32, l < 32 ∧ E.getLsbD l = true := by
+    intro l hl
+    obtain ⟨h1, h2⟩ := mem_lanesOf.1 hl
+    exact ⟨h1, by rw [← BitVec.testBit_toNat]; exact h2⟩
+  have hsz : q.toVectorReq.wfSize * q.toVectorReq.numElems * q.toVectorReq.elemSize = 128 := by
+    show q.wfSize * q.numElems * q.elemSize = 128
+    rw [h.wf, h.ne, h.es]
+  rw [hsz]
+  have hz : (zeros 128).size = 128 := by simp [zeros]
+  obtain ⟨t1, t0, -, t3, t4, t5, t6, t7⟩ := transferRequests_reads m.vm.layout hp 128
+    ((R.map (runReq 4)).toArray.size + 1)
+    { req := q.toVectorReq, pipe := .global, issuePc := pc, response := zeros 128,
+      progress := { requests := (R.map (runReq 4)).toArray } }
+    m (fun r hr => by
+      simp only [List.drop_zero, List.mem_map] at hr
+      obtain ⟨r0, hr0, rfl⟩ := hr
+      obtain ⟨-, k, hk, hsize, ha⟩ := hR r0 hr0
+      have hdiv : r0.size / 4 = k := by rw [hsize, Nat.mul_div_cancel _ (by decide)]
+      have hin : ∀ i < k, r0.firstLane + i ∈ Lanes.lanesOf E.toNat 32 :=
+        fun i hi => hlane r0 hr0 i (by omega)
+      have haddr : ∀ i < k, a (r0.firstLane + i) = r0.address + i * 4 := fun i hi => by
+        rw [← h.addr _ (hin i hi)]; exact ha i hi
+      obtain ⟨hl32, hlE⟩ := hE _ (hin (k - 1) (by omega))
+      have htk := htop _ hl32 hlE
+      rw [haddr (k - 1) (by omega)] at htk
+      have e1 : (k - 1) * 4 + 4 = k * 4 := by
+        obtain ⟨k', rfl⟩ : ∃ k', k = k' + 1 := ⟨k - 1, by omega⟩
+        rw [Nat.add_sub_cancel]
+        exact (Nat.succ_mul k' 4).symm
+      refine ⟨rfl, ?_, ?_, fun x h1 h2 => ?_⟩
+      · show r0.firstLane * 4 + r0.size ≤ 128
+        rw [hsize]
+        omega
+      · show r0.address + r0.size ≤ 2 ^ 64
+        rw [hsize]; omega
+      · simp only [runReq] at h1 h2
+        rw [hsize] at h2
+        have hd := Nat.div_add_mod (x - r0.address) 4
+        have hm := Nat.mod_lt (x - r0.address) (by decide : 0 < 4)
+        generalize (x - r0.address) / 4 = i at hd
+        have hik : i < k := by omega
+        obtain ⟨hl1, hl2⟩ := hE _ (hin i hik)
+        refine hdata _ hl1 hl2 x ?_ ?_ <;> rw [haddr i hik] <;> omega)
+    rfl h.isLoad hz (by simp) rfl hs
+  refine ⟨_, _, Prod.ext t1 (Prod.ext rfl rfl), t0, fun j => ?_, t4, t5, t6, t7⟩
+  have e := congrFun t3 j
+  simp only [List.drop_zero] at e
+  rw [e, foldl_readReq_runs (by decide) _ R _ hR, hflat,
+    foldl_laneRead_congr (a₂ := a) _ _ _ (fun l hl => h.addr l hl), foldl_laneRead_apply]
+  unfold lloadResp
+  split
+  · rfl
+  · exact Verify.MachineMem.getD_zeros 128 j
+
+end RjLLVM.ISA
