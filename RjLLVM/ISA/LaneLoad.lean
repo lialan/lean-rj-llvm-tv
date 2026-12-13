@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT
 -- Candidate for upstream lean-rj-isa.
-import RjLLVM.ISA.LaneStore
+import RjLLVM.ISA.LaneProg
 
 /-!
 # The machine step of a per-lane global load
@@ -846,5 +846,249 @@ theorem machine_step_lload (b : BitVec 64) {code : Array (BitVec 32)}
   · rw [u3, h4]
   · rw [u3, h5]
   · rw [u3]; exact h6
+
+/-- The per-lane global load at word `k`: `LoadOkL` with the destination `D`, the SADDR `S`, the
+VGPR offset `V`, the scale `sc` and the offset field `ioff`. -/
+def LLoadAt (b : BitVec 64) (code : Array (BitVec 32)) (k n D S V sc : Nat) (ioff : BitVec 64) :
+    Prop :=
+  ∃ F, LoadOkL b code k n F ∧ F.vdst = D ∧ F.saddr = S ∧ F.vaddr = V ∧ scaleOf F 1 = sc ∧
+    Mem.Cdna5.Flat.signedIoffset F = ioff
+
+/-- **A per-lane global load** `global_load_b32 v[D], v[V], s[S:S+1] offset:ioff [scale_offset]`
+(SADDR, per-lane VGPR offset), in the form a proof closes by evaluation. -/
+theorem lloadAt_of {b : BitVec 64} {code : Array (BitVec 32)} {k n D S V sc : Nat}
+    {ioff : BitVec 64} {d : Decode.Cdna5.DecodedInst} {name : String}
+    (hk : k < code.size)
+    (hd : Decode.Cdna5.decodeWindow Decode.Cdna5.gfx1250Features (code.extract k code.size) =
+      .ok (d, n))
+    (hsz : d.words.size = n) (hm : Machine.Cdna5.isMemClass d.cls = true)
+    (hform : Table.forms5 d.cls = some (Mem.Cdna5.memForm name ((gloadSpec name).body {})))
+    (hmeta : (Mem.Cdna5.Issue.metaOf (Step.Cdna5.instOfDecoded d)).map
+      (fun v => (v.addressing, v.info.tokens)) = some (.global, [.loadcnt]))
+    (hF : SaddrOkL (Mem.Cdna5.Flat.Fields.ofWords d.words))
+    (hoV : ownsVgpr cfg (Mem.Cdna5.Flat.Fields.ofWords d.words).vaddr 1 = true)
+    (hoD : ownsVgpr cfg (Mem.Cdna5.Flat.Fields.ofWords d.words).vdst 1 = true)
+    (hD : (Mem.Cdna5.Flat.Fields.ofWords d.words).vdst = D) (hD' : D < 1024)
+    (hS : (Mem.Cdna5.Flat.Fields.ofWords d.words).saddr = S)
+    (hV : (Mem.Cdna5.Flat.Fields.ofWords d.words).vaddr = V)
+    (hsc : scaleOf (Mem.Cdna5.Flat.Fields.ofWords d.words) 1 = sc)
+    (hI : Mem.Cdna5.Flat.signedIoffset (Mem.Cdna5.Flat.Fields.ofWords d.words) = ioff) :
+    LLoadAt b code k n D S V sc ioff := by
+  obtain ⟨vt, hvt, hva, htk⟩ : ∃ vt, Mem.Cdna5.Issue.metaOf (Step.Cdna5.instOfDecoded d) = some vt ∧
+      vt.addressing = .global ∧ vt.info.tokens = [.loadcnt] := by
+    revert hmeta
+    cases Mem.Cdna5.Issue.metaOf (Step.Cdna5.instOfDecoded d) with
+    | none => intro h; cases h
+    | some vt =>
+      intro h
+      have h' := Option.some.inj h
+      exact ⟨vt, rfl, congrArg Prod.fst h', congrArg Prod.snd h'⟩
+  exact ⟨_, ⟨hk, ⟨d, name, vt, hd, hsz, hm, hform, hvt, hva, htk, rfl⟩, hF, hoV, hoD,
+    by rw [hD]; exact hD'⟩, hD, hS, hV, hsc, hI⟩
+
+/-! ## One step of the run invariant -/
+
+section
+open RjIsa.Logic.Examples.Cdna5 (exitTest_at execOf)
+open RjIsa.Logic.Cdna5.Auto (InstOkW postW ready_postW wait_postW pc_postW)
+
+/-- A machine step from a state whose PC is at word `k < code.size` of the region, followed by a
+run of the region from the next state, is a run of the region. -/
+theorem reach_step {b : BitVec 64} {code : Array (BitVec 32)} {w0 : WaitCounters} {L : Layout}
+    {Pr : Isa.cdna5.State cfg → Prop} {st u : Isa.cdna5.State cfg} {s : WaveState cfg}
+    {M : Bytes} {k : Nat} {o : Outcome (Isa.cdna5.State cfg)}
+    (hJ : MInv inp b code w0 L st s M) (hpc : s.pc = b + BitVec.ofNat 64 (4 * k))
+    (hk : k < code.size) (hs : code.size < 2 ^ 32)
+    (h1 : (mmachine cfg Table.forms5 inp).step b () st = .next u)
+    (h2 : Reach ((mregion b code.size Pr).sys (mmachine cfg Table.forms5 inp))
+      ((mregion b code.size Pr).exitTest (mmachine cfg Table.forms5 inp)) u o) :
+    Reach ((mregion b code.size Pr).sys (mmachine cfg Table.forms5 inp))
+      ((mregion b code.size Pr).exitTest (mmachine cfg Table.forms5 inp)) st o := by
+  refine Reach.next ?_ h1 h2
+  rw [exitTest_m b code Pr hJ.wave, exitTest_at b code k hpc (Nat.le_of_lt hk) hs]
+  simp [Nat.ne_of_lt hk]
+
+/-- The run of a region at its end: the state is the exit. -/
+theorem reach_end {b : BitVec 64} {code : Array (BitVec 32)} {w0 : WaitCounters} {L : Layout}
+    {Pr : Isa.cdna5.State cfg → Prop} {st : Isa.cdna5.State cfg} {s : WaveState cfg}
+    {M : Bytes} (hJ : MInv inp b code w0 L st s M)
+    (hpc : s.pc = b + BitVec.ofNat 64 (4 * code.size)) (hs : code.size < 2 ^ 32) :
+    Reach ((mregion b code.size Pr).sys (mmachine cfg Table.forms5 inp))
+      ((mregion b code.size Pr).exitTest (mmachine cfg Table.forms5 inp)) st (.exit st) := by
+  refine Reach.of_ex ?_
+  rw [exitTest_m b code Pr hJ.wave, exitTest_at b code code.size hpc (Nat.le_refl _) hs]
+  simp
+
+/-- An issue-level step (ALU instruction or satisfied wait) keeps the run invariant. -/
+theorem minv_alu (hrel : ∀ k, inp.releases k = []) {b : BitVec 64} {code : Array (BitVec 32)}
+    {w0 : WaitCounters} {L : Layout} {st : Isa.cdna5.State cfg} {s : WaveState cfg} {M : Bytes}
+    {k n : Nat} {W : WaveState cfg → List Write} {g : Option WaitTarget}
+    (hI : InstOkW b code k n W g) (htg : (g.all fun t => t.satisfied w0) = true)
+    (hJ : MInv inp b code w0 L st s M) (hpc : s.pc = b + BitVec.ofNat 64 (4 * k)) :
+    ∃ u, (mmachine cfg Table.forms5 inp).step b () st = .next u ∧
+      MInv inp b code w0 L u (postW s (W s) n g) M := by
+  obtain ⟨-, hI⟩ := hI
+  have hsat : (g.all fun t => t.satisfied s.wait) = true := by rw [hJ.wait]; exact htg
+  obtain ⟨hpl, hst⟩ := hI s hJ.ready hsat hpc
+  obtain ⟨u, h1, h2, h3, h4, h5, h6, h7⟩ := RjIsa.Logic.Cdna5.MemLift.machine_step_alu hrel hst
+    hJ.wave hJ.ready.iss hJ.idle hJ.loaded
+  exact ⟨u, h1, h2, by rw [h6]; exact hJ.mem, ready_postW n g hJ.ready hpl,
+    by rw [wait_postW]; exact hJ.wait, h3, h4, fun j => by rw [h7]; exact hJ.script j,
+    by rw [h5]; exact hJ.layout⟩
+
+/-- A scalar load keeps the run invariant: the wave is the plain issue of its SGPR writes. -/
+theorem minv_sload (hrel : ∀ k, inp.releases k = []) {b : BitVec 64} {code : Array (BitVec 32)}
+    {w0 : WaitCounters} {L : Layout} {st : Isa.cdna5.State cfg} {s : WaveState cfg} {M : Bytes}
+    {k n D cnt : Nat} {A : (Loc → BitVec 64) → BitVec 64}
+    (hroom : w0.kmcnt.toNat < 30 ∧ w0.lgkmcnt.toNat < 62)
+    (hL : LoadOk b code k n D cnt A) (ha : AccessOk L ⟨.read, A (readLoc s), 4 * cnt⟩)
+    (hJ : MInv inp b code w0 L st s M) (hpc : s.pc = b + BitVec.ofNat 64 (4 * k)) :
+    ∃ u, (mmachine cfg Table.forms5 inp).step b () st = .next u ∧
+      MInv inp b code w0 L u (issuePost s (loadW M D cnt (A (readLoc s))) n) M := by
+  obtain ⟨d, name, mt, vt, hd, hsz, hm, hform, hmeta, htok, hbody⟩ := hL.spec
+  have hraw : A (readLoc st.slot.wave) = A (readLoc s) := by
+    rw [← hJ.wave]
+    exact hL.cells _ _ fun x => by
+      show (st.slot.wave.readCell x).setWidth 64 =
+        ((withClocks inp st.cu.cursor st.slot.wave).readCell x).setWidth 64
+      rw [readCell_withClocks]
+  have hfit : b.toNat + 4 * code.size + 16 ≤ 2 ^ 64 := hJ.loaded.fit
+  have hpc' : st.slot.wave.pc.toNat = b.toNat + 4 * k := by
+    rw [← MachineLift.withClocks_pc (inp := inp) st.cu.cursor, hJ.wave, hpc,
+      pc_toNat hfit (Nat.le_of_lt hL.lt)]
+  have hw : st.slot.wave.wait = w0 := by rw [← hJ.wait, ← hJ.wave]; rfl
+  obtain ⟨u, h1, h2, h3, h4, h5, h6, h7, h8⟩ := machine_step_sload (inp := inp) b
+    (by rw [← MachineLift.issuable_withClocks (inp := inp) st.cu.cursor, hJ.wave];
+        exact hJ.ready.iss)
+    (hrel _) hJ.idle hJ.loaded hL.lt hpc' hd hsz hm hform hmeta htok hbody hL.owns hL.small
+    hL.inb (by rw [hraw]; exact ha.1)
+    (fun x h1 h2 => by
+      rw [hJ.layout]
+      rw [hraw] at h1 h2
+      have := ha.2 (x - (A (readLoc s)).toNat) (show _ < 4 * cnt by omega)
+      simp only at this
+      rwa [show (A (readLoc s)).toNat + (x - (A (readLoc s)).toNat) = x by omega] at this)
+    hJ.script (by rw [hw]; exact hroom.1) (by rw [hw]; exact hroom.2)
+  have hpw := plainW_loadW M (A (readLoc s)) hL.inb
+  have hpost : withClocks inp u.cu.cursor u.slot.wave =
+      issuePost s (loadW M D cnt (A (readLoc s))) n := by
+    rw [h2, h3, issuePost_withClocks, hJ.wave, hraw, hJ.mem]
+  exact ⟨u, h1, hpost, by rw [h6]; exact hJ.mem,
+    RjIsa.Logic.Cdna5.Auto.ready_post' n hJ.ready hpw,
+    by rw [RjIsa.Logic.Cdna5.Auto.wait_issuePost]; exact hJ.wait, h4, h5, h8,
+    by rw [h7]; exact hJ.layout⟩
+
+/-- A per-lane global store keeps the run invariant: the wave is the plain issue without writes,
+the bytes are `lstoreMem`. -/
+theorem minv_lstore (hrel : ∀ k, inp.releases k = []) {b : BitVec 64}
+    {code : Array (BitVec 32)} {w0 : WaitCounters} {L : Layout} {st : Isa.cdna5.State cfg}
+    {s : WaveState cfg} {M : Bytes} {k n cnt S V R sc : Nat} {ioff : BitVec 64}
+    (hroom : w0.vscnt.toNat < 63) (hS : LStoreAt b code k n cnt S V R sc ioff)
+    (hc : LaneAsc (execOf s) (laneAddrs s S V sc ioff) (4 * cnt))
+    (ha : ∀ l < 32, (execOf s).getLsbD l = true →
+      AccessOk L ⟨.write, laneAddr s S V sc ioff l, 4 * cnt⟩)
+    (hJ : MInv inp b code w0 L st s M) (hpc : s.pc = b + BitVec.ofNat 64 (4 * k)) :
+    ∃ u, (mmachine cfg Table.forms5 inp).step b () st = .next u ∧
+      MInv inp b code w0 L u (issuePost s [] n)
+        (lstoreMem M (execOf s) (laneAddrs s S V sc ioff) (4 * cnt) (laneByte s R)) := by
+  obtain ⟨F, hS, hFS, hFV, hFR, hFsc, hFI⟩ := hS
+  have hfit : b.toNat + 4 * code.size + 16 ≤ 2 ^ 64 := hJ.loaded.fit
+  have hpc' : st.slot.wave.pc.toNat = b.toNat + 4 * k := by
+    rw [← MachineLift.withClocks_pc (inp := inp) st.cu.cursor, hJ.wave, hpc,
+      pc_toNat hfit (Nat.le_of_lt hS.lt)]
+  have hw : st.slot.wave.wait = w0 := by rw [← hJ.wait, ← hJ.wave]; rfl
+  have hrc : ∀ x, st.slot.wave.readCell x = s.readCell x := fun x => by
+    rw [← hJ.wave, readCell_withClocks]
+  have hex : st.slot.wave.execMask = execOf s := by
+    rw [show execOf s = s.execMask from Vint.execMaskP_readLoc s, ← hJ.wave]; rfl
+  have haddr : laneAddrs st.slot.wave F.saddr F.vaddr (scaleOf F cnt)
+      (Mem.Cdna5.Flat.signedIoffset F) = laneAddrs s S V sc ioff := by
+    funext l
+    simp only [laneAddrs, laneAddr, hrc, hFS, hFV, hFsc, hFI]
+  have hlb : laneByte st.slot.wave F.vsrc = laneByte s R := by
+    funext l j
+    simp only [laneByte, hrc, hFR]
+  have hm : st.slot.wave.vgprMsbMode = 0 := by
+    have := hJ.ready.bank
+    rw [← hJ.wave] at this
+    exact this
+  obtain ⟨u, h1, h2, h3, h4, h5, h6, h7, h8⟩ := machine_step_lstore (inp := inp) b
+    (by rw [← MachineLift.issuable_withClocks (inp := inp) st.cu.cursor, hJ.wave];
+        exact hJ.ready.iss)
+    (hrel _) hJ.idle hJ.loaded hS hpc' hm (by rw [hex, haddr]; exact hc)
+    (fun l hl he => by rw [haddr]; exact (ha l hl (by rw [← hex]; exact he)).1)
+    (fun l hl he x h1 h2 => by
+      rw [hJ.layout]
+      rw [haddr] at h1 h2
+      have := (ha l hl (by rw [← hex]; exact he)).2 (x - laneAddrs s S V sc ioff l)
+        (show _ < 4 * cnt by omega)
+      simp only at this
+      rwa [show (laneAddr s S V sc ioff l).toNat + (x - laneAddrs s S V sc ioff l) = x by
+        simp only [laneAddrs] at h1 ⊢; omega] at this)
+    hJ.script (by rw [hw]; exact hroom)
+  have hpost : withClocks inp u.cu.cursor u.slot.wave = issuePost s [] n := by
+    rw [h2, h3, issuePost_withClocks, hJ.wave]
+  exact ⟨u, h1, hpost, by rw [h6, hJ.mem, hex, haddr, hlb],
+    RjIsa.Logic.Cdna5.Auto.ready_post' n hJ.ready (fun _ h => by cases h),
+    by rw [RjIsa.Logic.Cdna5.Auto.wait_issuePost]; exact hJ.wait, h4, h5, h8,
+    by rw [h7]; exact hJ.layout⟩
+
+/-- **A per-lane global load keeps the run invariant**: the wave is the plain issue of the
+writes `lloadW M (execOf s) (laneAddrs ..) D` (each EXEC lane of `v[D]` gets the dword of the
+bytes `M` at its lane address), the bytes stay. -/
+theorem minv_lload (hrel : ∀ k, inp.releases k = []) {b : BitVec 64}
+    {code : Array (BitVec 32)} {w0 : WaitCounters} {L : Layout} {st : Isa.cdna5.State cfg}
+    {s : WaveState cfg} {M : Bytes} {k n D S V sc : Nat} {ioff : BitVec 64}
+    (hroom : w0.vmcnt.toNat < 63) (hS : LLoadAt b code k n D S V sc ioff)
+    (hc : LaneAsc (execOf s) (laneAddrs s S V sc ioff) 4)
+    (ha : ∀ l < 32, (execOf s).getLsbD l = true →
+      AccessOk L ⟨.read, laneAddr s S V sc ioff l, 4⟩)
+    (hJ : MInv inp b code w0 L st s M) (hpc : s.pc = b + BitVec.ofNat 64 (4 * k)) :
+    ∃ u, (mmachine cfg Table.forms5 inp).step b () st = .next u ∧
+      MInv inp b code w0 L u (issuePost s (lloadW M (execOf s) (laneAddrs s S V sc ioff) D) n)
+        M := by
+  obtain ⟨F, hS, hFD, hFS, hFV, hFsc, hFI⟩ := hS
+  have hfit : b.toNat + 4 * code.size + 16 ≤ 2 ^ 64 := hJ.loaded.fit
+  have hpc' : st.slot.wave.pc.toNat = b.toNat + 4 * k := by
+    rw [← MachineLift.withClocks_pc (inp := inp) st.cu.cursor, hJ.wave, hpc,
+      pc_toNat hfit (Nat.le_of_lt hS.lt)]
+  have hw : st.slot.wave.wait = w0 := by rw [← hJ.wait, ← hJ.wave]; rfl
+  have hrc : ∀ x, st.slot.wave.readCell x = s.readCell x := fun x => by
+    rw [← hJ.wave, readCell_withClocks]
+  have hex : st.slot.wave.execMask = execOf s := by
+    rw [show execOf s = s.execMask from Vint.execMaskP_readLoc s, ← hJ.wave]; rfl
+  have haddr : laneAddrs st.slot.wave F.saddr F.vaddr (scaleOf F 1)
+      (Mem.Cdna5.Flat.signedIoffset F) = laneAddrs s S V sc ioff := by
+    funext l
+    simp only [laneAddrs, laneAddr, hrc, hFS, hFV, hFsc, hFI]
+  have hm : st.slot.wave.vgprMsbMode = 0 := by
+    have := hJ.ready.bank
+    rw [← hJ.wave] at this
+    exact this
+  obtain ⟨u, h1, h2, h3, h4, h5, h6, h7, h8⟩ := machine_step_lload (inp := inp) b
+    (by rw [← MachineLift.issuable_withClocks (inp := inp) st.cu.cursor, hJ.wave];
+        exact hJ.ready.iss)
+    (hrel _) hJ.idle hJ.loaded hS hpc' hm (by rw [hex, haddr]; exact hc)
+    (fun l hl he => by rw [haddr]; exact (ha l hl (by rw [← hex]; exact he)).1)
+    (fun l hl he x h1 h2 => by
+      rw [hJ.layout]
+      rw [haddr] at h1 h2
+      have := (ha l hl (by rw [← hex]; exact he)).2 (x - laneAddrs s S V sc ioff l)
+        (show _ < 4 by omega)
+      simp only at this
+      rwa [show (laneAddr s S V sc ioff l).toNat + (x - laneAddrs s S V sc ioff l) = x by
+        simp only [laneAddrs] at h1 ⊢; omega] at this)
+    hJ.script (by rw [hw]; exact hroom)
+  have hpw : Auto.PlainW (lloadW M (execOf s) (laneAddrs s S V sc ioff) D) :=
+    Auto.plainW_vWrites_range (by rw [← hFD]; exact hS.dlt) _ _
+  have hpost : withClocks inp u.cu.cursor u.slot.wave =
+      issuePost s (lloadW M (execOf s) (laneAddrs s S V sc ioff) D) n := by
+    rw [h2, h3, issuePost_withClocks, hJ.wave, hJ.mem, hex, haddr, hFD]
+  exact ⟨u, h1, hpost, by rw [h6]; exact hJ.mem,
+    RjIsa.Logic.Cdna5.Auto.ready_post' n hJ.ready hpw,
+    by rw [RjIsa.Logic.Cdna5.Auto.wait_issuePost]; exact hJ.wait, h4, h5, h8,
+    by rw [h7]; exact hJ.layout⟩
+
+end
 
 end RjLLVM.ISA
