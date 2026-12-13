@@ -7,11 +7,18 @@ name = "lean-rj-isa"
 git = "git@github.com:lialan/lean-rj-isa.git"
 rev = "755114a086299f7e921062636d1eb07dedd5f240"
 
+[[require]]
+name = "lean-nano-llvm"
+git = "git@github.com:lialan/lean-rj-llvm-tv.git"
+rev = "e48adaaad4eceba1c7b5897249fddc3d3e511ccd"
+
 [[lean_lib]]
 name = "RjLLVM"
+leanOptions = { autoImplicit = false }
 
 [[lean_lib]]
 name = "RjLLVMTest"
+leanOptions = { autoImplicit = false }
 globs = ["RjLLVMTest", "RjLLVMTest.+"]
 
 [[lean_lib]]
