@@ -2,8 +2,11 @@ import RjLLVM.Contract
 import RjLLVM.Fill.Code
 import RjLLVM.ISA.RegionSummary
 import RjLLVM.LLVM.Add3
+import RjLLVM.LLVM.Add3Kernel
+import RjLLVM.LLVM.Add3Seq
 import RjLLVM.LLVM.Definedness
 import RjLLVM.LLVM.Fill
+import RjLLVM.LLVM.Load
 import RjLLVM.LLVM.Run
 import RjLLVM.LLVM.Text
 import RjLLVM.Outcome
