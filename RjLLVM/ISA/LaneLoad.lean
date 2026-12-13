@@ -729,4 +729,122 @@ theorem memIssue_lload {w : Array (BitVec 32)} {d : Decode.Cdna5.DecodedInst} {k
   · exact i4
   · exact i5
 
+/-! ## The machine step -/
+
+/-- The global load at word `k`: a decoded GLOBAL load of one dword with SADDR whose encoding
+fields are `F` (any `scale_offset`), the SADDR pair, the VGPR offset and the destination owned. -/
+structure LoadOkL (b : BitVec 64) (code : Array (BitVec 32)) (k n : Nat)
+    (F : Mem.Cdna5.Flat.Fields) : Prop where
+  lt : k < code.size
+  spec : ∃ (d : Decode.Cdna5.DecodedInst) (name : String) (vt : Variant),
+    Decode.Cdna5.decodeWindow Decode.Cdna5.gfx1250Features (code.extract k code.size) =
+      .ok (d, n) ∧ d.words.size = n ∧ Machine.Cdna5.isMemClass d.cls = true ∧
+    Table.forms5 d.cls = some (Mem.Cdna5.memForm name ((gloadSpec name).body {})) ∧
+    Mem.Cdna5.Issue.metaOf (Step.Cdna5.instOfDecoded d) = some vt ∧
+    vt.addressing = .global ∧ vt.info.tokens = [.loadcnt] ∧
+    Mem.Cdna5.Flat.Fields.ofWords d.words = F
+  saddr : SaddrOkL F
+  ownV : ownsVgpr cfg F.vaddr 1 = true
+  ownD : ownsVgpr cfg F.vdst 1 = true
+  dlt : F.vdst < 1024
+
+/-- **The machine step of a per-lane global load** (`global_load_b32 vdst, vaddr, s[S:S+1]`, any
+`scale_offset`): under VGPR-MSB mode 0, when the EXEC lanes' addresses ascend (`LaneAsc`) and
+every lane's four bytes are in bounds on a readable data page, the wave is the plain issue of the
+writes `lloadW`: each EXEC lane of `v[vdst]` gets the little-endian dword at its lane address
+(LOADcnt acquired and released at the completion). The bytes, the layout and the script stay; the
+code stays loaded. -/
+theorem machine_step_lload (b : BitVec 64) {code : Array (BitVec 32)}
+    {st : Isa.cdna5.State cfg} {k n : Nat} {F : Mem.Cdna5.Flat.Fields}
+    (hiss : RjIsa.Step.issuable st.slot.wave = true)
+    (hrel : inp.releases st.cu.steps = []) (hidle : Idle st) (hl : Loaded b code st)
+    (hS : LoadOkL b code k n F) (hpc : st.slot.wave.pc.toNat = b.toNat + 4 * k)
+    (hm : st.slot.wave.vgprMsbMode = 0)
+    (hasc : LaneAsc st.slot.wave.execMask
+      (laneAddrs st.slot.wave F.saddr F.vaddr (scaleOf F 1) (Mem.Cdna5.Flat.signedIoffset F)) 4)
+    (htop : ∀ l < 32, st.slot.wave.execMask.getLsbD l = true →
+      laneAddrs st.slot.wave F.saddr F.vaddr (scaleOf F 1) (Mem.Cdna5.Flat.signedIoffset F) l +
+        4 ≤ 2 ^ 64)
+    (hdata : ∀ l < 32, st.slot.wave.execMask.getLsbD l = true → ∀ x,
+      laneAddrs st.slot.wave F.saddr F.vaddr (scaleOf F 1) (Mem.Cdna5.Flat.signedIoffset F) l
+        ≤ x →
+      x < laneAddrs st.slot.wave F.saddr F.vaddr (scaleOf F 1) (Mem.Cdna5.Flat.signedIoffset F)
+        l + 4 → DataOk st.cu.mem.vm.layout .read x)
+    (hs : Scripted st.cu.mem.vm) (hvm : st.slot.wave.wait.vmcnt.toNat < 63) :
+    ∃ u, (mmachine cfg Table.forms5 inp).step b () st = .next u ∧
+      u.slot.wave = issuePost st.slot.wave (lloadW st.cu.mem.vm.mem.get st.slot.wave.execMask
+        (laneAddrs st.slot.wave F.saddr F.vaddr (scaleOf F 1) (Mem.Cdna5.Flat.signedIoffset F))
+        F.vdst) n ∧
+      u.cu.cursor = st.cu.cursor ∧ Idle u ∧ Loaded b code u ∧
+      u.cu.mem.vm.mem = st.cu.mem.vm.mem ∧
+      u.cu.mem.vm.layout = st.cu.mem.vm.layout ∧ Scripted u.cu.mem.vm := by
+  obtain ⟨d, name, vt, hd, hsz, hmc, hform, hmeta, hva, htok, hF⟩ := hS.spec
+  have hpg : 0 < st.cu.mem.vm.layout.pageBytes := hl.lines.1
+  obtain ⟨hrun, hq⟩ := gloadReqL_of name F st.slot.wave hm hS.saddr hS.ownV
+  have hbody : (ExceptT.run ((gloadSpec name).body {} cfg (Step.Cdna5.instOfDecoded d))).run
+      (readLoc st.slot.wave) =
+      .ok { result := { writes := [] }
+            req := some (.global (gloadQS name F st.slot.wave)) } := by
+    rw [gload_body]
+    have hw : (Step.Cdna5.instOfDecoded d).words = d.words := rfl
+    rw [hw, hF, hrun]
+  have key : ∀ w ic vm, fetch st.cu.icache st.cu.mem.vm st.slot.wave.pc.toNat = .ok (w, ic, vm) →
+      Decode.Cdna5.decodeWindow Decode.Cdna5.gfx1250Features w = .ok (d, n) →
+      vm.layout = st.cu.mem.vm.layout → vm.mem = st.cu.mem.vm.mem →
+      vm.script = st.cu.mem.vm.script →
+      ∃ dn, Machine.Cdna5.memIssueAll cfg Table.forms5 w st.slot.wave { st.cu.mem with vm } =
+        .ok (.done dn) ∧ dn.fx.cancelled = false ∧
+        dn.post = issuePost st.slot.wave (lloadW st.cu.mem.vm.mem.get st.slot.wave.execMask
+          (laneAddrs st.slot.wave F.saddr F.vaddr (scaleOf F 1) (Mem.Cdna5.Flat.signedIoffset F))
+          F.vdst) n ∧
+        dn.mem.vm.mem = st.cu.mem.vm.mem ∧
+        dn.mem.vm.layout = st.cu.mem.vm.layout ∧ Scripted dn.mem.vm := by
+    intro w ic vm hf hdw hvl hvm' hvs'
+    have hs' : Scripted vm := fun j => by
+      show vm.script j = _
+      rw [hvs']; exact hs j
+    have hbl : (ExceptT.run ((gloadSpec name).body {} cfg (Step.Cdna5.instOfDecoded d))).run
+        (readLoc (Mem.Cdna5.lockedPre st.slot.wave)) =
+        .ok { result := { writes := [] }
+              req := some (.global (gloadQS name F st.slot.wave)) } := by
+      rw [readLoc_lockedPre]; exact hbody
+    have ht : Machine.Cdna5.handsOverTensor cfg Table.forms5 w st.slot.wave = false :=
+      handsOverTensor_memForm hdw hform hbl (fun _ h => by cases h)
+    rw [Verify.MachineCdna5Mem.memIssueAll_of_not_tensor _ ht]
+    obtain ⟨dn, h1, h2, h3, h4, h5, h6⟩ := memIssue_lload (m := { st.cu.mem with vm })
+      hdw hsz hform hmeta hva htok hbody hq hasc hS.ownD htop
+      (fun l h1 h2 x h3 h4 => by
+        show DataOk vm.layout .read x; rw [hvl]; exact hdata l h1 h2 x h3 h4) hs'
+      (by show 0 < vm.layout.pageBytes; rw [hvl]; exact hpg) hvm
+    refine ⟨dn, h1, h2, ?_, ?_, ?_, h6⟩
+    · rw [h3]; show issuePost _ (lloadW vm.mem.get _ _ _) n = _; rw [hvm']
+    · rw [h4]; exact hvm'
+    · rw [h5]; exact hvl
+  obtain ⟨w, ic, vm, hf, hdw, hvl, hvm', hvs'⟩ := fetch_decode hl hS.lt hpc hd
+  obtain ⟨dn, h1, h2, h3, h4, h5, h6⟩ := key w ic vm hf hdw hvl hvm' hvs'
+  have hpw : Auto.PlainW (lloadW st.cu.mem.vm.mem.get st.slot.wave.execMask
+      (laneAddrs st.slot.wave F.saddr F.vaddr (scaleOf F 1) (Mem.Cdna5.Flat.signedIoffset F))
+      F.vdst) := Auto.plainW_vWrites_range hS.dlt _ _
+  have hiss' : RjIsa.Step.issuable dn.post = true := by
+    rw [h3, issuable_issuePost n (Auto.status_applyWrites hpw _ (.inl rfl))
+      (Auto.status_applyWrites hpw _ (.inr (.inl rfl)))
+      (Auto.status_applyWrites hpw _ (.inr (.inr rfl)))]
+    exact hiss
+  have hcode : ∀ j (h : j < code.size),
+      MachineLift.wordAt dn.mem.vm.mem (b.toNat + 4 * j) = code[j] := by
+    intro j hj
+    rw [h4]; exact hl.words j hj
+  obtain ⟨u, u1, u2, u3, u4, u5, u6⟩ := machine_step_mem (inp := inp) b hiss hrel hidle hl hS.lt
+    hpc hd hmc (fun w' ic' vm' hf' hdw' hvl' hvm'' hvs'' => by
+      rw [hf] at hf'
+      cases hf'
+      exact h1) h2 hiss'
+    (by rw [h3, issuePost_sleep]; exact hidle.sleep)
+    (by rw [h3, issuePost_trap]; exact hidle.pend)
+    h5 hcode
+  refine ⟨u, u1, by rw [u2, h3], u4, u5, u6, ?_, ?_, ?_⟩
+  · rw [u3, h4]
+  · rw [u3, h5]
+  · rw [u3]; exact h6
+
 end RjLLVM.ISA
