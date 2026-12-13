@@ -34,10 +34,12 @@ abbrev kernAddr (s : WaveState cfg) : BitVec 64 := RjLLVM.Fill.kernAddr s
 def argPtr (M : Bytes) (s : WaveState cfg) (i : Nat) : BitVec 64 :=
   pack (wordOf M ((kernAddr s).toNat + 8 * i + 4)) (wordOf M ((kernAddr s).toNat + 8 * i))
 
-/-- The address of lane `l` in buffer `i`: `argPtr M s i + sext(v0[l]) * 4` (64-bit), as a
-number. -/
-def bufAddr (M : Bytes) (s : WaveState cfg) (i : Nat) (l : Nat) : Nat :=
-  (argPtr M s i + (s.readCell (.vgpr 0 l)).signExtend 64 * BitVec.ofNat 64 4).toNat
+/-- The address of lane `l` in buffer `i`: `argPtr M s i + sext(v0[l]) * 4` (64-bit). -/
+def bufPtr (M : Bytes) (s : WaveState cfg) (i : Nat) (l : Nat) : BitVec 64 :=
+  argPtr M s i + (s.readCell (.vgpr 0 l)).signExtend 64 * BitVec.ofNat 64 4
+
+/-- `bufPtr` as a number. -/
+def bufAddr (M : Bytes) (s : WaveState cfg) (i : Nat) (l : Nat) : Nat := (bufPtr M s i l).toNat
 
 /-- The dword of lane `l` of input buffer `i`. -/
 def inWord (M : Bytes) (s : WaveState cfg) (i l : Nat) : BitVec 32 := wordOf M (bufAddr M s i l)
@@ -294,7 +296,7 @@ theorem laneAddrs_eq {t s : WaveState cfg} {M : Bytes} (i : Nat) (hi : i < 4)
     (hv : ∀ l, t.readCell (.vgpr 0 l) = s.readCell (.vgpr 0 l)) :
     laneAddrs t (4 + 2 * i) 0 4 0 = bufAddr M s i := by
   funext l
-  simp only [laneAddrs, laneAddr, bufAddr, argPtr, hv]
+  simp only [laneAddrs, laneAddr, bufAddr, bufPtr, argPtr, hv]
   rw [hsg (4 + 2 * i + 1) (by omega), hsg (4 + 2 * i) (by omega)]
   have e1 : (kernAddr s).toNat + 4 * (4 + 2 * i + 1 - 4) = (kernAddr s).toNat + 8 * i + 4 := by
     omega
@@ -332,5 +334,98 @@ theorem st8_v1 (s : WaveState cfg) (M : Bytes) {l : Nat} (hl : l < 32)
     show (1 : Nat) ≠ 2 from by decide, ↓reduceIte]
   rw [laneAddrs_st3, laneAddrs_st4, laneAddrs_st5]
   rfl
+
+theorem laneAddr_eq_bufPtr {t s : WaveState cfg} {M : Bytes} {S i : Nat}
+    (h : laneAddrs t S 0 4 0 = bufAddr M s i) (l : Nat) :
+    laneAddr t S 0 4 0 l = bufPtr M s i l :=
+  BitVec.eq_of_toNat_eq (congrFun h l)
+
+/-! ## The bytes of the store -/
+
+theorem lstore_mem (s : WaveState cfg) (M : Bytes) :
+    lstoreMem M (execOf (st8 s M)) (laneAddrs (st8 s M) 4 0 4 0) (4 * 1) (laneByte (st8 s M) 1) =
+      add3Mem M s := by
+  rw [execOf_st8, laneAddrs_st8]
+  refine lstoreMem_congr fun l hl he j hj => ?_
+  have e1 : 1 + j / 4 = 1 := by omega
+  have e2 : j % 4 = j := Nat.mod_eq_of_lt hj
+  simp only [laneByte, e1, e2, st8_v1 s M hl he, RjLLVM.Fill.dwordByte]
+
+/-! ## The run -/
+
+/-- **The machine run of the body region** (`bodyCode` at any `b`). From the run invariant at `b`
+(wave `s`, bytes `M`), with the entry counters `w0` satisfying both waits and leaving room for
+one scalar load, three vector loads and one store, the 32 kernarg bytes readable, every EXEC
+lane's 4-byte reads at `bufPtr M s i l` (`i = 1, 2, 3`) and 4-byte write at `bufPtr M s 0 l`
+completing, and the EXEC lanes' addresses ascending in each buffer, the region reaches its exit
+`u`, where the run invariant holds with the wave `bodyExit s M` and the bytes `add3Mem M s`.
+
+The three loads read the entry bytes `M`: the store is the last memory instruction. -/
+theorem body_reach (hrel : ∀ k, inp.releases k = []) {b : BitVec 64} {w0 : WaitCounters}
+    {L : Layout} (Pr : Isa.cdna5.State cfg → Prop) {st : Isa.cdna5.State cfg} {s : WaveState cfg}
+    {M : Bytes} (hJ : MInv inp b bodyCode w0 L st s M) (hpc : s.pc = b)
+    (hroom : w0.kmcnt.toNat < 30 ∧ w0.lgkmcnt.toNat < 62 ∧ w0.vmcnt.toNat < 63 ∧
+      w0.vscnt.toNat < 63)
+    (hwk : kmWait.satisfied w0 = true) (hwl : lcWait.satisfied w0 = true)
+    (hload : AccessOk L ⟨.read, kernAddr s, 32⟩)
+    (hin : ∀ i, 1 ≤ i → i < 4 → ∀ l < 32, (execOf s).getLsbD l = true →
+      AccessOk L ⟨.read, bufPtr M s i l, 4⟩)
+    (hout : ∀ l < 32, (execOf s).getLsbD l = true → AccessOk L ⟨.write, bufPtr M s 0 l, 4⟩)
+    (hasc : ∀ i < 4, LaneAsc (execOf s) (bufAddr M s i) 4) :
+    ∃ u, Reach ((mregion b bodyCode.size Pr).sys (mmachine cfg Table.forms5 inp))
+        ((mregion b bodyCode.size Pr).exitTest (mmachine cfg Table.forms5 inp)) st (.exit u) ∧
+      MInv inp b bodyCode w0 L u (bodyExit s M) (add3Mem M s) := by
+  have hs : bodyCode.size < 2 ^ 32 := by decide
+  have p0 : s.pc = b + BitVec.ofNat 64 (4 * 0) := by rw [hpc]; exact (BitVec.add_zero b).symm
+  obtain ⟨u1, e1, J1⟩ := minv_sload hrel ⟨hroom.1, hroom.2.1⟩ (bodyLoadK b) hload hJ p0
+  have J1 : MInv inp b bodyCode w0 L u1 (st1 s M) M := J1
+  have p1 : (st1 s M).pc = b + BitVec.ofNat 64 (4 * 2) := post_pc b _ 2 p0
+  obtain ⟨u2, e2, J2⟩ := minv_alu hrel (bodyWaitK b) (by simp [hwk]) J1 p1
+  have J2 : MInv inp b bodyCode w0 L u2 (st2 s M) M := J2
+  have p2 : (st2 s M).pc = b + BitVec.ofNat 64 (4 * 3) := pc_postW b _ 1 _ p1
+  obtain ⟨u3, e3, J3⟩ := minv_alu hrel (bodyClause b).w rfl J2 p2
+  have J3 : MInv inp b bodyCode w0 L u3 (st3 s M) M := J3
+  have p3 : (st3 s M).pc = b + BitVec.ofNat 64 (4 * 4) := pc_postW b _ 1 _ p2
+  obtain ⟨u4, e4, J4⟩ := minv_lload hrel hroom.2.2.1 (bodyLoadA b)
+    (by rw [execOf_st3, laneAddrs_st3]; exact hasc 1 (by decide))
+    (fun l hl he => by
+      rw [laneAddr_eq_bufPtr (laneAddrs_st3 s M)]
+      exact hin 1 (by decide) (by decide) l hl (by rw [← execOf_st3 s M]; exact he)) J3 p3
+  have J4 : MInv inp b bodyCode w0 L u4 (st4 s M) M := J4
+  have p4 : (st4 s M).pc = b + BitVec.ofNat 64 (4 * 7) := post_pc b _ 3 p3
+  obtain ⟨u5, e5, J5⟩ := minv_lload hrel hroom.2.2.1 (bodyLoadB b)
+    (by rw [execOf_st4, laneAddrs_st4]; exact hasc 2 (by decide))
+    (fun l hl he => by
+      rw [laneAddr_eq_bufPtr (laneAddrs_st4 s M)]
+      exact hin 2 (by decide) (by decide) l hl (by rw [← execOf_st4 s M]; exact he)) J4 p4
+  have J5 : MInv inp b bodyCode w0 L u5 (st5 s M) M := J5
+  have p5 : (st5 s M).pc = b + BitVec.ofNat 64 (4 * 10) := post_pc b _ 3 p4
+  obtain ⟨u6, e6, J6⟩ := minv_lload hrel hroom.2.2.1 (bodyLoadC b)
+    (by rw [execOf_st5, laneAddrs_st5]; exact hasc 3 (by decide))
+    (fun l hl he => by
+      rw [laneAddr_eq_bufPtr (laneAddrs_st5 s M)]
+      exact hin 3 (by decide) (by decide) l hl (by rw [← execOf_st5 s M]; exact he)) J5 p5
+  have J6 : MInv inp b bodyCode w0 L u6 (st6 s M) M := J6
+  have p6 : (st6 s M).pc = b + BitVec.ofNat 64 (4 * 13) := post_pc b _ 3 p5
+  obtain ⟨u7, e7, J7⟩ := minv_alu hrel (bodyWaitL b) (by simp [hwl]) J6 p6
+  have J7 : MInv inp b bodyCode w0 L u7 (st7 s M) M := J7
+  have p7 : (st7 s M).pc = b + BitVec.ofNat 64 (4 * 14) := pc_postW b _ 1 _ p6
+  obtain ⟨u8, e8, J8⟩ := minv_alu hrel (bodyAdd3 b).w rfl J7 p7
+  have J8 : MInv inp b bodyCode w0 L u8 (st8 s M) M := J8
+  have p8 : (st8 s M).pc = b + BitVec.ofNat 64 (4 * 16) := pc_postW b _ 2 _ p7
+  obtain ⟨u9, e9, J9⟩ := minv_lstore hrel hroom.2.2.2 (bodyStore b)
+    (by rw [execOf_st8, laneAddrs_st8]; exact hasc 0 (by decide))
+    (fun l hl he => by
+      rw [laneAddr_eq_bufPtr (laneAddrs_st8 s M)]
+      exact hout l hl (by rw [← execOf_st8 s M]; exact he)) J8 p8
+  rw [lstore_mem] at J9
+  have J9 : MInv inp b bodyCode w0 L u9 (bodyExit s M) (add3Mem M s) := J9
+  have p9 : (bodyExit s M).pc = b + BitVec.ofNat 64 (4 * bodyCode.size) := post_pc b _ 3 p8
+  refine ⟨u9, ?_, J9⟩
+  exact reach_step hJ p0 (by decide) hs e1 <| reach_step J1 p1 (by decide) hs e2 <|
+    reach_step J2 p2 (by decide) hs e3 <| reach_step J3 p3 (by decide) hs e4 <|
+    reach_step J4 p4 (by decide) hs e5 <| reach_step J5 p5 (by decide) hs e6 <|
+    reach_step J6 p6 (by decide) hs e7 <| reach_step J7 p7 (by decide) hs e8 <|
+    reach_step J8 p8 (by decide) hs e9 <| reach_end J9 p9 hs
 
 end RjLLVM.Add3Kernel
