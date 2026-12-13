@@ -1,7 +1,11 @@
 import RjLLVM.Contract
 import RjLLVM.Fill.Code
 import RjLLVM.ISA.Compose
+import RjLLVM.ISA.FillBody
 import RjLLVM.ISA.FillEdges
+import RjLLVM.ISA.LaneProg
+import RjLLVM.ISA.LaneRuns
+import RjLLVM.ISA.LaneStore
 import RjLLVM.ISA.MachineSteps
 import RjLLVM.ISA.RegionSummary
 import RjLLVM.LLVM.Add3
