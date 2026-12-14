@@ -100,6 +100,10 @@ fi
 expect i_bad_profile 3 - - prove \
   --source "$fill/input.ll" --target "$fill/kernel.hsaco" --kernel fill_i32 \
   --contract contracts/fill32.json --out "$tmp/i3" --profile strict
+# prove does not issue legacy-sync: only replay and revalidate accept it, for old certificates.
+expect i_legacy_refused 3 - - prove \
+  --source "$fill/input.ll" --target "$fill/kernel.hsaco" --kernel fill_i32 \
+  --contract contracts/fill32.json --out "$tmp/i6" --profile legacy-sync
 expect i_gate_checked_sync 2 sourceUndefined "$tmp/i4" prove \
   --source "$fill/input.raw.ll" --target "$fill/kernel.hsaco" --kernel fill_i32 \
   --contract contracts/fill32.json --out "$tmp/i4" --profile checked-sync
@@ -275,9 +279,9 @@ if [ "${RJTV_TEST_NO_PROOF:-0}" != 1 ]; then
   expect f_prove_fill 0 - "$tmp/f" prove \
     --source "$fill/input.ll" --target "$fill/kernel.hsaco" --kernel fill_i32 \
     --contract contracts/fill32.json --out "$tmp/f"
-  if ! grep -q '"guarantee": "MODEL_ONLY"' "$tmp/f/result.json" \
-      || ! grep -q '"profile": "legacy-sync"' "$tmp/f/result.json"; then
-    echo "FAIL f_prove_fill: a default VERIFIED must be legacy-sync, MODEL_ONLY"
+  if ! grep -q '"guarantee": "ASYNC_MODEL"' "$tmp/f/result.json" \
+      || ! grep -q '"profile": "checked-async"' "$tmp/f/result.json"; then
+    echo "FAIL f_prove_fill: a default VERIFIED must be checked-async, ASYNC_MODEL"
     fails=$((fails + 1))
   fi
   if ! grep -q '"level": "tv3"' "$tmp/f/result.json"; then

@@ -3,10 +3,14 @@
 # The regression matrix of the certificate tool (plan §5.2, PR 07; docs/matrix.md).
 #
 # For each of the six fixtures (fill_i32, add3_i32, add3_i32_O0, xorsub_i32, shlor_i32, madd_i32)
-# and each profile (legacy-sync, checked-sync, checked-async) it runs `rjtv prove` on input.ll and
-# then `rjtv replay --strict` on the certificate; it does the same for input.raw.ll (opt's raw
-# output, with "amdgpu-no-workitem-id-x": the source gate must give UNKNOWN sourceUndefined).
-# One run at a time: a generated certificate needs about 25 GB (docs/support.md).
+# and each profile that `rjtv prove` issues (checked-sync, checked-async) it runs `rjtv prove` on
+# input.ll and then `rjtv replay --strict` on the certificate; it does the same for input.raw.ll
+# (opt's raw output, with "amdgpu-no-workitem-id-x": the source gate must give UNKNOWN
+# sourceUndefined). One more row per fixture checks that `prove --profile legacy-sync` is refused
+# (INVALID INPUT): that profile is accepted only by replay and revalidate of old certificates.
+# The cases run in parallel: RJTV_MATRIX_JOBS at a time, by default (MemAvailable in GB) / 64,
+# because one generated certificate needs up to about 50 GB (its ELF parse and body facts run at
+# the same time; docs/support.md).
 #
 # A row passes only if prove gives VERIFIED and the strict replay gives the same verdict. Every
 # other verdict (UNKNOWN, unsupported, skipped) counts as not passed. The O0 and O3 rows of
@@ -49,6 +53,8 @@ timed() { # timed <time file> <log> <cmd...>: run, record wall seconds and peak 
   fi
 }
 
+cases="$work/cases.tsv"
+: >"$cases"
 for fx in fill_i32 add3_i32 add3_i32_O0 xorsub_i32 shlor_i32 madd_i32; do
   kernel="${fx%_O0}"
   case "$kernel" in
@@ -61,30 +67,53 @@ for fx in fill_i32 add3_i32 add3_i32_O0 xorsub_i32 shlor_i32 madd_i32; do
       ;;
   esac
   for input in input.ll input.raw.ll; do
-    src="fixtures/$fx/$input"
-    [ -f "$src" ] || continue
-    for profile in legacy-sync checked-sync checked-async; do
-      tag="$fx.$input.$profile"
-      cert="$work/$tag"
-      if [ "$no_proof" = 1 ] && [ "$input" = input.ll ]; then
-        printf '%s\t%s\t%s\t%s\t-\t-\t-\t-\t-\t-\n' "$fx" "$input" "$profile" "SKIPPED" >>"$rows"
-        continue
-      fi
-      timed "$work/$tag.ptime" "$work/$tag.prove.log" "$rjtv" prove --source "$src" \
-        --target "fixtures/$fx/kernel.hsaco" --kernel "$kernel" --contract "$con" \
-        --out "$cert" --profile "$profile"
-      pexit=$?
-      timed "$work/$tag.rtime" "$work/$tag.replay.log" "$rjtv" replay --strict \
-        --certificate "$cert" --source "$src" --target "fixtures/$fx/kernel.hsaco"
-      rexit=$?
-      rline="$(head -n 1 "$work/$tag.replay.log")"
-      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$fx" "$input" "$profile" "RUN" \
-        "$pexit" "$rexit" "$cert" "$(cat "$work/$tag.ptime" 2>/dev/null | tail -n 1)" \
-        "$(cat "$work/$tag.rtime" 2>/dev/null | tail -n 1)" "$rline" >>"$rows"
-      echo "$fx $input $profile: prove exit $pexit, replay --strict exit $rexit"
+    [ -f "fixtures/$fx/$input" ] || continue
+    for profile in checked-sync checked-async; do
+      printf '%s\t%s\t%s\t%s\t%s\n' "$fx" "$kernel" "$con" "$input" "$profile" >>"$cases"
     done
   done
+  printf '%s\t%s\t%s\t%s\t%s\n' "$fx" "$kernel" "$con" input.ll legacy-sync >>"$cases"
 done
+
+run_case() { # run_case <fx> <kernel> <contract> <input> <profile>: one row of the matrix
+  local fx="$1" kernel="$2" con="$3" input="$4" profile="$5"
+  local src="fixtures/$fx/$input" tag="$fx.$input.$profile"
+  local cert="$work/$tag" pexit rexit rline
+  if [ "$no_proof" = 1 ] && [ "$input" = input.ll ] && [ "$profile" != legacy-sync ]; then
+    printf '%s\t%s\t%s\t%s\t-\t-\t-\t-\t-\t-\n' "$fx" "$input" "$profile" "SKIPPED" >>"$rows"
+    return
+  fi
+  timed "$work/$tag.ptime" "$work/$tag.prove.log" "$rjtv" prove --source "$src" \
+    --target "fixtures/$fx/kernel.hsaco" --kernel "$kernel" --contract "$con" \
+    --out "$cert" --profile "$profile"
+  pexit=$?
+  if [ "$profile" = legacy-sync ]; then
+    printf '%s\t%s\t%s\t%s\t%s\t-\t-\t%s\t-\t-\n' "$fx" "$input" "$profile" "REFUSED" \
+      "$pexit" "$(tail -n 1 "$work/$tag.ptime" 2>/dev/null)" >>"$rows"
+    echo "$fx $input $profile: prove exit $pexit (refusal expected)"
+    return
+  fi
+  timed "$work/$tag.rtime" "$work/$tag.replay.log" "$rjtv" replay --strict \
+    --certificate "$cert" --source "$src" --target "fixtures/$fx/kernel.hsaco"
+  rexit=$?
+  rline="$(head -n 1 "$work/$tag.replay.log")"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$fx" "$input" "$profile" "RUN" \
+    "$pexit" "$rexit" "$cert" "$(tail -n 1 "$work/$tag.ptime" 2>/dev/null)" \
+    "$(tail -n 1 "$work/$tag.rtime" 2>/dev/null)" "$rline" >>"$rows"
+  echo "$fx $input $profile: prove exit $pexit, replay --strict exit $rexit"
+}
+
+avail_gb=$(awk '/MemAvailable/ { print int($2 / 1048576) }' /proc/meminfo)
+jobs="${RJTV_MATRIX_JOBS:-$((avail_gb / 64))}"
+[ "$jobs" -ge 1 ] 2>/dev/null || jobs=1
+echo "matrix: $(wc -l <"$cases") cases, $jobs at a time"
+m_t0=$SECONDS
+while IFS=$'\t' read -r fx kernel con input profile; do
+  while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n; done
+  run_case "$fx" "$kernel" "$con" "$input" "$profile" &
+done <"$cases"
+wait
+echo "matrix: wall $((SECONDS - m_t0)) s"
 
 python3 - "$rows" "$out_md" "$out_json" "$no_proof" "$(git rev-parse HEAD 2>/dev/null)" <<'EOF'
 import json, sys, datetime
@@ -95,6 +124,12 @@ for line in open(rows_f):
     f = line.rstrip("\n").split("\t")
     fx, inp, prof, mode = f[:4]
     r = {"fixture": fx, "input": inp, "profile": prof}
+    if mode == "REFUSED":
+        pexit = int(f[4])
+        r.update(status="REFUSED", prove=V.get(pexit, "?"), replay="-", passed=False,
+                 prove_s=(f[7].split() or ["-"])[0], expected=pexit == 3)
+        rows.append(r)
+        continue
     if mode == "SKIPPED":
         r.update(status="SKIPPED", prove="SKIPPED (NO_PROOF)", replay="-", passed=False)
         r["expected"] = True
@@ -138,10 +173,13 @@ for line in open(rows_f):
              axioms=j.get("axioms"), prove_s=secs(pt), prove_peak_gib=peak(pt),
              replay_s=secs(rt), replay_peak_gib=peak(rt), passed=passed, expected=expected)
     rows.append(r)
+FX = ["fill_i32", "add3_i32", "add3_i32_O0", "xorsub_i32", "shlor_i32", "madd_i32"]
+PR = ["checked-sync", "checked-async", "legacy-sync"]
+rows.sort(key=lambda r: (FX.index(r["fixture"]), r["input"], PR.index(r["profile"])))
 npass = sum(r["passed"] for r in rows)
 nexp = sum(r["expected"] for r in rows)
 bad = [r for r in rows if not r["expected"]]
-ll = [r for r in rows if r["input"] == "input.ll"]
+ll = [r for r in rows if r["input"] == "input.ll" and r["status"] != "REFUSED"]
 gate = "MET" if all(r["passed"] for r in ll) and not bad else "NOT MET"
 now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 md = []
@@ -152,11 +190,17 @@ md.append("A row passes only if `rjtv prove --profile P` gives VERIFIED with a t
           "`StrictTV3 … P …` and `rjtv replay --strict` gives the same verdict. Every other "
           "result counts as not passed. `input.raw.ll` is opt's raw output with "
           "`amdgpu-no-workitem-id-x`: its expected result is UNKNOWN (sourceUndefined), not a pass. "
+          "A `legacy-sync` row checks that prove refuses that profile (INVALID INPUT). "
           "Hashes are the first 12 hex digits of the sha256. Time in seconds, peak memory in GiB "
           "(the largest process of the run).\n")
 md.append("| Fixture | Input | Profile | prove | replay --strict | Theorem type | source | target | contract | Cert.lean | prove s / GiB | replay s / GiB | Passed |")
 md.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 for r in rows:
+    if r["status"] == "REFUSED":
+        md.append(f"| `{r['fixture']}` | {r['input']} | {r['profile']} | {r['prove']} (refused, as "
+                  f"expected) | - | - | - | - | - | - | {r['prove_s']} / - | - | "
+                  f"{'expected' if r['expected'] else 'NOT expected'} |")
+        continue
     if r["status"] == "SKIPPED":
         md.append(f"| `{r['fixture']}` | {r['input']} | {r['profile']} | SKIPPED (NO_PROOF) | - | - | - | - | - | - | - | - | no |")
         continue

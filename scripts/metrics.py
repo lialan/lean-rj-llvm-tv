@@ -69,7 +69,7 @@ def main():
     m = {"logs": logs}
 
     if not a.skip_build:
-        rc, wall, peak, _ = run(["lake", "build"], os.path.join(logs, "build.log"))
+        rc, wall, peak, _ = run(["bash", "scripts/build_tiered.sh"], os.path.join(logs, "build.log"))
         m["build"] = {"exit": rc, "wall_s": round(wall, 1), "peak_kib": peak}
         if rc != 0:
             m["build"]["status"] = "failed"

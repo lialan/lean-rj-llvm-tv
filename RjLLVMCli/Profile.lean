@@ -17,7 +17,9 @@ theorem guarantees about that code (docs/certificates.md, "Profiles"):
 * `checked-async`: also safety, progress and refinement for every run of the asynchronous
   memory model. Only this profile meets a strict verification request.
 
-The default is `legacy-sync`. Every profile issues a theorem of the one type
+`rjtv prove` issues `checked-async` by default, or `checked-sync` on request; it does not issue
+`legacy-sync` (only `replay` and `revalidate` accept it, for old certificates). Every profile
+issues a theorem of the one type
 `RjLLVM.Strict.StrictTV3` with the profile as an index. A request for a profile is never
 downgraded: if no theorem of that profile exists for the kernel (for example the timing check
 of a generated `checked-async` certificate fails), the verdict is UNKNOWN (`openObligation`) and `result.json` lists the open

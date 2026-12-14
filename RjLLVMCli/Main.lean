@@ -320,29 +320,57 @@ def deriveVerdict (names : List String) (level : Level) (certFile : System.FileP
       | none => .verified level
   (v, reports)
 
-/-- Builds the generated modules `mods` in order into `dir / "build"`. Returns the total wall
-time, or the verdict of the first module that fails. -/
+/-- The generated modules among `mods` that the generated module `m` imports. -/
+def genImports (gen : System.FilePath) (mods : List String) (m : String) : IO (List String) := do
+  let txt ← IO.FS.readFile (gen / modulePath m)
+  let imps := (txt.splitOn "\n").filterMap fun l =>
+    if l.startsWith "import " then some (trim (l.drop 7).toString) else none
+  return mods.filter (imps.contains ·)
+
+/-- Builds one generated module `m` into `build`; `none` on success, else its verdict. -/
+def compileOne (root gen build : System.FilePath) (m : String) (timeoutS : Nat) :
+    IO (Option Verdict) := do
+  let path := modulePath m
+  let olean := (build / path).withExtension "olean"
+  if let some p := olean.parent then IO.FS.createDirAll p
+  let r ← runLeanIn root gen path (some build) (some olean) timeoutS
+  if r.exitCode != 0 || hasSub r.output "error" then
+    let fl := firstLine r.output
+    return some <|
+      if r.exitCode == 124 || r.exitCode == 137 then
+        .unknown (.resourceLimit s!"{m}: Lean did not finish in {timeoutS} s")
+      else if limitPatterns.any (hasSub r.output) then .unknown (.resourceLimit s!"{m}: {fl}")
+      else .unknown (.proofFailed s!"{m}: {fl}")
+  return none
+
+/-- Builds the generated modules `mods` into `dir / "build"`. Each round builds, at the same time,
+every module whose generated imports are built (the imports are read from the generated files);
+`RJTV_GEN_SERIAL=1` builds one module at a time, in the order of `mods`. Returns the wall time,
+or the verdict of a module that fails (the first one in `mods` order within its round). -/
 def compileGen (root dir : System.FilePath) (mods : List String) (timeoutS : Nat) :
     IO (Except (Verdict × Nat) Nat) := do
   let gen ← IO.FS.realPath (dir / "gen")
   IO.FS.createDirAll (dir / "build")
   let build ← IO.FS.realPath (dir / "build")
-  let mut total := 0
-  for m in mods do
-    let path := modulePath m
-    let olean := (build / path).withExtension "olean"
-    if let some p := olean.parent then IO.FS.createDirAll p
-    let r ← runLeanIn root gen path (some build) (some olean) timeoutS
-    total := total + r.wallMs
-    if r.exitCode != 0 || hasSub r.output "error" then
-      let fl := firstLine r.output
-      let v : Verdict :=
-        if r.exitCode == 124 || r.exitCode == 137 then
-          .unknown (.resourceLimit s!"{m}: Lean did not finish in {timeoutS} s")
-        else if limitPatterns.any (hasSub r.output) then .unknown (.resourceLimit s!"{m}: {fl}")
-        else .unknown (.proofFailed s!"{m}: {fl}")
-      return .error (v, total)
-  return .ok total
+  let serial := (← IO.getEnv "RJTV_GEN_SERIAL") == some "1"
+  let deps ← mods.mapM fun m => do pure (m, ← genImports gen mods m)
+  let t0 ← IO.monoMsNow
+  let mut done : List String := []
+  while done.length < mods.length do
+    let ready0 := mods.filter fun m =>
+      !done.contains m && ((deps.lookup m).getD []).all done.contains
+    let ready := if serial then ready0.take 1 else ready0
+    if ready.isEmpty then
+      return .error (.unknown (.proofFailed "the generated modules import each other in a cycle"),
+        (← IO.monoMsNow) - t0)
+    let tasks ← ready.mapM fun m => IO.asTask (compileOne root gen build m timeoutS)
+    let mut failed : Option Verdict := none
+    for t in tasks do
+      let r ← IO.ofExcept (← IO.wait t)
+      if failed.isNone then failed := r
+    if let some v := failed then return .error (v, (← IO.monoMsNow) - t0)
+    done := done ++ ready
+  return .ok ((← IO.monoMsNow) - t0)
 
 /-! ## Counterexamples: a witness, replayed -/
 
@@ -627,15 +655,17 @@ def parseOpts : List String → Except String Opts
 def usage : String :=
   "usage:
   rjtv prove      --source <input.ll> --target <kernel.hsaco> --kernel <name> --contract <file.json> --out <dir>
-                  [--profile legacy-sync|checked-sync|checked-async]
+                  [--profile checked-async|checked-sync]
   rjtv replay     --certificate <dir> --source <input.ll> --target <kernel.hsaco> [--strict]
   rjtv revalidate --certificate <dir> --source <input.ll> --target <kernel.hsaco> [--out <dir>]
   rjtv contract   --source <input.ll> --kernel <name>   (print the canonical contract)
   rjtv gen        --source <input.ll> --target <kernel.hsaco> --kernel <name> --out <dir>
                   [--profile P]   (write the generated certificate modules, without the Lean run)
 options: --root <repository root> (default: current directory), --timeout <seconds> (default 1200)
-profiles: legacy-sync (default; a VERIFIED result is shown as MODEL_ONLY), checked-sync,
-  checked-async; prove issues exactly the profile or gives UNKNOWN with the open obligations
+profiles: checked-async (default: verified with the memory-timing check), checked-sync (verified;
+  memory timing not checked). prove issues exactly the profile requested or gives UNKNOWN with the
+  open obligations; it never falls back to a weaker profile. legacy-sync (MODEL_ONLY) is accepted
+  only by replay and revalidate of old certificates
 exit codes: 0 VERIFIED, 1 COUNTEREXAMPLE, 2 UNKNOWN, 3 INVALID INPUT"
 
 def finish (kernel : String) (v : Verdict) (extra : String := "") : IO UInt32 := do
@@ -657,6 +687,20 @@ def finishReport (kernel : String) (p : Profile) (d : Derived) (extra : String :
 {p.leanCtor}, model) by {iss.libTheorem}; the full type is theorem_type in result.json"
   for l in reportLines p d.verdict do IO.println l
   return code
+
+/-- The profile that `prove` and `gen` issue: `--profile`, by default `checked-async`.
+`legacy-sync` is not issued any more: it is weaker than `checked-sync` in every part of the claim
+(README, "Verification levels"); only `replay` and `revalidate` accept it, for old certificates. -/
+def issuableProfile? (o : Opts) : Option Profile :=
+  match Profile.parse? ((o.get? "profile").getD "checked-async") with
+  | some .legacySync => none
+  | p => p
+
+def profileError (o : Opts) : String :=
+  match (o.get? "profile").getD "" with
+  | "legacy-sync" => "the profile legacy-sync is accepted only by replay and revalidate of old \
+certificates; prove and gen issue checked-async (default) or checked-sync"
+  | p => s!"unknown profile {p}"
 
 def usageError (msg : String) : IO UInt32 := do
   IO.eprintln s!"rjtv: {msg}\n{usage}"
@@ -682,8 +726,8 @@ def prove (o : Opts) (root : System.FilePath) (timeoutS : Nat) : IO UInt32 := do
   let (srcP, tgtP, kernel, conP, outP) ← match args with
     | .ok a => pure a
     | .error m => return ← usageError m
-  let some profile := Profile.parse? ((o.get? "profile").getD "legacy-sync") |
-    return ← usageError s!"unknown profile {(o.get? "profile").getD ""}"
+  let some profile := issuableProfile? o |
+    return ← usageError (profileError o)
   let out : System.FilePath := outP
   cleanDir out
   let replay := s!"lake exe rjtv replay --strict --certificate {outP} --source {srcP} --target {tgtP}"
@@ -734,8 +778,8 @@ def genCmd (o : Opts) (root : System.FilePath) : IO UInt32 := do
   let (srcP, tgtP, kernel, outP) : String × String × String × String ← match args with
     | .ok a => pure a
     | .error m => return ← usageError m
-  let some profile := Profile.parse? ((o.get? "profile").getD "legacy-sync") |
-    return ← usageError s!"unknown profile {(o.get? "profile").getD ""}"
+  let some profile := issuableProfile? o |
+    return ← usageError (profileError o)
   let out : System.FilePath := outP
   IO.FS.createDirAll out
   let some src ← readBin? srcP | return ← finish kernel (.invalidInput (.malformed s!"cannot read {srcP}"))

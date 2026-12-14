@@ -86,10 +86,16 @@ jobs:
     runs-on: ${{ fromJSON(vars.RJTV_FULL_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 600
     env:
-      # Lake starts one `lean` per worker thread of its runtime; the default (one per core)
-      # ran 32 modules of up to 21 GB at once and exhausted 251 GB. Six at a time stays under
-      # the runner service's MemoryMax (180 GB, systemd drop-in on nod-rjtv).
-      LEAN_NUM_THREADS: "6"
+      # LEAN_NUM_THREADS limits both the threads of one `lean` and how many modules lake builds
+      # at the same time. The default (one per core) once ran 32 lean-rj-isa modules of up to
+      # 21 GB at once and exhausted memory. The runner service has MemoryMax 180 GB (systemd
+      # drop-in on nod-rjtv); the jobs below use at most RJTV_MEM_GB of it.
+      RJTV_MEM_GB: "150"
+      # scripts/build_tiered.sh: ELF-parse modules RJTV_MEM_GB / 64 at a time, body-fact and
+      # instance modules RJTV_MEM_GB / 26 at a time, every other module with RJTV_THREADS.
+      RJTV_THREADS: "50"
+      # scripts/matrix.sh: one generated certificate needs up to about 50 GB.
+      RJTV_MATRIX_JOBS: "3"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -119,14 +125,15 @@ jobs:
           lake build lean-nano-llvm/Tests lean-nano-llvm/lean-nano-llvm
           rm Tests
           (cd .lake/packages/lean-nano-llvm && bash scripts/run_ll_tests.sh "$PWD/.lake/build/bin/lean-nano-llvm")
-          lake build lean-rj-isa/RjIsa lean-rj-isa/isalint lean-rj-arith/RjArith lean-rj-arith/rjlint
+          # lean-rj-isa modules need up to 21 GB each: RJTV_MEM_GB / 24 at a time.
+          LEAN_NUM_THREADS=$((RJTV_MEM_GB / 24)) lake build lean-rj-isa/RjIsa lean-rj-isa/isalint lean-rj-arith/RjArith lean-rj-arith/rjlint
           lake exe lean-rj-isa/isalint
           lake exe lean-rj-arith/rjlint
       - name: Build, prove, replay and regression tests, measured (build/metrics.json)
         run: python3 scripts/metrics.py --out build/metrics.json
       - name: tvlint (axioms, sorry, unsafe and FFI rules)
         run: lake exe tvlint
-      - name: Regression matrix (six fixtures x three profiles, prove and replay --strict, one run at a time)
+      - name: Regression matrix (six fixtures x two levels, prove and replay --strict, RJTV_MATRIX_JOBS at a time)
         run: bash scripts/matrix.sh --out build/matrix.md
       - name: Upload metrics
         if: always()
