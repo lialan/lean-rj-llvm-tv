@@ -34,10 +34,6 @@ open RjLLVM.LLVM.Add3K (bufOf bufObj)
 
 /-! ## Environments -/
 
-theorem EnvAgree.mono {f g : Nat → Bool} {ρ ρ' : Env} (h : EnvAgree g ρ ρ')
-    (hfg : ∀ i, f i = true → g i = true) : EnvAgree f ρ ρ' :=
-  ⟨h.buf, h.lane, fun i hi => h.arg i (hfg i hi)⟩
-
 theorem okX_noLV {i : Nat} (h : okX i = true) : noLV i = true := by
   simp only [okX, Bool.and_eq_true] at h; exact h.1
 

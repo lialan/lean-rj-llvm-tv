@@ -21,8 +21,8 @@ iteration by iteration; the source walk does the same with the `icmp eq %k1, 4` 
 The template is that of `RjLLVM.Gen.CFG.Examples`. The negative examples change one word of a
 body; each fails the analysis or the join.
 
-`sum_n_i32` (`fixtures/sum_n_i32`, a loop to the kernel argument `%n`) is outside the class: the
-exit test is not decided, and a backward branch on an undecided condition fails the analysis.
+`sum_n_i32` (`fixtures/sum_n_i32`, a loop to the kernel argument `%n`) has an undecided exit
+test; the loop analysis with an invariant handles it (`RjLLVMTest.CFGLoops`).
 -/
 
 namespace RjLLVM.Gen.CFG.Examples

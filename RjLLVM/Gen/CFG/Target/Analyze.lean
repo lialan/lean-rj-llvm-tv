@@ -469,9 +469,12 @@ def CState.run (ps : List Param) : CState → Nat → List CI → Option CState
 
 /-! ## Control flow between items -/
 
-/-- The items after which SCC is the SCC before them, or the compare they set. -/
+/-- The items after which SCC is the SCC before them, or the compare they set: the compare, the
+waits, and the VALU operations that write one VGPR (`v_mov`, the binary and unary VALU
+operations, the ternary ones). -/
 def CI.keepsScc : CI → Bool
-  | .scmp .. | .ti (.wait ..) | .ti (.nop ..) => true
+  | .scmp .. | .ti (.wait ..) | .ti (.nop ..) | .ti (.vmov ..) | .ti (.vbin (.bin _) ..)
+  | .ti (.vbin (.un _) ..) | .ti (.vtern ..) => true
   | _ => false
 
 /-- One item that is not a SOPP branch: `CState.step`, the path condition kept, SCC forgotten

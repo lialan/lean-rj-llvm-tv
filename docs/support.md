@@ -152,8 +152,8 @@ constant and constants (`xor x, -1` as `not x`); `and`, `or`, `xor`, `smin`, `sm
 commutativity and associativity of each one operation. An equal value with another normal form
 gives UNKNOWN.
 
-**Control flow** (`RjLLVM/Gen/CFG/`, theorem `cf_tv`; fixtures `ifelse_i32`, `select_i32`,
-`uniform_i32`, `sum4_i32`; not yet on the `rjtv prove` path): a CFG with `icmp`, `select i1`,
+**Control flow** (`RjLLVM/Gen/CFG/`, theorems `cf_tv`, `cf_tvF`; fixtures `ifelse_i32`,
+`select_i32`, `uniform_i32`, `sum4_i32`, `sum_n_i32`, `prod_n_i32`; not yet on the `rjtv prove` path): a CFG with `icmp`, `select i1`,
 `br i1` and `phi i32` on the source side (`cfSrcAnalyze`), divergent `if`/`else` with EXEC
 masks, `v_cmp*`, `v_cndmask_b32` and `s_cbranch_execz`, or uniform branches on SCC, on the
 target side (`cfTgtAnalyze`). The straight-line shapes inside it:
@@ -193,7 +193,19 @@ target side (`cfTgtAnalyze`). The straight-line shapes inside it:
   `pc ∧ ¬c`, and the states join at the target (`CState.merge`: registers select on the path
   condition, scalar values that differ become unknown, the stores must be equal). A body is
   analysed by `CState.run` (EXEC branches) or else by `runF`; EXEC branches inside uniform
-  control flow, and loops whose trip count is a kernel argument (`sum_n_i32`), give `none`.
+  control flow give `none`.
+* Target loops whose trip count is an argument (`Target/LoopSound.lean`, `loopItem`; tried only
+  when the analyses above fail): a header word `k`, branch-free items, then one
+  `s_cbranch_scc0/1` back to `k`. The analysis proposes the invariant (one VGPR accumulator
+  `arg accIx`, one SGPR counter `e0 ± j`, the registers the body does not change kept, the
+  others unknown), runs the body once, and checks that it gives the forms of iteration `j + 1`
+  (ring normal form); the SCC test gives the count by `cntOf`, which must read an argument (a
+  constant count stays with unrolling). The proof (`loop_reach`) is by induction on the
+  iteration, with the distance to the trip count as the measure. The value after the loop is
+  the same fold as on the source side; `joinF` compares count, initial value and step in the
+  ring normal form (`cf_tvF`). SCC set by `s_cmp_*` survives the waits and the VALU operations
+  that write one VGPR (`CI.keepsScc`). Not covered (UNKNOWN): a zero-trip guard around the loop, more
+  than one accumulator, nested loops, a second loop that reads the first fold.
 
 Fixtures of the class: `fill_i32`, `add3_i32`, `add3_i32_O0`, `xorsub_i32`, `shlor_i32`,
 `madd_i32` (`RjLLVM/Gen/Source/Examples.lean`, `RjLLVM/Gen/Target/Examples.lean`). At the

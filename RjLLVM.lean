@@ -19,6 +19,7 @@ import RjLLVM.Gen.CFG.Target.Analyze
 import RjLLVM.Gen.CFG.Target.Facts
 import RjLLVM.Gen.CFG.Target.Isa
 import RjLLVM.Gen.CFG.Target.IsaU
+import RjLLVM.Gen.CFG.Target.LoopSound
 import RjLLVM.Gen.CFG.Target.Prog
 import RjLLVM.Gen.CFG.Target.Sound
 import RjLLVM.Gen.CFG.Target.SoundU

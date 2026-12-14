@@ -1358,6 +1358,14 @@ theorem sccOf_postW_nil (t : WaveState cfg) (n : Nat) (g : Option WaitTarget) :
   simp only [sccOf]
   rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp), cellAfter_nil]
 
+/-- A VALU write of one VGPR does not change SCC. -/
+theorem sccOf_postW_vWrites (t : WaveState cfg) (D : Nat) (m : BitVec 64) (F : Nat → BitVec 32)
+    (n : Nat) (g : Option WaitTarget) :
+    sccOf (postW t (RjIsa.Logic.Examples.Cdna5.vWrites D m F (List.range 32)) n g) = sccOf t := by
+  simp only [sccOf]
+  rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp),
+    cellAfter_vWrites_other _ _ _ (by simp)]
+
 /-- **One item that is not a branch**: the machine step, the run invariant and the relation at
 the next word; SCC is the abstract SCC when the item keeps it. -/
 theorem item_sound (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M : Bytes}
@@ -1389,6 +1397,43 @@ theorem item_sound (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M : By
       subst hA'
       simp only [TI.wave]
       rw [sccOf_postW_nil]; exact hsc x hx l hl
+    | vmov n D a =>
+      simp only [CState.step, CState.stepTI] at hA'
+      split at hA'
+      · obtain ⟨e, -, rfl⟩ := Option.map_eq_some_iff.mp hA'
+        simp only [TI.wave, wUnary]
+        rw [sccOf_postW_vWrites]; exact hsc x hx l hl
+      · cases hA'
+    | vtern op n D a c e =>
+      simp only [CState.step, CState.stepTI] at hA'
+      split at hA'
+      · split at hA'
+        · obtain ⟨e, -, rfl⟩ := Option.map_eq_some_iff.mp hA'
+          simp only [TI.wave, wTernary]
+          rw [sccOf_postW_vWrites]; exact hsc x hx l hl
+        · cases hA'
+      · cases hA'
+    | vbin op n D a c =>
+      cases op with
+      | bin op =>
+        simp only [CState.step, CState.stepTI] at hA'
+        split at hA'
+        · split at hA'
+          · obtain ⟨e, -, rfl⟩ := Option.map_eq_some_iff.mp hA'
+            simp only [TI.wave, VOp.W, wBinary]
+            rw [sccOf_postW_vWrites]; exact hsc x hx l hl
+          · cases hA'
+        · cases hA'
+      | un op =>
+        simp only [CState.step, CState.stepTI] at hA'
+        split at hA'
+        · split at hA'
+          · obtain ⟨e, -, rfl⟩ := Option.map_eq_some_iff.mp hA'
+            simp only [TI.wave, VOp.W, wUnary]
+            rw [sccOf_postW_vWrites]; exact hsc x hx l hl
+          · cases hA'
+        · cases hA'
+      | s op => simp [CI.keepsScc] at hks
     | _ => simp [CI.keepsScc] at hks
   | smask op n D a c =>
     obtain ⟨-, hR'⟩ := stepSM_sound hA' hR

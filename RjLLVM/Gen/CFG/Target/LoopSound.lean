@@ -177,10 +177,6 @@ theorem loopCheck_spec {A0 : CState} {L : LShape} {K : LKeep} {B : CState}
 
 /-! ## Environments -/
 
-theorem _root_.RjLLVM.Gen.CFG.EnvAgree.mono {f g : Nat → Bool} {ρ ρ' : Env} (h : EnvAgree f ρ ρ')
-    (hfg : ∀ i, g i = true → f i = true) : EnvAgree g ρ ρ' :=
-  ⟨h.buf, h.lane, fun i hi => h.arg i (hfg i hi)⟩
-
 /-- The environment of iteration `j`: the accumulator after `j` iterations, and `j`. -/
 def itEnv (E : Nat → Env) (step init : LExpr) (j : Nat) : Nat → Env :=
   fun l => (E l).iter (accAt step (E l) (init.eval (E l)) j) j

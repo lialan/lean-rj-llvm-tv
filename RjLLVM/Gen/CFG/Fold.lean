@@ -68,6 +68,10 @@ theorem EnvAgree.trans {f : Nat → Bool} {ρ ρ' ρ'' : Env} (h1 : EnvAgree f �
     (h2 : EnvAgree f ρ' ρ'') : EnvAgree f ρ ρ'' :=
   ⟨h1.buf.trans h2.buf, h1.lane.trans h2.lane, fun i hi => (h1.arg i hi).trans (h2.arg i hi)⟩
 
+theorem EnvAgree.mono {f g : Nat → Bool} {ρ ρ' : Env} (h : EnvAgree g ρ ρ')
+    (hfg : ∀ i, f i = true → g i = true) : EnvAgree f ρ ρ' :=
+  ⟨h.buf, h.lane, fun i hi => h.arg i (hfg i hi)⟩
+
 theorem EnvAgree.setArg {f : Nat → Bool} (ρ : Env) {i : Nat} (hi : f i = false) (v : BitVec 32) :
     EnvAgree f ρ (ρ.setArg i v) :=
   ⟨rfl, rfl, fun k hk => by
