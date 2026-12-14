@@ -186,6 +186,10 @@ def tiAccesses : TI → WaveState cfg → List DataAccess
   | .sload _ _ _ cnt S off, s => [⟨.read, sA S (off : Int) (Operand.readLoc s), 4 * cnt⟩]
   | .lload _ _ S V, s => (execLanes s).map fun l => ⟨.read, laneAddr s S V 4 0 l, 4⟩
   | .lstore _ S V _, s => (execLanes s).map fun l => ⟨.write, laneAddr s S V 4 0 l, 4 * 1⟩
+  | .bload _ _ V R c, s => ((List.range 32).filter (Buf.bvalid s R V c)).map fun l =>
+      ⟨.read, BitVec.ofNat 64 (Buf.baddr s R V c l), 4⟩
+  | .bstore _ V R _ c, s => ((List.range 32).filter (Buf.bvalid s R V c)).map fun l =>
+      ⟨.write, BitVec.ofNat 64 (Buf.baddr s R V c l), 4⟩
   | _, _ => []
 
 /-- **The data accesses of the run of a list** from the wave and bytes `x`, in order. -/
@@ -221,6 +225,14 @@ theorem accessOk_of_tpre {w : WaitCounters} {L : Layout} :
         obtain ⟨l, hl, rfl⟩ := ha
         obtain ⟨hl32, hle⟩ := mem_execLanes hl
         exact hpre.2 l hl32 hle
+      | bload n D V R c =>
+        simp only [tiAccesses, List.mem_map, List.mem_filter, List.mem_range] at ha
+        obtain ⟨l, ⟨hl32, hv⟩, rfl⟩ := ha
+        exact hpre.2 l hl32 hv
+      | bstore n V R S c =>
+        simp only [tiAccesses, List.mem_map, List.mem_filter, List.mem_range] at ha
+        obtain ⟨l, ⟨hl32, hv⟩, rfl⟩ := ha
+        exact hpre.2 l hl32 hv
       | wait | nop | smov | vmov | vbin | vtern => simp [tiAccesses] at ha
     · exact accessOk_of_tpre P _ hT a ha
 
@@ -291,7 +303,7 @@ theorem ew_tgt_access_entry {r : TgtResult}
       (r := ⟨bases k, 128, roPerm⟩) (List.mem_cons_of_mem _ ?_) ⟨by simp, by simp only at hj ⊢; omega⟩
     exact List.mem_filterMap.2 ⟨k, List.mem_range.2 (lt_of_isPtrAt hk), by simp [hk, hko]⟩
   have hB : Bnd sp.params (permLayout sp.params bases sp.out) M s A := by
-    refine ⟨?_, fun p hp => ?_, fun p e he => ?_⟩
+    refine ⟨?_, fun p hp => ?_, fun p e he => ?_, ?_, ?_⟩
     · rw [hk, hkm]
       refine ⟨by show ewKargAddr + r.kargRead ≤ _; simp only [ewKargAddr]; omega,
         fun j hj => ?_⟩
@@ -311,6 +323,13 @@ theorem ew_tgt_access_entry {r : TgtResult}
       refine ⟨by simp only [toNat_ofNat_of_fits hf]; omega, fun j hj => ?_⟩
       simp only [toNat_ofNat_of_fits hf]
       exact dataOk_write ⟨by omega, by simp only at hj; omega⟩
+    · show execOf (RjLLVM.Fill.prologueWave _) = _
+      rw [RjLLVM.Fill.execOf_prologueWave, s0E_exec hE inp]
+    · have := s0E_vsharp hc hE inp
+      simp only [VSharpOk] at this ⊢
+      rw [show RjLLVM.Fill.kernAddr s = RjLLVM.Fill.kernAddr (s0E st inp) from
+        RjLLVM.Fill.kernAddr_prologueWave _]
+      exact this
   obtain ⟨hT, -⟩ := run_sound (L := permLayout sp.params bases sp.out) hex r.prog hA
     (rel_init sp.params M hv) hB
   intro a ha

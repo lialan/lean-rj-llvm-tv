@@ -254,7 +254,7 @@ theorem add3_argPtr (M : Bytes) (s : WaveState cfg) :
   | 3, _ => rfl
 
 /-- **`fill_i32`**: the instance gives the conclusion of `RjLLVM.Fill.fill_kernel_ids` (same
-hypotheses). -/
+hypotheses and the full wave32 EXEC `hx32`). -/
 theorem fill_ids_of_ew (hrel : ∀ k, inp.releases k = []) {b : BitVec 64} {w0 : WaitCounters}
     {L : Layout} {st : Isa.cdna5.State cfg} {s : WaveState cfg} {M : Bytes}
     (Pr Pb Pe : Isa.cdna5.State cfg → Prop)
@@ -263,7 +263,7 @@ theorem fill_ids_of_ew (hrel : ∀ k, inp.releases k = []) {b : BitVec 64} {w0 :
     (hle : Loaded (RjLLVM.Fill.endBase b) RjLLVM.Fill.endCode st)
     (hw0 : w0.empty = true)
     (hv : ∀ l < 32, s.readCell (.vgpr 0 l) = BitVec.ofNat 32 l)
-    (hex : ∀ l < 32, (execOf s).getLsbD l = true)
+    (hex : ∀ l < 32, (execOf s).getLsbD l = true) (hx32 : execOf s = 0xFFFFFFFF#64)
     (hload : AccessOk L ⟨.read, RjLLVM.Fill.kernAddr s, 12⟩)
     (hA : (RjLLVM.Fill.outPtr M s).toNat + 128 ≤ 2 ^ 64)
     (hout : ∀ i < 128, DataOk L .write ((RjLLVM.Fill.outPtr M s).toNat + i)) :
@@ -278,12 +278,13 @@ theorem fill_ids_of_ew (hrel : ∀ k, inp.releases k = []) {b : BitVec 64} {w0 :
   have hlb' : Loaded (ewBodyBase b) FillI32.body st := hlb
   have hle' : Loaded (ewEndBase b FillI32.body) RjLLVM.Fill.endCode st := hle
   obtain ⟨v, hrun, huniq, hbytes, hframe⟩ := FillI32.kernel hrel Pr Pb Pe hJ hpc hlb' hle' hw0 hv
-    hex hload (fun k hk => by simp [FillI32.result] at hk) ⟨hA, hout⟩
+    hex hload (fun k hk => by simp [FillI32.result] at hk) ⟨hA, hout⟩ hx32
+    (vsharpOk_of_noRsrc rfl M s)
   exact ⟨v, hrun, huniq, fun l hl j hj => ⟨hbytes l hl j hj, RjLLVM.Fill.dwordByte_fillValue M s hj⟩,
     hframe⟩
 
 /-- **`add3_i32`**: the instance gives the conclusion of `RjLLVM.Add3Kernel.add3_kernel_ids`
-(same hypotheses; the disjointness is not needed). -/
+(same hypotheses and the full wave32 EXEC `hx32`; the disjointness is not needed). -/
 theorem add3_ids_of_ew (hrel : ∀ k, inp.releases k = []) {b : BitVec 64} {w0 : WaitCounters}
     {L : Layout} {st : Isa.cdna5.State cfg} {s : WaveState cfg} {M : Bytes}
     (Pr Pb Pe : Isa.cdna5.State cfg → Prop)
@@ -292,7 +293,7 @@ theorem add3_ids_of_ew (hrel : ∀ k, inp.releases k = []) {b : BitVec 64} {w0 :
     (hle : Loaded (RjLLVM.Add3Kernel.endBase b) RjLLVM.Add3Kernel.endCode st)
     (hw0 : w0.empty = true)
     (hv : ∀ l < 32, s.readCell (.vgpr 0 l) = BitVec.ofNat 32 l)
-    (hex : ∀ l < 32, (execOf s).getLsbD l = true)
+    (hex : ∀ l < 32, (execOf s).getLsbD l = true) (hx32 : execOf s = 0xFFFFFFFF#64)
     (hload : AccessOk L ⟨.read, RjLLVM.Fill.kernAddr s, 32⟩)
     (hout : AccessOk L ⟨.write, RjLLVM.Add3Kernel.argPtr M s 0, 128⟩)
     (hin : ∀ i, 1 ≤ i → i < 4 → AccessOk L ⟨.read, RjLLVM.Add3Kernel.argPtr M s i, 128⟩) :
@@ -316,7 +317,8 @@ theorem add3_ids_of_ew (hrel : ∀ k, inp.releases k = []) {b : BitVec 64} {w0 :
       have h3 : k = 3 ∨ k = 2 ∨ k = 1 := by simpa [Add3I32.result] using hk
       rw [hP k (by omega)]
       exact hin k (by omega) (by omega))
-    (by rw [show Add3I32.result.out = 0 from rfl, hP 0 (by decide)]; exact hout)
+    (by rw [show Add3I32.result.out = 0 from rfl, hP 0 (by decide)]; exact hout) hx32
+    (vsharpOk_of_noRsrc rfl M s)
   rw [show Add3I32.result.out = 0 from rfl, hP 0 (by decide)] at hbytes hframe
   refine ⟨v, hrun, huniq, fun l hl j hj => ?_, hframe⟩
   rw [hbytes l hl j hj]
@@ -327,7 +329,8 @@ theorem add3_ids_of_ew (hrel : ∀ k, inp.releases k = []) {b : BitVec 64} {w0 :
     BitVec.add_comm (wordOf M ((RjLLVM.Add3Kernel.argPtr M s 2).toNat + 4 * l))]
 
 /-- **`add3_i32` at `-O0`**: the instance gives the conclusion of
-`RjLLVM.Add3KernelO0.add3_kernel_ids` (same hypotheses; the disjointness is not needed). -/
+`RjLLVM.Add3KernelO0.add3_kernel_ids` (same hypotheses and the full wave32 EXEC `hx32`; the
+disjointness is not needed). -/
 theorem add3O0_ids_of_ew (hrel : ∀ k, inp.releases k = []) {b : BitVec 64} {w0 : WaitCounters}
     {L : Layout} {st : Isa.cdna5.State cfg} {s : WaveState cfg} {M : Bytes}
     (Pr Pb Pe : Isa.cdna5.State cfg → Prop)
@@ -336,7 +339,7 @@ theorem add3O0_ids_of_ew (hrel : ∀ k, inp.releases k = []) {b : BitVec 64} {w0
     (hle : Loaded (RjLLVM.Add3KernelO0.endBase b) RjLLVM.Add3KernelO0.endCode st)
     (hw0 : w0.empty = true)
     (hv : ∀ l < 32, s.readCell (.vgpr 0 l) = BitVec.ofNat 32 l)
-    (hex : ∀ l < 32, (execOf s).getLsbD l = true)
+    (hex : ∀ l < 32, (execOf s).getLsbD l = true) (hx32 : execOf s = 0xFFFFFFFF#64)
     (hload : AccessOk L ⟨.read, RjLLVM.Fill.kernAddr s, 32⟩)
     (hout : AccessOk L ⟨.write, RjLLVM.Add3Kernel.argPtr M s 0, 128⟩)
     (hin : ∀ i, 1 ≤ i → i < 4 → AccessOk L ⟨.read, RjLLVM.Add3Kernel.argPtr M s i, 128⟩) :
@@ -361,7 +364,8 @@ theorem add3O0_ids_of_ew (hrel : ∀ k, inp.releases k = []) {b : BitVec 64} {w0
       have h3 : k = 3 ∨ k = 2 ∨ k = 1 := by simpa [Add3I32O0.result] using hk
       rw [hP k (by omega)]
       exact hin k (by omega) (by omega))
-    (by rw [show Add3I32O0.result.out = 0 from rfl, hP 0 (by decide)]; exact hout)
+    (by rw [show Add3I32O0.result.out = 0 from rfl, hP 0 (by decide)]; exact hout) hx32
+    (vsharpOk_of_noRsrc rfl M s)
   rw [show Add3I32O0.result.out = 0 from rfl, hP 0 (by decide)] at hbytes hframe
   refine ⟨v, hrun, huniq, fun l hl j hj => ?_, hframe⟩
   rw [hbytes l hl j hj]

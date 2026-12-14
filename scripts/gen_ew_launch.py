@@ -7,7 +7,8 @@ usage: gen_ew_launch.py NAME PARAMS
        gen_ew_launch.py --generate HSACO OUTDIR PREFIX MODULE PARAMS
 
 NAME is a fixture (`fixtures/NAME/kernel.hsaco`); PARAMS is the parameter list, a comma-separated
-list of `ptr` and `i32` (for example `ptr,ptr,ptr,i32`). Run it from any directory.
+list of `ptr`, `i32` and `rsrc` (a buffer resource, `ptr addrspace(8)`), for example
+`ptr,ptr,ptr,i32`. Run it from any directory.
 
 The script writes four modules under `RjLLVM/Gen/Kernels/<Module>/`, where `<Module>` is NAME in
 upper camel case (`xorsub_i32` -> `XorsubI32`). Each imports the one before it, so `lake` checks
@@ -344,8 +345,8 @@ def generate(argv):
         sys.exit(__doc__)
     hsaco, outdir, prefix, mod, params_arg = argv
     params = params_arg.split(",")
-    if not params or any(p not in ("ptr", "i32") for p in params):
-        die(f"PARAMS must be a comma-separated list of ptr and i32: {params_arg}")
+    if not params or any(p not in ("ptr", "i32", "rsrc") for p in params):
+        die(f"PARAMS must be a comma-separated list of ptr, i32 and rsrc: {params_arg}")
     if "/" in hsaco:
         die("HSACO must be a file name in the current directory")
     _, _, out, meta = render(meta_name(hsaco), params, src=pathlib.Path(hsaco), prefix=prefix, mod=mod,
@@ -375,8 +376,8 @@ def main(argv):
         sys.exit(__doc__)
     fixture, params_arg = argv
     params = params_arg.split(",")
-    if not params or any(p not in ("ptr", "i32") for p in params):
-        die(f"PARAMS must be a comma-separated list of ptr and i32: {params_arg}")
+    if not params or any(p not in ("ptr", "i32", "rsrc") for p in params):
+        die(f"PARAMS must be a comma-separated list of ptr, i32 and rsrc: {params_arg}")
     mod, src, out, _ = render(fixture, params)
     outdir = ROOT / "RjLLVM" / "Gen" / "Kernels" / mod
     ns = f"RjLLVM.Gen.Kernels.{mod}"

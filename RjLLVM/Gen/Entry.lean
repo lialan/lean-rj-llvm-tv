@@ -37,7 +37,8 @@ They are the facts that the launch theorem of the ELF path gives (`RjLLVM.Gen.EW
 * `scripted`: the address space completes every data access;
 * `kernarg`: the 4096 bytes of the kernarg page at `ewKargAddr` are the encoding of the arguments
   `kargBytesOf ps bases args` (each parameter at its offset, little-endian, then zeros);
-  `kargPtr` and `kargI32` state the same per parameter;
+  `kargPtr`, `kargI32` and `kargRsrc` state the same per parameter (`kargRsrc`: the 16 bytes of
+  the V# `rsrcVal (bases k)` of a buffer resource parameter);
 * `buf`: the 128 bytes at `bases k` of each pointer parameter `k` are the 32 words `bufs k`,
   little-endian;
 * `kargOk`: every byte of the kernarg page may be read (`DataOk`: mapped, readable, not a code
@@ -75,7 +76,10 @@ local notation "cfg" => @WaveConfig.gfx1250R RjLLVM.ISA.fillRegs
 
 /-- What the launch theorem assumes about the pointers: the pointers are 4-byte aligned, not
 null, below `2^64 - 128`, pairwise 128 bytes apart, and off the code window
-`[ewCodeBase, ewCodeEnd)` and the kernarg page. -/
+`[ewCodeBase, ewCodeEnd)` and the kernarg page. The buffer of a buffer resource parameter is
+below `2^57` (the 57-bit base of its V#); the launch writes the V# `rsrcVal (bases k)` of the
+contract's descriptor (`num_records = 128`, stride 0, no swizzle, `OOB_SELECT` 0, type 0) as its
+kernarg bytes (`kargBytesOf`). -/
 structure EWLaunchContract (ps : List Param) (bases : Nat → Nat) : Prop where
   align : ∀ k, isPtrAt ps k = true → bases k % 4 = 0
   nonnull : ∀ k, isPtrAt ps k = true → bases k ≠ 0
@@ -84,6 +88,7 @@ structure EWLaunchContract (ps : List Param) (bases : Nat → Nat) : Prop where
   kernarg : ∀ k, isPtrAt ps k = true → bases k + 128 ≤ ewKargAddr ∨ ewKargAddr + 4096 ≤ bases k
   sep : ∀ j k, isPtrAt ps j = true → isPtrAt ps k = true → j ≠ k →
     bases j + 128 ≤ bases k ∨ bases k + 128 ≤ bases j
+  rsrc57 : ∀ k, isRsrcAt ps k = true → bases k + 128 ≤ 2 ^ 57
 
 /-! ## The entry assumption -/
 
@@ -109,6 +114,8 @@ structure AbiEntry (code : Array (BitVec 32)) (ps : List Param) (bases : Nat →
     st.cu.mem.vm.mem.get (ewKargAddr + (off + i)) = BitVec.ofNat 8 (bases j >>> (8 * i))
   kargI32 : ∀ j off, ps[j]? = some .i32 → (kargOffsets ps)[j]? = some off → ∀ i, i < 4 →
     st.cu.mem.vm.mem.get (ewKargAddr + (off + i)) = BitVec.ofNat 8 ((args j).toNat >>> (8 * i))
+  kargRsrc : ∀ j off, ps[j]? = some .rsrc → (kargOffsets ps)[j]? = some off → ∀ i, i < 16 →
+    st.cu.mem.vm.mem.get (ewKargAddr + (off + i)) = BitVec.ofNat 8 (rsrcVal (bases j) >>> (8 * i))
   buf : ∀ k, isPtrAt ps k = true → ∀ i (hi : i < 128),
     st.cu.mem.vm.mem.get (bases k + i) =
       BitVec.ofNat 8 ((bufs k ⟨i / 4, by omega⟩).toNat >>> (8 * (i % 4)))
@@ -141,6 +148,16 @@ theorem kargI32_of_page {m : Nat → BitVec 8} {ps : List Param} {bases : Nat �
     (hi : i < 4) : m (ewKargAddr + (off + i)) = BitVec.ofNat 8 ((args j).toNat >>> (8 * i)) := by
   have hlt : off + 4 ≤ kargSize ps := kargOffsets_le hp ho
   rw [h _ (by omega), byteAt_kargBytesOf_i32 bases args hp ho hi, ofNat8_mod]
+
+/-- The kernarg page gives the bytes of the V# of each buffer resource parameter, when the
+kernarg bytes fit in the page. -/
+theorem kargRsrc_of_page {m : Nat → BitVec 8} {ps : List Param} {bases : Nat → Nat}
+    {args : Nat → BitVec 32} (hks : kargSize ps ≤ 4096)
+    (h : ∀ i, i < 4096 → m (ewKargAddr + i) = BitVec.ofNat 8 (byteAt (kargBytesOf ps bases args) i))
+    {j off : Nat} (hp : ps[j]? = some .rsrc) (ho : (kargOffsets ps)[j]? = some off) {i : Nat}
+    (hi : i < 16) : m (ewKargAddr + (off + i)) = BitVec.ofNat 8 (rsrcVal (bases j) >>> (8 * i)) := by
+  have hlt : off + 16 ≤ kargSize ps := kargOffsets_le hp ho
+  rw [h _ (by omega), byteAt_kargBytesOf_rsrc bases args hp ho hi, ofNat8_mod]
 
 /-! ## A state that meets the assumption -/
 
@@ -304,6 +321,8 @@ theorem satState_abiEntry :
   kernarg := fun _ hi => satState_kernarg hcs hi
   kargPtr := fun _ _ hp ho _ hi => kargPtr_of_page hks (fun _ hi => satState_kernarg hcs hi) hp ho hi
   kargI32 := fun _ _ hp ho _ hi => kargI32_of_page hks (fun _ hi => satState_kernarg hcs hi) hp ho hi
+  kargRsrc := fun _ _ hp ho _ hi =>
+    kargRsrc_of_page hks (fun _ hi => satState_kernarg hcs hi) hp ho hi
   buf := fun _ hk _ hi => satState_buf hcs hc hk hi
   kargOk := fun _ hi => satState_dataOk (by decide)
     (by simp only [ewKargAddr]; omega) (Or.inr (by simp only [ewKargAddr, ewCodeEnd]; omega))

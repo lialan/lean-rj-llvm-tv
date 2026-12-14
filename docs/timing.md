@@ -131,6 +131,13 @@ Not covered (gives UNKNOWN): any other class, e.g. `s_set_pc_i64` and `s_wait_lo
 (176) of `fixtures/add3_fn`; the waits 144, 145, 172, 174, 176-179 are recognised and rejected
 as `unknownWait`.
 
+The raw buffer instructions `buffer_load_b32` (1393) and `buffer_store_b32` (1399) of the buffer
+class (`docs/support.md`) have no row: `classifyX` refuses them (`classifyX_nobuf`), and
+`rjtv prove --profile checked-async` gives UNKNOWN for a body with one, before any Lean run. A row
+needs a schedule theorem in the asynchronous mode of lean-rj-isa (`RjIsa.Logic.Cdna5.AsyncOps`),
+which models the global and scalar memory requests and no buffer request at the pin. Their
+level-1 steps (`RjLLVM/Gen/Target/BLoad.lean`) are proved on the synchronous machine.
+
 | cls | opcode | encoding | reads | writes | capture | counter | writeback | memory | order | wait | end |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 187 | `s_setreg_imm32_b32` | SOPK + literal | none (the literal) | MODE (the HWREG field; bit 25 REPLAY_MODE) | - | - | issue step | - | - | - | - |

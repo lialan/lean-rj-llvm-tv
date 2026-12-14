@@ -97,6 +97,8 @@ def _root_.RjLLVM.Gen.Target.TI.kind : TI → Kind
   | .sload .. => .load
   | .lload .. => .load
   | .lstore .. => .store
+  | .bload .. => .load
+  | .bstore .. => .store
   | _ => .alu
 
 /-- `a` is contained in `b`. -/

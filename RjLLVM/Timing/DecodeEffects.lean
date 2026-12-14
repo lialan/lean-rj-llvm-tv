@@ -105,6 +105,8 @@ def _root_.RjLLVM.Gen.Target.TI.rd : TI → List Reg
   | .vtern _ _ _ a c e => .exec :: (srcRegs a ++ srcRegs c ++ srcRegs e)
   | .lload _ _ S V => [.exec, .s S, .s (S + 1), .v V]
   | .lstore _ S V R => [.exec, .s S, .s (S + 1), .v V, .v R]
+  | .bload _ _ V R _ => [.exec, .s R, .s (R + 1), .s (R + 2), .s (R + 3), .v V]
+  | .bstore _ V R S _ => [.exec, .s R, .s (R + 1), .s (R + 2), .s (R + 3), .v V, .v S]
 
 /-- The registers a body instruction writes. -/
 def _root_.RjLLVM.Gen.Target.TI.wr : TI → List Reg
@@ -116,6 +118,7 @@ def _root_.RjLLVM.Gen.Target.TI.wr : TI → List Reg
   | .vbin (.bin _) _ D _ _ => [.v D]
   | .vtern _ _ D _ _ _ => [.v D]
   | .lload _ D _ _ => [.v D]
+  | .bload _ D _ _ _ => [.v D]
   | _ => []
 
 /-- The bytes a body instruction reads. -/
@@ -124,12 +127,16 @@ def _root_.RjLLVM.Gen.Target.TI.mrd : TI → WaveState cfg → Nat → Prop
     (sA S (off : Int) (readLoc s)).toNat ≤ a ∧ a < (sA S (off : Int) (readLoc s)).toNat + 4 * cnt
   | .lload _ _ S V, s, a => ∃ l < 32, (execOf s).getLsbD l = true ∧
     laneAddrs s S V 4 0 l ≤ a ∧ a < laneAddrs s S V 4 0 l + 4
+  | .bload _ _ V R c, s, a => ∃ l < 32, Buf.bvalid s R V c l = true ∧
+    Buf.baddr s R V c l ≤ a ∧ a < Buf.baddr s R V c l + 4
   | _, _, _ => False
 
 /-- The bytes a body instruction writes. -/
 def _root_.RjLLVM.Gen.Target.TI.mwr : TI → WaveState cfg → Nat → Prop
   | .lstore _ S V _, s, a => ∃ l < 32, (execOf s).getLsbD l = true ∧
     laneAddrs s S V 4 0 l ≤ a ∧ a < laneAddrs s S V 4 0 l + 4
+  | .bstore _ V R _ c, s, a => ∃ l < 32, Buf.bvalid s R V c l = true ∧
+    Buf.baddr s R V c l ≤ a ∧ a < Buf.baddr s R V c l + 4
   | _, _, _ => False
 
 /-- The register writes of the step (`TI.wave` is the issue of these writes). -/
@@ -143,6 +150,8 @@ def _root_.RjLLVM.Gen.Target.TI.ws : TI → WaveState cfg → Bytes → List Wri
   | .vtern op _ D a c e, s, _ => wTernary D op.F a c e s
   | .lload _ D S V, s, M => lloadW M (execOf s) (laneAddrs s S V 4 0) D
   | .lstore .., _, _ => []
+  | .bload _ D V R c, s, M => Buf.bloadW M s D V R c
+  | .bstore .., _, _ => []
 
 /-! ## Lemmas -/
 
@@ -173,6 +182,8 @@ theorem _root_.RjLLVM.Gen.Target.TI.readCell_wave (i : TI) (s : WaveState cfg) (
   | sload => exact readCell_issuePost_eq _ _ _ h1 h2
   | lload => exact readCell_issuePost_eq _ _ _ h1 h2
   | lstore => exact readCell_issuePost_eq _ _ _ h1 h2
+  | bload => exact readCell_issuePost_eq _ _ _ h1 h2
+  | bstore => exact readCell_issuePost_eq _ _ _ h1 h2
   | wait => exact readCell_issuePost_eq _ _ _ h1 h2
   | nop => exact readCell_issuePost_eq _ _ _ h1 h2
   | smov => exact readCell_issuePost_eq _ _ _ h1 h2
@@ -217,9 +228,13 @@ theorem _root_.RjLLVM.Gen.Target.TI.ws_sub (i : TI) (s : WaveState cfg) (M : Byt
   | lload n D S V =>
     obtain ⟨l, -, -, he⟩ := mem_writeSet_vWrites h
     exact ⟨.v D, by simp [TI.wr], l, Operand.Loc.cell.inj he⟩
+  | bload n D V R c =>
+    obtain ⟨l, -, -, he⟩ := mem_writeSet_vWrites h
+    exact ⟨.v D, by simp [TI.wr], l, Operand.Loc.cell.inj he⟩
   | wait => simp [TI.ws, writeSet] at h
   | nop => simp [TI.ws, writeSet] at h
   | lstore => simp [TI.ws, writeSet] at h
+  | bstore => simp [TI.ws, writeSet] at h
 
 theorem execOf_congr {s s' : WaveState cfg} (h : Reg.exec.Agree s s') : execOf s = execOf s' := by
   rw [execOf_eq, execOf_eq, h .execLo (.inl rfl), h .execHi (.inr rfl)]
@@ -284,6 +299,21 @@ theorem foldl_laneWrite_frame (a : Nat → Nat) (size : Nat) (b : Nat → Nat �
     rw [foldl_laneWrite_frame a size b x L _ (fun k hk => h k (List.mem_cons_of_mem _ hk))]
     simp only [laneWrite]
     rw [ite_eq_right_iff.2 (fun hc => absurd hc (h l List.mem_cons_self))]
+
+theorem bres_congr {s s' : WaveState cfg} {R : Nat} (h0 : (Reg.s R).Agree s s')
+    (h1 : (Reg.s (R + 1)).Agree s s') (h2 : (Reg.s (R + 2)).Agree s s')
+    (h3 : (Reg.s (R + 3)).Agree s s') : Buf.bres s R = Buf.bres s' R := by
+  simp only [Buf.bres, h0 _ rfl, h1 _ rfl, h2 _ rfl, h3 _ rfl]
+
+theorem bvalid_congr {s s' : WaveState cfg} {R V : Nat} (hB : Buf.bres s R = Buf.bres s' R)
+    (hV : (Reg.v V).Agree s s') (c : Nat) : Buf.bvalid s R V c = Buf.bvalid s' R V c := by
+  funext l
+  simp only [Buf.bvalid, hB, hV _ ⟨l, rfl⟩]
+
+theorem baddr_congr {s s' : WaveState cfg} {R V : Nat} (hB : Buf.bres s R = Buf.bres s' R)
+    (hV : (Reg.v V).Agree s s') (c : Nat) : Buf.baddr s R V c = Buf.baddr s' R V c := by
+  funext l
+  simp only [Buf.baddr, hB, hV _ ⟨l, rfl⟩]
 
 /-! ## The five properties -/
 
@@ -359,6 +389,18 @@ theorem _root_.RjLLVM.Gen.Target.TI.ws_dep (i : TI) {s s' : WaveState cfg} {M M'
     rw [← execOf_congr he, ← laneAddrs_congr hS hS1 hV]
     refine vWrites_congr _ _ _ fun l hl hE => wordOf_congr fun j hj => hm _ ?_
     exact ⟨l, List.mem_range.1 hl, hE, by omega, by omega⟩
+  | bload n D V R c =>
+    have hB : Buf.bres s R = Buf.bres s' R := bres_congr (hr _ (by simp [TI.rd]))
+      (hr _ (by simp [TI.rd])) (hr _ (by simp [TI.rd])) (hr _ (by simp [TI.rd]))
+    have hV : (Reg.v V).Agree s s' := hr _ (by simp [TI.rd])
+    simp only [TI.ws, Buf.bloadW]
+    rw [← bvalid_congr hB hV c, ← baddr_congr hB hV c]
+    refine vWrites_congr _ _ _ fun l hl _ => ?_
+    split
+    · rename_i hv
+      exact wordOf_congr fun j hj => hm _ ⟨l, List.mem_range.1 hl, hv, by omega, by omega⟩
+    · rfl
+  | bstore => rfl
 
 /-- **2. Dependence**: every cell other than the PC after the step depends only on its own value
 before, the registers of `TI.rd` and the bytes of `TI.mrd`. -/
@@ -376,6 +418,11 @@ theorem _root_.RjLLVM.Gen.Target.TI.mem_frame (i : TI) (s : WaveState cfg) (M : 
     refine foldl_laneWrite_frame _ _ _ _ _ _ fun l hl hc => ha ?_
     rw [RjIsa.Verify.MachineMem.mem_lanesOf, BitVec.testBit_toNat] at hl
     exact ⟨l, hl.1, hl.2, hc⟩
+  | bstore n V R S c =>
+    simp only [TI.mem, lstoreMem]
+    refine foldl_laneWrite_frame _ _ _ _ _ _ fun l hl hc => ha ?_
+    obtain ⟨hl32, hv⟩ := Buf.mem_lanesOf_bmask.1 hl
+    exact ⟨l, hl32, hv, hc⟩
   | _ => rfl
 
 /-- **4. Memory dependence**: the bytes after the step depend only on the bytes before and the
@@ -394,6 +441,16 @@ theorem _root_.RjLLVM.Gen.Target.TI.mem_dep (i : TI) {s s' : WaveState cfg} (hr 
     refine foldl_laneWrite_congr _ _ (fun l j hj => ?_) _ _
     have : R + j / 4 = R := by rw [Nat.div_eq_of_lt (by omega)]; rfl
     simp only [laneByte, this, hR _ ⟨l, rfl⟩]
+  | bstore n V R S c =>
+    have hB : Buf.bres s R = Buf.bres s' R := bres_congr (hr _ (by simp [TI.rd]))
+      (hr _ (by simp [TI.rd])) (hr _ (by simp [TI.rd])) (hr _ (by simp [TI.rd]))
+    have hV : (Reg.v V).Agree s s' := hr _ (by simp [TI.rd])
+    have hS : (Reg.v S).Agree s s' := hr _ (by simp [TI.rd])
+    simp only [TI.mem, lstoreMem, Buf.bmask]
+    rw [bvalid_congr hB hV c, baddr_congr hB hV c]
+    refine foldl_laneWrite_congr _ _ (fun l j hj => ?_) _ _
+    have : S + j / 4 = S := by rw [Nat.div_eq_of_lt (by omega)]; rfl
+    simp only [laneByte, this, hS _ ⟨l, rfl⟩]
   | _ => rfl
 
 /-- **5. Footprints**: `TI.mrd` and `TI.mwr` depend only on the registers of `TI.rd`. -/
@@ -422,6 +479,20 @@ theorem _root_.RjLLVM.Gen.Target.TI.foot_dep (i : TI) {s s' : WaveState cfg} (hr
     refine ⟨rfl, ?_⟩
     funext a
     simp only [TI.mwr, execOf_congr he, laneAddrs_congr hS hS1 hV]
+  | bload n D V R c =>
+    have hB : Buf.bres s R = Buf.bres s' R := bres_congr (hr _ (by simp [TI.rd]))
+      (hr _ (by simp [TI.rd])) (hr _ (by simp [TI.rd])) (hr _ (by simp [TI.rd]))
+    have hV : (Reg.v V).Agree s s' := hr _ (by simp [TI.rd])
+    refine ⟨?_, rfl⟩
+    funext a
+    simp only [TI.mrd, bvalid_congr hB hV c, baddr_congr hB hV c]
+  | bstore n V R S c =>
+    have hB : Buf.bres s R = Buf.bres s' R := bres_congr (hr _ (by simp [TI.rd]))
+      (hr _ (by simp [TI.rd])) (hr _ (by simp [TI.rd])) (hr _ (by simp [TI.rd]))
+    have hV : (Reg.v V).Agree s s' := hr _ (by simp [TI.rd])
+    refine ⟨rfl, ?_⟩
+    funext a
+    simp only [TI.mwr, bvalid_congr hB hV c, baddr_congr hB hV c]
   | _ => exact ⟨rfl, rfl⟩
 
 /-- The summary of a body instruction is sound for its step (`TI.wave`, `TI.mem`). -/
@@ -522,6 +593,10 @@ def classifyX (d : Decode.Cdna5.DecodedInst) (n : Nat) : Option Op :=
   | 159 => some .endpgm
   | 151 => some .codeEnd
   | 1602 => if F.saddr + 1 < sgprTop then some (.prefetch F.vaddr F.saddr) else none
+  -- `buffer_load_b32`, `buffer_store_b32`: no row in the table (no buffer operation in the
+  -- asynchronous model of lean-rj-isa).
+  | 1393 => none
+  | 1399 => none
   | 2 =>
     let D := (Cdna5.opnd i.dsts 0).ev
     let o := Cdna5.opnd i.srcs 0
@@ -607,7 +682,8 @@ def Op.rd : Op → List Reg
   | .ti t =>
     match t with
     | .vbin (.s _) .. => t.rd
-    | .vmov .. | .vbin .. | .vtern .. | .lload .. | .lstore .. => t.rd ++ [.mode]
+    | .vmov .. | .vbin .. | .vtern .. | .lload .. | .lstore .. | .bload .. | .bstore .. =>
+      t.rd ++ [.mode]
     | _ => t.rd
   | .prefetch V S => [.exec, .s S, .s (S + 1), .v V, .mode]
   | _ => []

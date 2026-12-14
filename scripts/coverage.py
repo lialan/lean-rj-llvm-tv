@@ -171,6 +171,41 @@ MEM_OPS = [
                                    "  %r = add i64 %xe, %ye"),
 ]
 
+# Buffer forms (raw buffer intrinsics through a buffer resource `ptr addrspace(8) %ra`, and a
+# fat pointer `ptr addrspace(7)`): (name, extra lines before the body, body). `%x` is a buffer
+# load, `%y = b[i]`, `%r` the stored value. The `bstore` forms store `%r` through `%ra` instead of
+# `out` (`buf_kernel_text`).
+BUF_LD = "call i32 @llvm.amdgcn.raw.ptr.buffer.load.i32(ptr addrspace(8) %ra"
+BUF_OPS = [
+    ("buf_ld", f"%vo = shl i32 %i, 2\n  %x = {BUF_LD}, i32 %vo, i32 0, i32 0)", "%r = add i32 %x, %y"),
+    ("buf_ld_c16_nuw", "%v4 = shl nuw nsw i32 %i, 2\n  %vo = add nuw nsw i32 %v4, 16\n"
+     f"  %x = {BUF_LD}, i32 %vo, i32 0, i32 0)", "%r = xor i32 %x, %y"),
+    ("buf_ld_c16", "%v4 = shl i32 %i, 2\n  %vo = add i32 %v4, 16\n"
+     f"  %x = {BUF_LD}, i32 %vo, i32 0, i32 0)", "%r = xor i32 %x, %y"),
+    ("buf_ld_c124_nuw", "%v4 = shl nuw nsw i32 %i, 2\n  %vo = add nuw nsw i32 %v4, 124\n"
+     f"  %x = {BUF_LD}, i32 %vo, i32 0, i32 0)", "%r = add i32 %x, %y"),
+    ("buf_ld_soff_c", f"%vo = shl i32 %i, 2\n  %x = {BUF_LD}, i32 %vo, i32 16, i32 0)",
+     "%r = add i32 %x, %y"),
+    ("buf_ld_soff_s", f"%vo = shl i32 %i, 2\n  %x = {BUF_LD}, i32 %vo, i32 %s, i32 0)",
+     "%r = add i32 %x, %y"),
+    ("buf_ld_glc", f"%vo = shl i32 %i, 2\n  %x = {BUF_LD}, i32 %vo, i32 0, i32 1)",
+     "%r = add i32 %x, %y"),
+    ("buf_ld_neighbor", f"%vo = shl i32 %i, 3\n  %x = {BUF_LD}, i32 %vo, i32 0, i32 0)",
+     "%r = add i32 %x, %y"),
+    ("buf_ld_uniform", f"%x = {BUF_LD}, i32 0, i32 0, i32 0)", "%r = add i32 %x, %y"),
+    ("buf_ld_struct", "%x = call i32 @llvm.amdgcn.struct.ptr.buffer.load.i32(ptr addrspace(8) %ra,"
+     " i32 %i, i32 0, i32 0, i32 0)", "%r = add i32 %x, %y"),
+    ("buf_fat_ld", "%fp = addrspacecast ptr addrspace(8) %ra to ptr addrspace(7)\n"
+     "  %pf = getelementptr i32, ptr addrspace(7) %fp, i32 %i\n  %x = load i32, ptr addrspace(7) %pf",
+     "%r = add i32 %x, %y"),
+    ("buf_st", f"%vo = shl i32 %i, 2\n  %x = {BUF_LD}, i32 %vo, i32 0, i32 0)",
+     "%r = sub i32 %x, %y\n  bstore"),
+    ("buf_st_only", "%vo = shl i32 %i, 2\n  %x = load i32, ptr addrspace(1) %pa",
+     "%r = mul i32 %x, %y\n  bstore"),
+    ("buf_st_c16_nuw", "%v4 = shl nuw nsw i32 %i, 2\n  %vo = add nuw nsw i32 %v4, 16\n"
+     "  %x = load i32, ptr addrspace(1) %pa", "%r = add i32 %x, %y\n  bstore"),
+]
+
 INTRINSICS = ["smin", "smax", "umin", "umax"]
 
 
@@ -202,9 +237,48 @@ entry:
 '''
 
 
+def buf_kernel_text(name, pre, body):
+    """A buffer form of `BUF_OPS`: `out[i] = %r`, or with `bstore` in the body, the raw buffer store
+    of `%r` at `%vo` through `%ra` (no `out`)."""
+    store = "bstore" in body
+    body = body.replace("\n  bstore", "")
+    decls = ["declare i32 @llvm.amdgcn.workitem.id.x()",
+             "declare i32 @llvm.amdgcn.raw.ptr.buffer.load.i32(ptr addrspace(8), i32, i32, i32 immarg)",
+             "declare i32 @llvm.amdgcn.struct.ptr.buffer.load.i32(ptr addrspace(8), i32, i32, i32, "
+             "i32 immarg)",
+             "declare void @llvm.amdgcn.raw.ptr.buffer.store.i32(i32, ptr addrspace(8), i32, i32, "
+             "i32 immarg)"]
+    if store:
+        params = ("ptr addrspace(8) %ra, ptr addrspace(1) noalias readonly %a,\n"
+                  "    ptr addrspace(1) noalias readonly %b, i32 %s")
+        tail = "call void @llvm.amdgcn.raw.ptr.buffer.store.i32(i32 %r, ptr addrspace(8) %ra, i32 %vo, i32 0, i32 0)"
+    else:
+        params = ("ptr addrspace(1) noalias %out, ptr addrspace(8) %ra,\n"
+                  "    ptr addrspace(1) noalias readonly %b, i32 %s")
+        tail = "%po = getelementptr i32, ptr addrspace(1) %out, i32 %i\n  store i32 %r, ptr addrspace(1) %po"
+    pa = "%pa = getelementptr i32, ptr addrspace(1) %a, i32 %i\n  " if store else ""
+    return f'''target datalayout = "{DL}"
+target triple = "amdgcn-amd-amdhsa"
+
+{chr(10).join(decls)}
+
+define amdgpu_kernel void @{name}({params}) {{
+entry:
+  %i = call i32 @llvm.amdgcn.workitem.id.x()
+  {pa}%pb = getelementptr i32, ptr addrspace(1) %b, i32 %i
+  {pre}
+  %y = load i32, ptr addrspace(1) %pb
+  {body}
+  {tail}
+  ret void
+}}
+'''
+
+
 def corpus():
     out = [(f"k_{n}", kernel_text(f"k_{n}", b)) for n, b in I32_OPS]
     out += [(f"k_{n}", kernel_text(f"k_{n}", b, ta, to)) for n, ta, to, b in MEM_OPS]
+    out += [(f"k_{n}", buf_kernel_text(f"k_{n}", pre, b)) for n, pre, b in BUF_OPS]
     return out
 
 

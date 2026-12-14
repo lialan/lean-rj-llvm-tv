@@ -631,6 +631,8 @@ control-flow class (cfTgtAnalyze; docs/support.md)"), true)
 all-zero input (oblsSatB fails): the certificate cannot show that the contract with the \
 precondition pre has an input; the obligations: \
 {"; ".intercalate (cm.obls.map (oblText k.paramNames))}"), true)
+    if p == .checkedAsync && hasBufOp r.prog then
+      throw (.unknown (.openObligation bufAsyncWhy), true)
     if p == .checkedAsync && !RjLLVM.Timing.Async.asyncOkB code asyncK0 r.prog then
       throw (.unknown (.openObligation "profile checked-async: timing check: asyncOkB of the \
 kernel text fails (the waits, the scoreboard or the decoded body; docs/timing.md)"), true)

@@ -11,8 +11,10 @@ instruction (`compatTI t e`). This module proves the check once for every instru
 ## The classes
 
 `tiClasses` lists each class that `classify` (`RjLLVM.Gen.Target.Analyze`) accepts, with the kind
-(`TI.kind`) of the `TI` that it gives. `classify_clsOk`: `classify` gives a `TI` only for these
-pairs. `table_fits` (by `decide`): the timing-table row of each class has the columns of its
+(`TI.kind`) of the `TI` that it gives, except the buffer classes 1393 and 1399
+(`buffer_load_b32`, `buffer_store_b32`), which have no row: `classifyX` refuses them
+(`classifyX_nobuf`). `classify_clsOk`: outside the buffer classes, `classify` gives a `TI` only
+for these pairs. `table_fits` (by `decide`): the timing-table row of each class has the columns of its
 kind (`kindFit`): no `s_endpgm`; an ALU class has no request; a load has a request, reads memory
 and writes its registers at the completion; a store has a request and writes memory.
 
@@ -81,10 +83,12 @@ theorem bind_alu {α : Type} {o : Option α} {f : α → Option TI} {t : TI}
 
 /-- **`classify` gives a `TI` only for the pairs of `tiClasses`.** -/
 theorem classify_clsOk {d : Decode.Cdna5.DecodedInst} {n : Nat} {t : TI}
-    (h : classify d n = some t) : t.clsOk d.cls = true := by
+    (h : classify d n = some t) (hb : d.cls ≠ 1393 ∧ d.cls ≠ 1399) : t.clsOk d.cls = true := by
   unfold classify at h
   split at h
-  case h_57 =>
+  case h_57 => rename_i hc; exact absurd hc hb.1
+  case h_58 => rename_i hc; exact absurd hc hb.2
+  case h_59 =>
     simp only at h
     cases hcnt : smemCnt d.cls with
     | none => simp [hcnt] at h
@@ -197,10 +201,10 @@ theorem compat_of_row {d : DI} {t : TI} {e : Eff} (hop : ∀ c, d.op ≠ .waitUn
 for a decoded instruction and the table gives the effect `e` of the `DI` of its class with the
 operation `.ti t`, then `compatTI t e`. -/
 theorem compat_classify {dec : Decode.Cdna5.DecodedInst} {n : Nat} {t : TI}
-    (hc : classify dec n = some t) (k imm : Nat) {e : Eff}
+    (hc : classify dec n = some t) (hb : dec.cls ≠ 1393 ∧ dec.cls ≠ 1399) (k imm : Nat) {e : Eff}
     (he : effOf ⟨k, dec.cls, n, imm, .ti t⟩ = some e) : compatTI t e = true :=
   compat_of_row (d := ⟨k, dec.cls, n, imm, .ti t⟩) (fun _ h => by cases h)
-    (t.rd_sub_op) (fun _ h => h) (fun _ hr => fit_of_clsOk (classify_clsOk hc) hr) he
+    (t.rd_sub_op) (fun _ h => h) (fun _ hr => fit_of_clsOk (classify_clsOk hc hb) hr) he
 
 /-- The same for a `DI` whose class can give its operation. -/
 theorem compat_of_clsOk {d : DI} {t : TI} {e : Eff} (hop : d.op = .ti t)
@@ -223,6 +227,12 @@ theorem classifyX_ti {dec : Decode.Cdna5.DecodedInst} {n : Nat} {t : TI}
   split at h
   all_goals (try simp only at h); (repeat' (split at h)) <;> simp_all
 
+/-- `classifyX` gives no operation of the buffer classes 1393 and 1399. -/
+theorem classifyX_nobuf {dec : Decode.Cdna5.DecodedInst} {n : Nat} {op : Op}
+    (h : classifyX dec n = some op) : dec.cls ≠ 1393 ∧ dec.cls ≠ 1399 := by
+  unfold classifyX at h
+  split at h <;> simp_all
+
 /-- `classifyX` gives `waitX` only for class 173. -/
 theorem classifyX_waitX {dec : Decode.Cdna5.DecodedInst} {n i : Nat}
     (h : classifyX dec n = some (.waitX i)) : dec.cls = 173 := by
@@ -235,7 +245,7 @@ theorem classifyX_wf {dec : Decode.Cdna5.DecodedInst} {n : Nat} {op : Op}
   refine ⟨fun t ht => ?_, fun i hi => ?_⟩
   · simp only at ht
     subst ht
-    exact classify_clsOk (classifyX_ti h)
+    exact classify_clsOk (classifyX_ti h) (classifyX_nobuf h)
   · simp only at hi ⊢
     subst hi
     exact classifyX_waitX h

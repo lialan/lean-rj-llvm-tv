@@ -385,6 +385,7 @@ def CState.stepTI (ps : List Param) (A : CState) : TI → Option CState
         (ptrAtC ps A S).map fun p => { A with out := some (p, A.vg R) }
       else none
     | _, _ => none
+  | .bload .. | .bstore .. => none
 
 /-- The items a taken branch may skip: they write only the lanes of EXEC. -/
 def CI.inert : CI → Bool

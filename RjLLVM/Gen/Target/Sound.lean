@@ -63,6 +63,18 @@ def VSharpOk (ps : List Param) (M : Bytes) (s : WaveState cfg) : Prop :=
     wordOf M ((kernAddr s).toNat + kargOff ps k + 8) = 1 ∧
     wordOf M ((kernAddr s).toNat + kargOff ps k + 12) = 0
 
+/-- `VSharpOk` holds without buffer resource parameters. -/
+theorem vsharpOk_of_noRsrc {ps : List Param} (h : ps.all (fun p => !p.isRsrc) = true) (M : Bytes)
+    (s : WaveState cfg) : VSharpOk ps M s := by
+  intro k hk
+  unfold isRsrcAt at hk
+  rcases hp : ps[k]? with _ | p
+  · simp [hp] at hk
+  · have hm : p ∈ ps := List.mem_of_getElem? hp
+    have := List.all_eq_true.1 h p hm
+    simp [hp] at hk
+    simp [hk] at this
+
 /-! ## The relation -/
 
 /-- The value `v` of an SGPR meets its abstract value. -/

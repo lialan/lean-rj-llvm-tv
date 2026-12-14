@@ -213,7 +213,7 @@ theorem ew_tgt_trace_entry {r : TgtResult}
     rw [RjLLVM.Fill.prologueWave_vgpr0, s0E_readCell]
     exact hE.v0 l hl
   have hB : Bnd sp.params st.cu.mem.vm.layout M s0 A := by
-    refine ⟨?_, fun p hp => ?_, fun p e he => ?_⟩
+    refine ⟨?_, fun p hp => ?_, fun p e he => ?_, ?_, ?_⟩
     · show AccessOk _ ⟨.read, RjLLVM.Fill.kernAddr (RjLLVM.Fill.prologueWave _), _⟩
       rw [RjLLVM.Fill.kernAddr_prologueWave, hkm]
       exact abiEntry_kargAcc hE inp hkr
@@ -224,6 +224,13 @@ theorem ew_tgt_trace_entry {r : TgtResult}
       obtain ⟨rfl, -⟩ := he
       rw [hout, hP _ hptr]
       exact abiEntry_bufAcc hc hE hptr .write (.inr rfl)
+    · show execOf (RjLLVM.Fill.prologueWave _) = _
+      rw [RjLLVM.Fill.execOf_prologueWave, s0E_exec hE inp]
+    · have := s0E_vsharp hc hE inp
+      simp only [VSharpOk] at this ⊢
+      rw [show RjLLVM.Fill.kernAddr s0 = RjLLVM.Fill.kernAddr (s0E st inp) from
+        RjLLVM.Fill.kernAddr_prologueWave _]
+      exact this
   obtain ⟨hT, -⟩ := run_sound (L := st.cu.mem.vm.layout) hex r.prog hA (rel_init sp.params M hv) hB
   have hroom : (({} : WaitCounters).kmcnt.toNat < 30 ∧ ({} : WaitCounters).lgkmcnt.toNat < 62 ∧
       ({} : WaitCounters).vmcnt.toNat < 63 ∧ ({} : WaitCounters).vscnt.toNat < 63) := by decide

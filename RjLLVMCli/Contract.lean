@@ -18,7 +18,9 @@ Fields (all checked when present):
   at most the grid dimension;
 * `args`: array of objects with distinct `name`s and a `kind`. A `global_buffer` has a positive
   `size_bytes`, an `align` that is a power of two, and a `no_overlap` list of `code_object`,
-  `kernarg` or other buffer names (not its own name);
+  `kernarg` or other buffer names (not its own name). A `buffer_resource` (`ptr addrspace(8)`) is
+  a buffer seen through its V#: the same fields and a `descriptor` object with a positive
+  `num_records`;
 * `pairwise_disjoint`: names of distinct buffers whose sizes fit together in 2^64 bytes;
 * `no_concurrent_writers`, `no_volatile_atomic_barrier_lds`: booleans;
 * `pre`: the definedness obligations (`RjLLVMCli.Obl`): an array of objects with a string
@@ -98,7 +100,16 @@ def checkContract (j : Json) : Except InvalidReason String := do
       names := names ++ [name]
       let some kindJ := field? arg "kind" | throw (.malformed s!"argument {name} has no kind")
       let .ok kind := kindJ.getStr? | throw (.malformed s!"argument {name}: kind is not a string")
-      if kind == "global_buffer" then
+      if kind == "buffer_resource" then
+        let some dj := field? arg "descriptor" |
+          throw (.malformed s!"buffer resource {name} has no descriptor")
+        let some nr := field? dj "num_records" |
+          throw (.malformed s!"buffer resource {name}: the descriptor has no num_records")
+        match natOf? nr with
+        | .ok 0 => unsat s!"buffer resource {name}: num_records is 0"
+        | .ok _ => pure ()
+        | .error _ => bad s!"buffer resource {name}: num_records is not a natural number"
+      if kind == "global_buffer" || kind == "buffer_resource" then
         let size ← match (field? arg "size_bytes").map (natOf? ·) with
           | (none : Option (Except String Nat)) => throw (.contractUnsat s!"buffer {name} has no size_bytes")
           | some (Except.error _) => throw (.malformed s!"buffer {name}: size_bytes is not a natural number")

@@ -55,6 +55,7 @@ StrictExamples,AsyncExamples}`) stays in the repository. `lake build RjLLVMElf` 
 | `udiv` by zero, `br` on poison | UB, not `Defined` | `RjLLVMTest/Poison.lean` |
 | `freeze` of a non-poison value | the value | `RjLLVMTest/Poison.lean` |
 | `freeze` of poison | oracle choice: outside the deterministic proof route | UNKNOWN |
+| `llvm.amdgcn.raw.ptr.buffer.load.i32`, `llvm.amdgcn.raw.ptr.buffer.store.i32` through a `ptr addrspace(8)` | supported with `SemanticsConfig.amdgpuBuffers` (lean-nano-llvm `AmdgpuRsrc`, `amdgpuBufferLoad`, `amdgpuBufferStore`) | the V# fields (base, `num_records`, stride, swizzle, `OOB_SELECT`, type) are decoded from the 128-bit resource; an access with `voffset + soffset + 4 > num_records` (raw buffer, stride 0) loads 0 and drops the store; `aux` other than 0, struct buffers and fat pointers (`ptr addrspace(7)`): static error or UNKNOWN |
 | other `llvm.amdgcn.*` | UNKNOWN | static error in the interpreter |
 
 ### Parser fidelity
@@ -83,6 +84,7 @@ The parser runs at elaboration time (`ll_def%`); the kernel does not re-check it
 | `s_wait_loadcnt`, `s_clause` | yes | yes | yes (`Add3Insts`) |
 | `s_endpgm` | yes | yes | yes (`FillEdges`: the halt) |
 | `s_wait_xcnt` | yes | yes | yes (`instOk_empty`: the generated body is empty; only in `add3_i32_O0`) |
+| `buffer_load_b32 vD, vV, s[R:R+3], null offen offset:c`, `buffer_store_b32 vS, vV, s[R:R+3], null offen offset:c` (classes 1393, 1399) | yes | yes | yes (`RjLLVM/Gen/Target/BLoad.lean`: `machine_step_bload`, `machine_step_bstore`; the lane address `base + c + v[V][l]` and the range rule `c + 4 + v[V][l] ≤ num_records` of lean-rj-isa's `Vbuffer` path, the V# from `decodeResource` of s[R:R+3]) |
 
 ## Generated certificates: the elementwise class
 
@@ -212,6 +214,48 @@ target side (`cfTgtAnalyze`). The straight-line shapes inside it:
   that write one VGPR (`CI.keepsScc`). Not covered (UNKNOWN): a zero-trip guard around the loop, more
   than one accumulator, nested loops, a second loop that reads the first fold.
 
+**Buffer resources** (`Param.rsrc`; fixtures `bufld_i32`, `bufcopy_i32`, `bufslsr_i32` and
+their `_gisel` variants, `llc -O3 -global-isel=0/1`). Inside the straight-line class and the class
+with obligations:
+
+* Source: a parameter `ptr addrspace(8)` (attributes `nofree`, `readonly`/`writeonly`,
+  `captures(none)`, `noalias`, `noundef`); `[tail] call i32 @llvm.amdgcn.raw.ptr.buffer.load.i32(
+  ptr addrspace(8) %r, i32 vo, i32 so, i32 0)` and `[tail] call void
+  @llvm.amdgcn.raw.ptr.buffer.store.i32(i32 v, ptr addrspace(8) %r, i32 vo, i32 so, i32 0)`, where
+  `vo` evaluates to `4 * l + d` on each work-item `l` (for example `shl nuw nsw i32 %i, 2` and
+  `add nuw nsw i32 %off, 16`: the analysis proves these flags itself) and `so` is a constant, with
+  `c = d + so` a multiple of 4 below 128. A load gives `LExpr.bld k c`: word `l + c / 4` of the
+  buffer when `4 * l + c + 4 ≤ 128`, else `0`. The store is the kernel's one store, at `c = 0`
+  (the work-item's own word). A load of the stored buffer must be at `c = 0` (`bldOk`).
+* Target: `buffer_load_b32`/`buffer_store_b32` with `offen`, SOFFSET `null`, no `idxen`, the
+  immediate offset `c` (the SLSR shape: `voffset = 4 * i + 16` folds into `offset:16`), the V# in
+  four SGPRs loaded from the kernarg (`s_load_b128`/`b256`). The SGPR state must hold the V# of the
+  same parameter (`rsrcAt`); the VGPR offset must be `4 * lane + d`.
+* Rejected (UNKNOWN): an SGPR or inline-constant SOFFSET on the machine (llc puts a nonzero
+  constant `soffset` in an SGPR: `k_buf_ld_soff_c` of `scripts/coverage.py`), `idxen`, struct
+  buffers, `aux ≠ 0` (glc/slc/dlc/swz), fat pointers (`addrspacecast` to `ptr addrspace(7)`), a
+  uniform or non-unit-stride offset, a store at `c ≠ 0`, a load and a store through the same
+  resource (the access permission is read or write per buffer), `llc -O0` (the V# goes through
+  VGPR copies).
+* Level 2 (`checked-async`): UNKNOWN before Lean. The timing table has no row for classes 1393
+  and 1399: the asynchronous model of lean-rj-isa (`RjIsa.Logic.Cdna5.AsyncOps`) has no buffer
+  operation and no schedule theorem for one (`docs/timing.md`).
+
+**The descriptor contract** (trust boundary of the buffer class). The contract argument of a
+buffer resource has `kind: buffer_resource`, `size_bytes = 128` and a `descriptor` object:
+`layout: gfx1250`, `num_records = 128`, `stride = 0`, `swizzle = false`, `oob_select = 0`,
+`type = 0`, `base`: the buffer's address, below `2^57`. `rjtv prove` gives INVALID INPUT for
+`num_records = 0` or a missing descriptor, UNKNOWN for any other contract than the canonical one.
+The claim assumes, as part of `AbiEntry` and `EWLaunchContract`: the kernarg holds the 16 bytes
+of the V# `rsrcVal (bases k)` (`kargRsrc`), the buffer of 128 bytes at `bases k` with `bases k +
+128 ≤ 2^57` (`rsrc57`), disjoint from the other buffers, the code and the kernarg page. Both
+sides read the V# from these bytes; the source decodes it with lean-nano-llvm's `AmdgpuRsrc`
+(`RjLLVM.Gen.Source.rsrc_ofPtr`), the machine with lean-rj-isa's `decodeResource`. So the
+out-of-range rule (a load past `num_records` reads 0, a store past it is dropped) is proved on
+both sides, not assumed: in `bufslsr_i32` lanes 28 to 31 read out of range. Not covered: other
+descriptors (a `num_records` other than the buffer size, a nonzero stride, swizzle,
+`OOB_SELECT ≠ 0`), a V# that the kernel computes, and the cache and coherence bits.
+
 ### Kernel classes of `rjtv prove` (claim version 4)
 
 `RjLLVM.CheckedModule.check` (`rjtv contract`, `prove`, `gen`, `replay --strict`, `revalidate`,
@@ -226,10 +270,13 @@ target side (`cfTgtAnalyze`). The straight-line shapes inside it:
 * An instruction flag is accepted only in the class whose analysis handles it
   (`AttrPolicy.Obligation.flagClass`): `icmp samesign` in the control-flow class
   (`cfSrcAnalyze` accepts it only when both operands are non-negative), `nsw`, `nuw`, `exact`,
-  `disjoint` in the class with obligations and in the control-flow class (`cfSrcAnalyze`
-  accepts the obligation of such a flag only on ground operands, and checks that it holds:
-  `Obl.groundOk`, for example `add nuw nsw` on a loop counter). In the straight-line class the
-  flag gives UNKNOWN (unsupported).
+  `disjoint` in every class: in the class with obligations and in the control-flow class
+  (`cfSrcAnalyze` accepts the obligation of such a flag only on ground operands, and checks that it
+  holds:
+  `Obl.groundOk`, for example `add nuw nsw` on a loop counter). In the straight-line class
+  (`srcAnalyze`: `srcAnalyzeX` with no obligation left) the analysis proves the obligation of the
+  flag itself, for example `shl nuw nsw` of the work-item ID by 2 (the byte offset of a buffer
+  access); a flag whose obligation it cannot prove puts the kernel in the class with obligations.
 * The obligations of the class with obligations are the precondition of the contract
   (`ContractDesc.pre`, `ContractDesc.ofSpecX`). `rjtv contract` writes them in the field `pre`
   (`docs/certificates.md`); `rjtv prove` gives INVALID INPUT if the contract does not state
@@ -260,6 +307,8 @@ instruction-sequence level (`RjLLVM/Gen/SeqExamples.lean`, generated by
 * Launch: one workgroup of 32 work-items, one wave32, the device `DeviceConfig.mi455x`.
 * The memory system completes every access (the launch's access script).
 * No concurrent writer or observer of the buffers.
+* A buffer resource argument is the V# of the contract's descriptor for a 128-byte buffer below
+  `2^57` (`kargRsrc`, `rsrc57`; "The descriptor contract" above).
 * Memory timing: in the model a `global_load` or `global_store` of a wave32 request completes in
   the machine step that issues it (the counter goes up and down in that step, the bytes or the
   VGPR lanes change at issue). The `s_wait_*` instructions are therefore already satisfied when

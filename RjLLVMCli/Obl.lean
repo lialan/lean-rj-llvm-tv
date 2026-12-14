@@ -134,6 +134,7 @@ partial def LExpr.ofSX? : SX → Option LExpr
   | .list [.atom ".shlv", a, b] => do pure (.shlv (← LExpr.ofSX? a) (← LExpr.ofSX? b))
   | .list [.atom ".lshrv", a, b] => do pure (.lshrv (← LExpr.ofSX? a) (← LExpr.ofSX? b))
   | .list [.atom ".ashrv", a, b] => do pure (.ashrv (← LExpr.ofSX? a) (← LExpr.ofSX? b))
+  | .list [.atom ".bld", k, c] => do pure (.bld (← sxNat? k) (← sxNat? c))
   | _ => none
 
 def IntBinaryOp.ofSX? : SX → Option IntBinaryOp
@@ -199,6 +200,7 @@ def LExpr.text (names : List String) : LExpr → String
   | .shlv a b => s!"({LExpr.text names a} << {LExpr.text names b})"
   | .lshrv a b => s!"({LExpr.text names a} >>u {LExpr.text names b})"
   | .ashrv a b => s!"({LExpr.text names a} >>s {LExpr.text names b})"
+  | .bld k c => s!"buffer_load({(names[k]?).getD s!"p{k}"}, 4 * l + {c})"
 
 /-- The overflow condition of the flags `nuw`, `nsw`. -/
 def ovfText (nuw nsw : Bool) : String :=

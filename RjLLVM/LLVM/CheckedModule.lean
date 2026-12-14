@@ -103,25 +103,44 @@ def envOk (fns : AssocMap FunctionId Definition) (decls : AssocMap FunctionId De
       | some d => widDeclOk d
       | none => false)
 
+/-- The names of the raw buffer intrinsics (`SInstr.bload`, `SInstr.bstore`), as text. -/
+def bufTexts : List String :=
+  ["llvm.amdgcn.raw.ptr.buffer.load.i32", "llvm.amdgcn.raw.ptr.buffer.store.i32"]
+
 /-- The names of `libNames`, as text. -/
 def libTexts : List String :=
-  [MM.smin.name, MM.smax.name, MM.umin.name, MM.umax.name, "llvm.abs.i32"]
+  [MM.smin.name, MM.smax.name, MM.umin.name, MM.umax.name, "llvm.abs.i32"] ++ bufTexts
 
 /-- The parameter types of the intrinsic `name` of `libTexts`, as written and parsed. -/
 def libSig (name : String) : Option (List String × List LlvmType) :=
   if name == "llvm.abs.i32" then some (["i32", "i1"], [.int 32, .int 1])
+  else if name == "llvm.amdgcn.raw.ptr.buffer.load.i32" then
+    some (["ptr addrspace(8)", "i32", "i32", "i32"], [.ptr 8, .int 32, .int 32, .int 32])
+  else if name == "llvm.amdgcn.raw.ptr.buffer.store.i32" then
+    some (["i32", "ptr addrspace(8)", "i32", "i32", "i32"], [.int 32, .ptr 8, .int 32, .int 32, .int 32])
   else if libTexts.contains name then some (["i32", "i32"], [.int 32, .int 32])
   else none
 
+/-- The return type of the intrinsic `name` of `libTexts`, as written and parsed: `void` for the
+buffer store, `i32` otherwise. -/
+def libRet (name : String) : String × LlvmRetType :=
+  if name == "llvm.amdgcn.raw.ptr.buffer.store.i32" then ("void", .void) else ("i32", .ret (.int 32))
+
+/-- The parameter attributes that the parsed declaration of the intrinsic `name` may have: on the
+resource operand of a buffer intrinsic, `readonly` and `captures(none)` (`AttrPolicy` decides each
+attribute as written); none otherwise. -/
+def libArgAttrOk (name : String) (a : ValueAttr) : Bool :=
+  bufTexts.contains name && (a == .readonly || a == .noCapture)
+
 /-- The parsed declaration of the intrinsic `name` of `libTexts`: the intrinsic's type
-(`i32 (i32, i32)` or `i32 (i32, i1)`), the default calling convention, not `nobuiltin` (so
-`libOk` holds when the module does not define the name), no return or parameter attributes (the
-parser drops `immarg`). -/
+(`i32 (i32, i32)`, `i32 (i32, i1)` or the buffer intrinsic's type), the default calling
+convention, not `nobuiltin` (so `libOk` holds when the module does not define the name), no return
+attributes and only the parameter attributes of `libArgAttrOk` (the parser drops `immarg`). -/
 def libDeclOk (name : String) (d : Declaration) : Bool :=
   match libSig name with
   | some (_, tys) =>
-    d.type == .function (.ret (.int 32)) tys false && !d.isNoBuiltin && d.callingConv == "" &&
-      d.retAttrs.isEmpty && d.argAttrs.all (·.isEmpty)
+    d.type == .function (libRet name).2 tys false && !d.isNoBuiltin && d.callingConv == "" &&
+      d.retAttrs.isEmpty && d.argAttrs.all (·.all (libArgAttrOk name))
   | none => false
 
 /-! ## The checked module -/
@@ -246,6 +265,7 @@ def conflict? (as : List String) : Option String := Id.run do
 
 def paramOfText : String → Option Gen.Param
   | "ptr addrspace(1)" => some .ptr
+  | "ptr addrspace(8)" => some .rsrc
   | "i32" => some .i32
   | _ => none
 
@@ -346,7 +366,7 @@ the kernel")
   for p in h.params do
     let some pp := paramOfText p.ty |
       throw (.unsupported s!"line {h.line}: parameter {pidx} has the type {p.ty} (the class has \
-ptr addrspace(1) and i32)")
+ptr addrspace(1), ptr addrspace(8) and i32)")
     let (r, o) ← decideAll h.line s!"parameter %{p.name}" (.kernelParam pidx) p.attrs
     recs := recs ++ r; obls := obls ++ o
     params := params ++ [⟨p.name, pp, p.attrs⟩]
@@ -395,9 +415,9 @@ ptr addrspace(1) and i32)")
     else if let some (tys, _) := libSig dc.name then
       -- An intrinsic of the source analysis, used or not (`envOk` covers every name of
       -- `libNames`).
-      unless dc.retTy == "i32" && dc.params.map (·.ty) == tys do
+      unless dc.retTy == (libRet dc.name).1 && dc.params.map (·.ty) == tys do
         throw (.unsupported s!"line {dc.line}: the declaration of @{dc.name} is not \
-`i32 ({", ".intercalate tys})`")
+`{(libRet dc.name).1} ({", ".intercalate tys})`")
       let (r, o) ← decideAll dc.line s!"@{dc.name}" (.libRet dc.name) dc.pre
       recs := recs ++ r; obls := obls ++ o
       let mut pk := 0
@@ -507,12 +527,11 @@ does not allow: undefined behaviour")
         throw (.unsupported s!"@{kernel} calls a function other than @{widText} and the pure \
 intrinsics of the source analysis")
     | .flagClass op f =>
-      let ok := if f == "samesign" then cls == .cf else cls == .obl || cls == .cf
-      unless ok do
-        throw (.unsupported s!"{op} {f}: the flag is accepted only in the \
-{if f == "samesign" then "control-flow class (cfSrcAnalyze)" else "class with definedness \
-obligations (srcAnalyzeX) and in the control-flow class (cfSrcAnalyze, obligations on ground \
-operands)"}; @{kernel} is in the {cls.name} class")
+      -- In the straight-line class (`srcAnalyze`: `srcAnalyzeX` with no obligation) the analysis
+      -- proves the obligation of every flag (for example `shl nuw nsw` of the work-item ID).
+      if f == "samesign" && cls != .cf then
+        throw (.unsupported s!"{op} {f}: the flag is accepted only in the control-flow class \
+(cfSrcAnalyze); @{kernel} is in the {cls.name} class")
     | .noCall intr =>
       if called.contains s!"llvm.amdgcn.{intr}" then
         throw (.undefined s!"@{kernel} calls llvm.amdgcn.{intr} and has the hint that it does \

@@ -63,10 +63,18 @@ local notation "cfg" => @WaveConfig.gfx1250R RjLLVM.ISA.fillRegs
 
 theorem LExpr.eval_congr {ps : List Param} {ρ ρ' : Env}
     (hb : ∀ k, isPtrAt ps k = true → ρ.buf k = ρ'.buf k)
-    (ha : ∀ i, isI32At ps i = true → ρ.arg i = ρ'.arg i) (hl : ρ.lane = ρ'.lane) :
+    (ha : ∀ i, isI32At ps i = true → ρ.arg i = ρ'.arg i) (hl : ρ.lane = ρ'.lane)
+    (hw : ∀ k, isRsrcAt ps k = true → ∀ j < 32, ρ.bword k j = ρ'.bword k j) :
     ∀ e : LExpr, e.wf ps = true → e.eval ρ = e.eval ρ' := by
   intro e
   induction e with
+  | bld k c =>
+    intro h
+    simp only [LExpr.wf, Bool.and_eq_true, decide_eq_true_eq] at h
+    simp only [LExpr.eval, ← hl]
+    split
+    · rw [hw k h.1.1 _ (by omega)]
+    · rfl
   | buf k => exact fun h => hb k h
   | arg i => exact fun h => ha i h
   | lane => exact fun _ => hl
@@ -103,21 +111,35 @@ theorem lt_of_isI32At {ps : List Param} {k : Nat} (h : isI32At ps k = true) : k 
   · simp [hk] at h
   · exact (List.getElem?_eq_some_iff.mp hk).1
 
-theorem ptr_of_isPtrAt {ps : List Param} {k : Nat} (h : isPtrAt ps k = true) : ps[k]? = some .ptr := by
+theorem ptr_of_isPtrAt {ps : List Param} {k : Nat} (h : isPtrAt ps k = true) :
+    ps[k]? = some .ptr ∨ ps[k]? = some .rsrc := by
   unfold isPtrAt at h
   rcases hk : ps[k]? with _ | p
   · simp [hk] at h
   · cases p
-    · rfl
+    · exact .inl rfl
     · simp [hk, Param.isPtr] at h
+    · exact .inr rfl
 
 theorem i32_of_isI32At {ps : List Param} {k : Nat} (h : isI32At ps k = true) : ps[k]? = some .i32 := by
   unfold isI32At at h
   rcases hk : ps[k]? with _ | p
   · simp [hk] at h
-  · cases p
-    · simp [hk, Param.isPtr] at h
-    · rfl
+  · cases p <;> simp_all
+
+theorem rsrc_of_isRsrcAt {ps : List Param} {k : Nat} (h : isRsrcAt ps k = true) :
+    ps[k]? = some .rsrc := by
+  unfold isRsrcAt at h
+  rcases hk : ps[k]? with _ | p
+  · simp [hk] at h
+  · cases p <;> simp_all [Param.isRsrc]
+
+theorem lt_of_isRsrcAt {ps : List Param} {k : Nat} (h : isRsrcAt ps k = true) : k < ps.length :=
+  (List.getElem?_eq_some_iff.mp (rsrc_of_isRsrcAt h)).1
+
+theorem isPtrAt_of_isRsrcAt {ps : List Param} {k : Nat} (h : isRsrcAt ps k = true) :
+    isPtrAt ps k = true := by
+  simp [isPtrAt, rsrc_of_isRsrcAt h, Param.isPtr]
 
 theorem kargOffsets_some {ps : List Param} {k : Nat} (hk : k < ps.length) :
     (kargOffsets ps)[k]? = some (kargOff ps k) := by
@@ -147,6 +169,24 @@ theorem ptr_of_bytes {m : Backing} {a A : Nat} (hA : A < 2 ^ 64)
   congr 1 <;> apply BitVec.eq_of_toNat_eq <;>
     simp only [hi32, lo32, BitVec.extractLsb'_toNat, BitVec.toNat_ofNat, hA64,
       Nat.shiftRight_zero]
+
+/-- The low 8 bytes of the V# `rsrcVal B` are those of `B`. -/
+theorem rsrcVal_byte (B : Nat) {i : Nat} (hi : i < 8) :
+    BitVec.ofNat 8 (rsrcVal B >>> (8 * i)) = BitVec.ofNat 8 (B >>> (8 * i)) := by
+  apply BitVec.eq_of_toNat_eq
+  simp only [BitVec.toNat_ofNat, rsrcVal, Nat.shiftRight_eq_div_pow]
+  have e : 2 ^ 64 = 2 ^ (8 * i) * (2 ^ 8 * 2 ^ (56 - 8 * i)) := by
+    rw [← Nat.pow_add, ← Nat.pow_add]; congr 1; omega
+  rw [e, Nat.add_mul_div_left _ _ (Nat.two_pow_pos _), Nat.add_mul_mod_self_left]
+
+/-- Dword `j < 4` of the V# `rsrcVal B`. -/
+theorem rsrcVal_word {m : Backing} {a B : Nat}
+    (h : ∀ i < 16, m.get (a + i) = BitVec.ofNat 8 (rsrcVal B >>> (8 * i))) {j : Nat} (hj : j < 4) :
+    wordOf m.get (a + 4 * j) = BitVec.ofNat 32 (rsrcVal B >>> (32 * j)) := by
+  refine wordOf_of_nat fun i hi => ?_
+  rw [Nat.add_assoc, h _ (by omega), ← Nat.shiftRight_add]
+  congr 2
+  omega
 
 /-- Byte `n < 128` of `bufOf xs`. -/
 theorem bufOf_get (xs : Fin 32 → BitVec 32) {n : Nat} (hn : n < 128) :
@@ -222,7 +262,33 @@ theorem s0E_argPtr (hc : EWLaunchContract ps bases) (hE : AbiEntry code ps bases
   rw [s0E_kernAddr hE inp, show (BitVec.ofNat 64 ewKargAddr).toNat = ewKargAddr from rfl]
   exact ptr_of_bytes (by omega) fun i hi => by
     rw [Nat.add_assoc]
-    exact hE.kargPtr k _ (ptr_of_isPtrAt hk) (kargOffsets_some (lt_of_isPtrAt hk)) i hi
+    rcases ptr_of_isPtrAt hk with hp | hp
+    · exact hE.kargPtr k _ hp (kargOffsets_some (lt_of_isPtrAt hk)) i hi
+    · rw [hE.kargRsrc k _ hp (kargOffsets_some (lt_of_isPtrAt hk)) i (by omega)]
+      exact rsrcVal_byte _ hi
+
+/-- The kernarg V# of a buffer resource parameter has the contract's shape (`VSharpOk`). -/
+theorem s0E_vsharp (hc : EWLaunchContract ps bases) (hE : AbiEntry code ps bases bufs args b st)
+    (inp : Inputs) : Target.VSharpOk ps st.cu.mem.vm.mem.get (s0E st inp) := by
+  intro k hk
+  have h57 := hc.rsrc57 k hk
+  have hw := fun j (hj : j < 4) => rsrcVal_word (m := st.cu.mem.vm.mem)
+    (a := ewKargAddr + kargOff ps k) (B := bases k) (fun i hi => by
+      rw [Nat.add_assoc]
+      exact hE.kargRsrc k _ (rsrc_of_isRsrcAt hk) (kargOffsets_some (lt_of_isRsrcAt hk)) i hi) hj
+  rw [s0E_kernAddr hE inp, show (BitVec.ofNat 64 ewKargAddr).toNat = ewKargAddr from rfl]
+  have h1 := hw 1 (by omega)
+  have h2 := hw 2 (by omega)
+  have h3 := hw 3 (by omega)
+  simp only [Nat.mul_one] at h1
+  rw [show 4 * 2 = 8 from rfl] at h2
+  rw [show 4 * 3 = 12 from rfl] at h3
+  rw [h1, h2, h3]
+  simp only [rsrcVal, Nat.shiftRight_eq_div_pow, BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMul]
+  refine ⟨by omega, ?_, ?_⟩ <;> apply BitVec.eq_of_toNat_eq <;> simp only [BitVec.toNat_ofNat]
+  · show _ = 1; omega
+  · show _ = 0; omega
+
 
 theorem s0E_buf (hc : EWLaunchContract ps bases) (hE : AbiEntry code ps bases bufs args b st)
     (inp : Inputs) {k : Nat} (hk : isPtrAt ps k = true) (l : Fin 32) :
@@ -237,6 +303,13 @@ theorem s0E_buf (hc : EWLaunchContract ps bases) (hE : AbiEntry code ps bases bu
       · congr 1; apply Fin.ext; show (4 * l.val + i) / 4 = l.val; omega
       · omega
   rw [this, BitVec.ofNat_toNat, BitVec.setWidth_eq]
+
+/-- Word `j < 32` of the buffer of a pointer parameter, as `tgtEnv` reads it for `bld`. -/
+theorem s0E_bword (hc : EWLaunchContract ps bases) (hE : AbiEntry code ps bases bufs args b st)
+    (inp : Inputs) {k : Nat} (hk : isPtrAt ps k = true) {j : Nat} (hj : j < 32) (l : Nat) :
+    (tgtEnv ps st.cu.mem.vm.mem.get (s0E st inp) l).bword k j = bufs k ⟨j, hj⟩ := by
+  have := s0E_buf hc hE inp hk ⟨j, hj⟩
+  exact this
 
 theorem s0E_arg (hE : AbiEntry code ps bases bufs args b st) (inp : Inputs) {i : Nat}
     (hi : isI32At ps i = true) (l : Nat) :
@@ -323,7 +396,7 @@ theorem ew_entry_halt (hc : EWLaunchContract ps bases)
     (fun l hl => by rw [s0E_exec hE]; revert l; decide)
     (abiEntry_kargAcc hE inp hkr)
     (fun k hk => hacc (hloads k hk) .read (.inl rfl))
-    (hacc hout .write (.inr rfl))
+    (hacc hout .write (.inr rfl)) (s0E_exec hE inp) (s0E_vsharp hc hE inp)
   have hf := hc.fits r.out hout
   have hP := s0E_argPtr hc hE inp hout
   refine ⟨v, hrun, huniq, fun l hl j hj => ?_, fun x hx => ?_⟩
@@ -363,7 +436,8 @@ theorem abiEntry_of_launched (h : EWLaunched F bases bufs args) :
     hkp, hki, -, hbuf, hkacc, hbacc⟩ := h
   have hin := F.textIn
   exact ⟨⟨by simp only [ewCodeBase]; omega, hin⟩, hpc, hloaded, hs0, hs1, hv0, hex, hmode, hwait,
-    hready, hidle, hscr, hk, hkp, hki, hbuf, hkacc, hbacc⟩
+    hready, hidle, hscr, hk, hkp, hki,
+    fun _ _ hp ho _ hi => kargRsrc_of_page F.ksz_le hk hp ho hi, hbuf, hkacc, hbacc⟩
 
 /-- The launched state meets the entry assumption, under the contract (`ew_launch`). -/
 theorem ew_launch_abiEntry {bases : Nat → Nat} (h : EWLaunchContract ps bases) :
@@ -430,18 +504,19 @@ def satBases (k : Nat) : Nat := 0x1000000 + 256 * k
 theorem satBases_ok {ps : List Param} (hlen : ps.length ≤ 2 ^ 20) :
     EWLaunchContract ps satBases := by
   refine ⟨fun k _ => ?_, fun k _ => ?_, fun k hk => ?_, fun k _ => ?_, fun k _ => ?_,
-    fun j k _ _ hjk => ?_⟩ <;> simp only [satBases, ewCodeBase, ewCodeEnd, ewKargAddr]
+    fun j k _ _ hjk => ?_, fun k hk => ?_⟩ <;> simp only [satBases, ewCodeBase, ewCodeEnd, ewKargAddr]
   · omega
   · omega
   · have := lt_of_isPtrAt hk; omega
   · omega
   · omega
   · omega
+  · have := lt_of_isRsrcAt hk; omega
 
 /-- The source contract of the launch contract's bases. -/
 theorem srcBases_of {sp : EWSpec} {bases : Nat → Nat} (h : EWLaunchContract sp.params bases) :
     Source.SrcBases sp (fun k => BitVec.ofNat 64 (bases k)) := by
-  refine ⟨fun k hk => ?_, fun k hk => ?_, fun k hk => ?_, fun j k hj hk hjk => ?_⟩
+  refine ⟨fun k hk => ?_, fun k hk => ?_, fun k hk => ?_, fun j k hj hk hjk => ?_, fun k hk => ?_⟩
   · rw [toNat_ofNat_of_fits (h.fits k hk)]; exact h.align k hk
   · intro e
     have := congrArg BitVec.toNat e
@@ -450,6 +525,7 @@ theorem srcBases_of {sp : EWSpec} {bases : Nat → Nat} (h : EWLaunchContract sp
   · rw [toNat_ofNat_of_fits (h.fits k hk)]; exact h.fits k hk
   · rw [toNat_ofNat_of_fits (h.fits j hj), toNat_ofNat_of_fits (h.fits k hk)]
     exact h.sep j k hj hk hjk
+  · rw [toNat_ofNat_of_fits (h.fits k (isPtrAt_of_isRsrcAt hk))]; exact h.rsrc57 k hk
 
 /-! ## The theorem at the entry -/
 
@@ -514,9 +590,12 @@ theorem ew_tv3_entry {D : LeanNanoLlvm.AST.Definition} {dl : LeanNanoLlvm.AST.Da
   congr 1
   refine LExpr.eval_congr (ps := sp.params) (ρ := laneEnv bufs args ⟨n / 4, hl⟩)
     (ρ' := tgtEnv sp.params st.cu.mem.vm.mem.get (s0E st inp) (n / 4))
-    (fun k hk => ?_) (fun i hi => ?_) rfl _ hwf'.2
+    (fun k hk => ?_) (fun i hi => ?_) rfl (fun k hk j hj => ?_) _ hwf'.2
   · exact (s0E_buf h hE inp hk ⟨n / 4, hl⟩).symm
   · exact (s0E_arg hE inp hi _).symm
+  · show (if h : j < 32 then bufs k ⟨j, h⟩ else 0) = _
+    rw [dif_pos hj]
+    exact (s0E_bword h hE inp (isPtrAt_of_isRsrcAt hk) hj _).symm
 
 /-! ## The theorem of the ELF path -/
 

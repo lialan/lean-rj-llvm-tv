@@ -72,6 +72,9 @@ def isaOp (t : TI) (e : Eff) : AsyncMode.Op cfg :=
   | .sload cls n D cnt S off => sloadOp cls n D cnt S (off : Int)
   | .lload n D S V => lloadOp n D S V 4 0
   | .lstore n S V R => lstoreOp 1545 n 1 S V R 4 0
+  | .bload n D V R c => reqOp 1393 (some 0) n (fun s M => Buf.bloadW M s D V R c) fun _ M => M
+  | .bstore n V R S c => reqOp 1399 (some 1) n (fun _ _ => [])
+      fun s M => lstoreMem M (Buf.bmask s R V c) (Buf.baddr s R V c) 4 (laneByte s S)
   | .wait cls n imm => aluOp n (fun _ => []) (some (waitT cls imm))
   | .nop _ n =>
     match e.wait with
@@ -139,6 +142,8 @@ theorem isaOp_alu {t : TI} {e : Eff} {f : WaveState cfg → Bytes → WaveState 
   | sload => simp [isaOp, sloadOp, reqOp] at h
   | lload => simp [isaOp, lloadOp, reqOp] at h
   | lstore => simp [isaOp, lstoreOp, reqOp] at h
+  | bload => simp [isaOp, reqOp] at h
+  | bstore => simp [isaOp, reqOp] at h
   | wait cls n imm =>
     simp only [isaOp, aluOp, AsyncMode.Body.alu.injEq] at h
     subst h
@@ -185,6 +190,14 @@ theorem isaOp_req {t : TI} {e : Eff} {r : AsyncMode.Req cfg} {adv : WaveState cf
     refine ⟨by simp [TI.kind], rfl, ?_, ?_⟩ <;> funext s M <;> rfl
   | lstore n S V R =>
     simp only [isaOp, lstoreOp, reqOp, AsyncMode.Body.req.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    refine ⟨by simp [TI.kind], rfl, ?_, ?_⟩ <;> funext s M <;> rfl
+  | bload n D V R c =>
+    simp only [isaOp, reqOp, AsyncMode.Body.req.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    refine ⟨by simp [TI.kind], rfl, ?_, ?_⟩ <;> funext s M <;> rfl
+  | bstore n V R S c =>
+    simp only [isaOp, reqOp, AsyncMode.Body.req.injEq] at h
     obtain ⟨rfl, rfl⟩ := h
     refine ⟨by simp [TI.kind], rfl, ?_, ?_⟩ <;> funext s M <;> rfl
   | wait => simp [isaOp, aluOp] at h

@@ -84,6 +84,10 @@ def stepWhy (Γ : Ctx) (st : Stored) : SInstr → String
   | .store .. => if st.isSome then "a second store" else "store (address or value)"
   | .mm .. => "minimum or maximum: an operand is not an i32 value"
   | .abs .. => "absolute value: the operand is not an i32 value"
+  | .bload .. => if st.isSome then "raw buffer load after the store"
+      else "raw buffer load (resource, or offsets not 4 * work-item + constant below 128)"
+  | .bstore .. => if st.isSome then "a second store"
+      else "raw buffer store (resource, value, or offsets not 4 * work-item)"
 
 /-- **The diagnosis of `srcAnalyzeX` and of `srcAnalyze`**: the extended analysis (with
 definedness obligations) and the plain one (no obligation). The plain analysis rejects at the
@@ -103,7 +107,7 @@ def srcDiag (D : Definition) (dl : DataLayout) : Diag × Diag := Id.run do
     let mut i := 0
     let mut firstObl : Option Nat := none
     for x in code do
-      let some s := decode x |
+      let some s := decodeX x |
         return bad { ok := false, reason := s!"instruction shape: {instText x}", index := some i }
       match absStep Γ st s with
       | some (Γ', st') =>
