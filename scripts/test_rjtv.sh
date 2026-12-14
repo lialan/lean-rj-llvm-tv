@@ -292,7 +292,8 @@ fi
 # (srcAnalyze), the class with definedness obligations (srcAnalyzeX; the obligations are the
 # contract's precondition `pre`) and the control-flow class (cfSrcAnalyze). The contracts of the
 # control-flow fixtures are the ones in contracts/; a kernel with obligations has a field `pre`.
-cov="ifelse_i32 select_i32 uniform_i32 sum4_i32 sum_n_i32 prod_n_i32 add_nsw_i32 relu_i32 abs_i32 shlv_i32 minmax_i32 ordisj_i32 not_i32 lshrc_i32"
+cov="ifelse_i32 select_i32 uniform_i32 sum4_i32 sum_n_i32 prod_n_i32 add_nsw_i32 relu_i32 abs_i32 shlv_i32 minmax_i32 ordisj_i32 not_i32 lshrc_i32
+bitop3_mux_i32 bitop3_mux_gisel_i32 bitop3_orand_i32 bitop3_orxor_i32 bitop3_andnot_i32 bitop3_shared_i32"
 for k in $cov; do
   expect "m_contract_$k" 0 - - contract --source "fixtures/$k/input.ll" --kernel "$k"
   cp "$tmp/m_contract_$k.log" "$tmp/$k.json"
@@ -305,7 +306,9 @@ for k in $cfk; do
 done
 # The number of obligations of each kernel: never dropped.
 for kn in add_nsw_i32:1 abs_i32:1 shlv_i32:1 ordisj_i32:1 relu_i32:0 minmax_i32:0 not_i32:0 \
-    lshrc_i32:0 ifelse_i32:0 select_i32:0 uniform_i32:0 sum4_i32:0 sum_n_i32:0 prod_n_i32:0; do
+    lshrc_i32:0 ifelse_i32:0 select_i32:0 uniform_i32:0 sum4_i32:0 sum_n_i32:0 prod_n_i32:0 \
+    bitop3_mux_i32:0 bitop3_mux_gisel_i32:0 bitop3_orand_i32:0 bitop3_orxor_i32:0 \
+    bitop3_andnot_i32:0 bitop3_shared_i32:0; do
   n="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("pre", [])))' "$tmp/${kn%%:*}.json")"
   [ "$n" = "${kn##*:}" ] ||
     { echo "FAIL m_pre_${kn%%:*}: $n obligations in the contract, expected ${kn##*:}"; fails=$((fails + 1)); }

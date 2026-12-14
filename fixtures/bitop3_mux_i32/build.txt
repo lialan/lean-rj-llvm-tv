@@ -1,0 +1,21 @@
+llvm: 24.0.0git (built from 4991ea572754f3b9411c6ec4afc8ccf506369633, /home/nod/llvm-project/build/bin/../include/llvm/Support/VCSRevision.h)
+lld: AMD LLD 22.0.0 (/longer_pathname_so_that_rpms_can_support_packaging_the_debug_info_for_all_os_profiles/src/llvm-project/llvm f58b06dce1f9c15707c5f808fd002e18c2accf7e) (compatible with GNU linkers)
+target: amdgcn-amd-amdhsa cpu=gfx1250 attr=+wavefrontsize32
+tool binaries (sha256):
+  db4bb6deb9876aa3ab532eb10ebd5eec154442d1c3013fb0c6feafabc73e914e  /home/nod/llvm-project/build/bin/opt
+  2c404c906bbdee1b01d51bd47396cf2019fd771e545d40458796f68a8a1de53f  /home/nod/llvm-project/build/bin/llc
+  0f4f1c3dbc1c1037d98bc9a06516434c8f2a47c6d648176e6a6df9e787dc1500  /home/nod/llvm-project/build/bin/llvm-objdump
+  1acc06a3f8b12bc310919be73b79952279993fa82a984140e4e623df36487da7  /opt/rocm/llvm/bin/ld.lld
+commands:
+  /home/nod/llvm-project/build/bin/opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -mattr=+wavefrontsize32 -O3 -S source.ll -o input.raw.ll
+  python3 scripts/strip_abi_hints.py input.raw.ll input.ll
+    strip_abi_hints: @bitop3_mux_i32: removed "amdgpu-no-workitem-id-x" from group #1
+  /home/nod/llvm-project/build/bin/llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -mattr=+wavefrontsize32 -O3 input.ll -o kernel.s
+  /home/nod/llvm-project/build/bin/llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -mattr=+wavefrontsize32 -O3 -filetype=obj input.ll -o kernel.o
+  /opt/rocm/llvm/bin/ld.lld -shared kernel.o -o kernel.hsaco
+sha256:
+  03ab53c93503d5b705a0297750a70288800634c2e53bf592bfd1ede58c7a0dfb  source.ll
+  7fb05c08f83bfbcf9837cb04decb6a2d610d26bd7ac854114d982492b65d8b12  input.raw.ll
+  8bccda8dc2f71501a5b8f9a03d72a5f0fa03ac868714fe6150a56a9102d50560  input.ll
+  9bef51c4a53b005c11bcb14c7c4e8cdf723732d884265207a9dd81a451c56cab  kernel.o
+  abce0d8c3cf3e03c72cfcc88f758f0fa0021d99215cb93672f813650e2a05db5  kernel.hsaco

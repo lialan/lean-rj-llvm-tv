@@ -200,7 +200,7 @@ accepts the kernel: straight-line (`srcAnalyze`), then straight-line with obliga
 
 | Class | Level 2 | Level 1 | Fixtures |
 |---|---|---|---|
-| Straight-line: one block, buffers indexed by `workitem.id.x`, 32-bit `load`, `add`, `sub`, `mul`, `and`, `or`, `xor`, shifts by a constant, `llvm.smin/smax/umin/umax.i32`, `llvm.abs.i32`, one `store` | yes | yes | `fill_i32`, `add3_i32` (`-O3` and `-O0`), `xorsub_i32`, `shlor_i32`, `madd_i32`, `relu_i32`, `minmax_i32`, `not_i32`, `lshrc_i32` |
+| Straight-line: one block, buffers indexed by `workitem.id.x`, 32-bit `load`, `add`, `sub`, `mul`, `and`, `or`, `xor`, shifts by a constant, `llvm.smin/smax/umin/umax.i32`, `llvm.abs.i32`, one `store` | yes | yes | `fill_i32`, `add3_i32` (`-O3` and `-O0`), `xorsub_i32`, `shlor_i32`, `madd_i32`, `relu_i32`, `minmax_i32`, `not_i32`, `lshrc_i32`; `v_bitop3_b32`: `bitop3_mux_i32` (and `-global-isel=1`: `bitop3_mux_gisel_i32`), `bitop3_orand_i32`, `bitop3_orxor_i32`, `bitop3_andnot_i32`, `bitop3_shared_i32` |
 | Straight-line with definedness obligations: `nsw`/`nuw`, `or disjoint`, `exact`, shifts by a register, `llvm.abs` with `is_int_min_poison` | yes | yes | `add_nsw_i32`, `ordisj_i32`, `shlv_i32`, `abs_i32` |
 | Control flow: `icmp`, `br i1`, `phi`, `select`; divergent if/else with EXEC masks; uniform branches on SCC; loops with a constant trip count (unrolled) or a trip count that is a kernel argument | no (UNKNOWN) | yes | `ifelse_i32`, `select_i32`, `uniform_i32`, `sum4_i32`, `sum_n_i32`, `prod_n_i32` |
 
@@ -312,8 +312,9 @@ This makes it fit for an automatic verification process.
 | 3 | INVALID INPUT | Bad file, contract with no valid input, wrong kernel, a refused level, or a certificate that does not match its files. |
 
 To make a new fixture from a `source.ll`, run
-`scripts/mk_fixture.sh fixtures/NAME [OPT_LEVEL]`. It runs `opt`, `llc`, `ld.lld` and
-`llvm-objdump`, and it records the versions and sha256 hashes in `build.txt`.
+`scripts/mk_fixture.sh fixtures/NAME [OPT_LEVEL]` (`LLC_FLAGS=-global-isel=1` for GlobalISel). It
+runs `opt`, `llc`, `ld.lld` and `llvm-objdump`, and it records the versions and sha256 hashes in
+`build.txt`.
 
 ## Dependencies
 

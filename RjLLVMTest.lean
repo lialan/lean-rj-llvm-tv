@@ -1,5 +1,6 @@
 import RjLLVMTest.Add3
 import RjLLVMTest.Add3Flags
+import RjLLVMTest.Bitop3
 import RjLLVMTest.CFGLoops
 import RjLLVMTest.CheckedModule
 import RjLLVMTest.JointImport

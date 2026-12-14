@@ -151,6 +151,28 @@ I32_OPS = [
                 "  %r = call i32 @llvm.umax.i32(i32 %t, i32 %s)"),
     ("div_add", "%t = udiv i32 %x, 3\n  %r = add i32 %t, %y"),
     ("sel_add", "%c = icmp slt i32 %x, 0\n  %t = add i32 %x, %y\n  %r = select i1 %c, i32 %t, i32 %y"),
+    # bitwise functions of up to three operands (v_bitop3_b32 on gfx1250)
+    ("bitop3_mux", "%t = and i32 %x, %s\n  %ns = xor i32 %s, -1\n  %u = and i32 %y, %ns\n"
+                   "  %r = or i32 %t, %u"),
+    ("bitop3_orand", "%t = or i32 %x, %y\n  %r = and i32 %t, %s"),
+    ("bitop3_xorand", "%t = xor i32 %x, %y\n  %r = and i32 %t, %s"),
+    ("bitop3_xoror", "%t = xor i32 %x, %y\n  %r = or i32 %t, %s"),
+    ("bitop3_andxor", "%t = and i32 %x, %y\n  %r = xor i32 %t, %s"),
+    ("bitop3_nor", "%t = or i32 %x, %y\n  %u = xor i32 %t, -1\n  %r = and i32 %u, %s"),
+    ("bitop3_nand", "%t = and i32 %x, %y\n  %u = xor i32 %t, -1\n  %r = and i32 %u, %s"),
+    ("bitop3_andn_or", "%ny = xor i32 %y, -1\n  %t = and i32 %x, %ny\n  %r = or i32 %t, %s"),
+    ("bitop3_and3n", "%ny = xor i32 %y, -1\n  %t = and i32 %x, %ny\n  %r = and i32 %t, %s"),
+    ("bitop3_xnor3", "%t = xor i32 %x, %y\n  %u = xor i32 %t, %s\n  %r = xor i32 %u, -1"),
+    ("bitop3_orxor_c", "%t = or i32 %x, %y\n  %r = xor i32 %t, 255"),
+    ("bitop3_andnot", "%nx = xor i32 %x, -1\n  %r = and i32 %nx, %y"),
+    ("bitop3_ornot", "%nx = xor i32 %x, -1\n  %r = or i32 %nx, %y"),
+    ("bitop3_maj", "%t = and i32 %x, %y\n  %u = and i32 %x, %s\n  %v = and i32 %y, %s\n"
+                   "  %w = or i32 %t, %u\n  %r = or i32 %w, %v"),
+    ("bitop3_xorc_and", "%t = xor i32 %x, 1234\n  %u = and i32 %t, %x\n  %r = or i32 %u, %y"),
+    # llvm/test/CodeGen/AMDGPU/bitop3-shared-operand.ll, @bitop3_umax_xor_and
+    ("bitop3_shared", "%mix = xor i32 %x, %s\n  %sh = shl i32 %mix, 8\n"
+                      "  %sel = call i32 @llvm.umax.i32(i32 %sh, i32 %mix)\n"
+                      "  %xx = xor i32 %sel, %mix\n  %r = and i32 %xx, %sel"),
 ]
 
 # Memory forms: (name, element type of a/b, of out, body lines with %x, %y of the element type;

@@ -117,9 +117,12 @@ body (§7.5; `isaCovered`, `isaAssumptions`, `isa_assumptions_split`, `EWChecked
 
 ## 3. The per-opcode timing table (C1.1)
 
-`tableVersion = "timing-table-3 (lean-rj-isa e9aa4820db64, rocjitsu e74d2436, LLVM dad0d102e174)"`.
-Version 3 changes no row; it records the new lean-rj-isa pin and the new fields of
-`EWCheckedAsync` (§7.5), which the certificate's `ModelVersion.timingTable` names.
+`tableVersion = "timing-table-4 (lean-rj-isa e9aa4820db64, rocjitsu e74d2436, LLVM dad0d102e174)"`.
+Version 4 adds the row of `v_bitop3_b32` (class 809, `valuRow`; encoding: lean-rj-isa
+`RjIsa/Exec/Families/Cdna5/Gen/VintIndex.lean:318`) to the rows of the coverage extension
+(`RjLLVM/Timing/Table.lean`, not repeated below). Version 3 changes no row; it records the new
+lean-rj-isa pin and the new fields of `EWCheckedAsync` (§7.5), which the certificate's
+`ModelVersion.timingTable` names.
 The table covers every opcode of the kernel text of the six fixtures (`fill_i32`, `add3_i32`,
 `add3_i32_O0`, `xorsub_i32`, `shlor_i32`, `madd_i32`), the `s_code_end` padding and `s_nop`
 (the no-op of the mutants). `table_evidenced` proves that every cell has at least one source;

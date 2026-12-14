@@ -52,7 +52,7 @@ def tiClasses : List (Nat × Kind) :=
    (1545, .store), (263, .load), (264, .load), (265, .load), (266, .load), (268, .load)] ++
   ([750, 755, 597, 753, 598, 754, 587, 748, 588, 749, 957, 584, 745, 585, 746, 586, 747, 577, 738,
     578, 739, 579, 740, 580, 741, 338, 665, 619, 839, 818, 838, 824, 825, 776, 850, 849, 852, 851,
-    790, 789, 1, 232].map fun c => (c, Kind.alu))
+    790, 789, 809, 1, 232].map fun c => (c, Kind.alu))
 
 /-- The class `c` can give the instruction `t`. -/
 def _root_.RjLLVM.Gen.Target.TI.clsOk (c : Nat) (t : TI) : Bool := (c, t.kind) ∈ tiClasses
@@ -65,13 +65,14 @@ theorem smemCnt_cls {c cnt : Nat} (h : smemCnt c = some cnt) :
 theorem alu_mem {c : Nat} {t : TI} (hk : t.kind = .alu)
     (hc : c ∈ [171, 175, 141, 143, 173, 2, 292, 589, 599, 836, 837, 810, 750, 755, 597, 753, 598,
       754, 587, 748, 588, 749, 957, 584, 745, 585, 746, 586, 747, 577, 738, 578, 739, 579, 740,
-      580, 741, 338, 665, 619, 839, 818, 838, 824, 825, 776, 850, 849, 852, 851, 790, 789, 1, 232]) :
+      580, 741, 338, 665, 619, 839, 818, 838, 824, 825, 776, 850, 849, 852, 851, 790, 789, 809, 1,
+      232]) :
     t.clsOk c = true := by
   simp only [TI.clsOk, hk, tiClasses]
   simp only [List.mem_cons, List.mem_nil_iff, or_false] at hc
   rcases hc with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h |
     h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h |
-    h | h | h | h | h | h | h | h | h | h <;> subst h <;> decide
+    h | h | h | h | h | h | h | h | h | h | h <;> subst h <;> decide
 
 theorem bind_alu {α : Type} {o : Option α} {f : α → Option TI} {t : TI}
     (hf : ∀ x u, f x = some u → u.kind = .alu) (h : o.bind f = some t) : t.kind = .alu := by
@@ -84,7 +85,7 @@ theorem classify_clsOk {d : Decode.Cdna5.DecodedInst} {n : Nat} {t : TI}
     (h : classify d n = some t) : t.clsOk d.cls = true := by
   unfold classify at h
   split at h
-  case h_57 =>
+  case h_58 =>
     simp only at h
     cases hcnt : smemCnt d.cls with
     | none => simp [hcnt] at h
@@ -95,14 +96,14 @@ theorem classify_clsOk {d : Decode.Cdna5.DecodedInst} {n : Nat} {t : TI}
         rcases smemCnt_cls hcnt with hc | hc | hc | hc | hc <;>
           simp [hc, TI.clsOk, TI.kind, tiClasses]
       · cases h
-  case h_55 =>
+  case h_56 =>
     rename_i hc
     rw [hc]
     simp only at h
     split at h
     · cases h; simp [TI.clsOk, TI.kind, tiClasses]
     · cases h
-  case h_56 =>
+  case h_57 =>
     rename_i hc
     rw [hc]
     simp only at h
