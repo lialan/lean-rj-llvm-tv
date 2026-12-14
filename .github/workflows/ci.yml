@@ -149,4 +149,5 @@ jobs:
             build/metrics.json
             build/matrix.md
             build/matrix.json
+            build/metrics-logs/*.log
           if-no-files-found: warn

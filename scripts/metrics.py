@@ -21,9 +21,9 @@ import json
 import os
 import re
 import resource
+import shutil
 import subprocess
 import sys
-import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -65,7 +65,11 @@ def main():
     ap.add_argument("--out", default=os.path.join(ROOT, "build", "metrics.json"))
     ap.add_argument("--skip-build", action="store_true")
     a = ap.parse_args()
-    logs = tempfile.mkdtemp(prefix="rjtv-metrics-", dir=os.environ.get("RUNNER_TEMP"))
+    # The logs stay in build/metrics-logs (the workspace is kept between CI runs; the CI job
+    # uploads them), not in RUNNER_TEMP, which the runner deletes after the job.
+    logs = os.path.join(ROOT, "build", "metrics-logs")
+    shutil.rmtree(logs, ignore_errors=True)
+    os.makedirs(logs)
     m = {"logs": logs}
 
     if not a.skip_build:
@@ -112,6 +116,12 @@ def main():
         json.dump(m, f, indent=2)
         f.write("\n")
     print(json.dumps(m, indent=2))
+    for name in ("regress.log", "rjtv.log"):
+        path = os.path.join(logs, name)
+        if os.path.exists(path):
+            for line in open(path, errors="replace"):
+                if line.startswith("FAIL"):
+                    print(f"{name}: {line.rstrip()}")
     bad = (m.get("build", {}).get("exit", 0) != 0 or any(c["exit"] != 0 for c in certs)
            or m["regression"]["exit"] != 0 or m["rjtv_tests"]["exit"] != 0)
     sys.exit(1 if bad else 0)
