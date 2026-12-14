@@ -78,7 +78,8 @@ def classify (d : Decode.Cdna5.DecodedInst) (n : Nat) : Option TI :=
     let D ← vgprOf? (Cdna5.opnd i.dsts 0)
     let a ← srcOf (Cdna5.opnd i.srcs 0)
     some (.vmov n D a)
-  | 1 | 232 => do
+  | 1 | 232 | 189 | 190 | 191 | 192 | 196 | 198 | 200 | 202 | 203 | 204 | 205 | 206 | 207 | 208
+  | 209 | 210 | 212 | 214 | 216 | 218 | 220 | 222 | 224 | 226 | 227 | 30 | 21 => do
     let op ← SOp.ofCls d.cls
     let D ← sdstOf? (Cdna5.opnd i.dsts 0)
     let a ← ssrcOf (Cdna5.opnd i.srcs 0)
@@ -227,7 +228,7 @@ def AState.step (ps : List Param) (A : AState) : TI → Option AState
     if D ≤ 101 then
       match ssrcExpr ps A a, ssrcExpr ps A c with
       | some ea, some ec =>
-        some { A with sg := fun j => if j = D then .val (op.expr ea ec) else A.sg j }
+        (op.expr ea ec).map fun e => { A with sg := fun j => if j = D then .val e else A.sg j }
       | _, _ => none
     else none
   | .vbin (.bin op) _ D a c =>

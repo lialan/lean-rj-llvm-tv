@@ -361,8 +361,9 @@ def CState.stepTI (ps : List Param) (A : CState) : TI → Option CState
     if D ≤ 101 then
       match ssrcC ps A a, ssrcC ps A c with
       | some ea, some ec =>
-        some { A with sg := fun j => if j = D then .val (op.expr ea ec) else A.sg j,
-                      sm := fun j => if j = D then none else A.sm j }
+        (op.expr ea ec).map fun e =>
+          { A with sg := fun j => if j = D then .val e else A.sg j,
+                   sm := fun j => if j = D then none else A.sm j }
       | _, _ => none
     else none
   | .vtern op _ D a c e =>
