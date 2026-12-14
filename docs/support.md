@@ -165,7 +165,21 @@ target side (`cfTgtAnalyze`). The straight-line shapes inside it:
   `llvm.abs` with `i1 true`); the CFG analysis does not carry obligations.
 * Source loops: a `br i1` whose condition is ground (`BExpr.decide?`) is followed, not joined,
   so a loop with a constant trip count is walked iteration by iteration (at most
-  `blocks + 256` jumps, `cfFuel`). A loop whose exit test is not ground gives `none`.
+  `blocks + 256` jumps, `cfFuel`).
+* Source loops whose trip count is an argument (`Source/Loop.lean`, `loopSum`; tried only when
+  the walk above fails): a single-block loop `B` (`br i1 %c, B, X` or `br i1 %c, X, B`) whose
+  phis are induction variables `e0 + j` (the back-edge value is `e0 + (j + 1)` in the ring
+  normal form) and at most one accumulator; the body is straight-line shapes without a store,
+  and `icmp`. The continue test (`%c` or `not %c`) must be `A != B`, `A <s B` or `A <u B` (or
+  an equivalent `icmp`) with one side an induction variable and the other side without
+  placeholders (`cntOf`); the loop runs `eqCount E` iterations, at least one (`smax(n, 1)` gives
+  one iteration for `n <= 0`). The value after the loop is a fold
+  `CExpr.fold <x, E, init, step> v` (`accAt`); the registers that read the iteration are
+  dropped at the exit, except the accumulator's step, which becomes the fold result. The
+  obligations of the body must hold in every iteration `j < U` (`oblLoop`, with `U` a bound of
+  the count from `smax(_, c)`): `add nuw nsw %k, c` on an induction variable is discharged from
+  the iteration bound (`k + c < 2^31`); no contract precondition is added. The proof
+  (`loop_iter`) is by induction on the iterations left.
 * Target: every `TI` form of `tgtAnalyze`, `TI.vbin` with each `VOp` (`.bin VBin`, `.un VUn`,
   `.s SOp`). A SALU operation (`.s`) writes an SGPR on every lane, whatever EXEC is: its value
   is the uniform `SV.val`, and it is not *inert*, so `s_cbranch_execz` cannot skip it.

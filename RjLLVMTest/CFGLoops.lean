@@ -72,4 +72,193 @@ def body : Array (BitVec 32) :=
 
 theorem tgt_none : cfTgtAnalyze [.ptr, .ptr, .i32] body = none := by decide +kernel
 
+/-! ## The source side -/
+
+/-- `s = s * 3 + a[i]`, `smax(n, 1)` times from `0`: the fold, read as `arg xBase`. -/
+def sum_n_i32_spec : CFSpec where
+  params := [.ptr, .ptr, .i32]
+  out := 0
+  val := .fold ⟨xBase, .ac .smax (.arg 2) (.const 1), .const 0,
+    .ac .add (.ac .mul (.arg accIx) (.const 3)) (.buf 1)⟩ (.leaf (.arg xBase))
+
+theorem src : cfSrcAnalyze sum_n_i32_def sum_n_i32_dl = some sum_n_i32_spec := by decide +kernel
+
+theorem source : CFKernelSource sum_n_i32_def sum_n_i32_dl sum_n_i32_spec := cfKernelSource_of src
+
+/-! ### Source loops outside the class
+
+Variants of `sum_n_i32` (the text without attributes); each changes one line of the loop. -/
+
+
+/-- The counter does not change (`%k + 0`): no induction variable, no fold; the walk runs out
+of fuel. -/
+def ctr0_src : String := "target datalayout = \"e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-p7:160:256:256:32-p8:128:128:128:48-p9:192:256:256:32-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048-n32:64-S32-A5-G1-ni:7:8:9\"
+target triple = \"amdgcn-amd-amdhsa\"
+
+declare i32 @llvm.amdgcn.workitem.id.x()
+declare i32 @llvm.smax.i32(i32, i32)
+
+define amdgpu_kernel void @k(ptr addrspace(1) noalias %out, ptr addrspace(1) noalias readonly %a, i32 %n) {
+entry:
+  %i = tail call i32 @llvm.amdgcn.workitem.id.x()
+  %0 = zext nneg i32 %i to i64
+  %pa = getelementptr [4 x i8], ptr addrspace(1) %a, i64 %0
+  %va = load i32, ptr addrspace(1) %pa, align 4
+  %smax = tail call i32 @llvm.smax.i32(i32 %n, i32 1)
+  br label %loop
+
+loop:
+  %k = phi i32 [ 0, %entry ], [ %k1, %loop ]
+  %s = phi i32 [ 0, %entry ], [ %s1, %loop ]
+  %t = mul i32 %s, 3
+  %s1 = add i32 %t, %va
+  %k1 = add nuw nsw i32 %k, 0
+  %exitcond.not = icmp eq i32 %k1, %smax
+  br i1 %exitcond.not, label %exit, label %loop
+
+exit:
+  %po = getelementptr [4 x i8], ptr addrspace(1) %out, i64 %0
+  store i32 %s1, ptr addrspace(1) %po, align 4
+  ret void
+}
+"
+example : cfSrcAnalyze (ll_def_of% ctr0_src "k") (ll_dl_of% ctr0_src) = none := by decide +kernel
+
+/-- The counter steps by 2: not `e0 + j`. -/
+def ctr2_src : String := "target datalayout = \"e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-p7:160:256:256:32-p8:128:128:128:48-p9:192:256:256:32-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048-n32:64-S32-A5-G1-ni:7:8:9\"
+target triple = \"amdgcn-amd-amdhsa\"
+
+declare i32 @llvm.amdgcn.workitem.id.x()
+declare i32 @llvm.smax.i32(i32, i32)
+
+define amdgpu_kernel void @k(ptr addrspace(1) noalias %out, ptr addrspace(1) noalias readonly %a, i32 %n) {
+entry:
+  %i = tail call i32 @llvm.amdgcn.workitem.id.x()
+  %0 = zext nneg i32 %i to i64
+  %pa = getelementptr [4 x i8], ptr addrspace(1) %a, i64 %0
+  %va = load i32, ptr addrspace(1) %pa, align 4
+  %smax = tail call i32 @llvm.smax.i32(i32 %n, i32 1)
+  br label %loop
+
+loop:
+  %k = phi i32 [ 0, %entry ], [ %k1, %loop ]
+  %s = phi i32 [ 0, %entry ], [ %s1, %loop ]
+  %t = mul i32 %s, 3
+  %s1 = add i32 %t, %va
+  %k1 = add nuw nsw i32 %k, 2
+  %exitcond.not = icmp eq i32 %k1, %smax
+  br i1 %exitcond.not, label %exit, label %loop
+
+exit:
+  %po = getelementptr [4 x i8], ptr addrspace(1) %out, i64 %0
+  store i32 %s1, ptr addrspace(1) %po, align 4
+  ret void
+}
+"
+example : cfSrcAnalyze (ll_def_of% ctr2_src "k") (ll_dl_of% ctr2_src) = none := by decide +kernel
+
+/-- The exit test `%k1 >s %smax` (one iteration more than `==`): the continue test
+`%k1 <=s %smax` has no count form; outside the class. -/
+def sgt_src : String := "target datalayout = \"e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-p7:160:256:256:32-p8:128:128:128:48-p9:192:256:256:32-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048-n32:64-S32-A5-G1-ni:7:8:9\"
+target triple = \"amdgcn-amd-amdhsa\"
+
+declare i32 @llvm.amdgcn.workitem.id.x()
+declare i32 @llvm.smax.i32(i32, i32)
+
+define amdgpu_kernel void @k(ptr addrspace(1) noalias %out, ptr addrspace(1) noalias readonly %a, i32 %n) {
+entry:
+  %i = tail call i32 @llvm.amdgcn.workitem.id.x()
+  %0 = zext nneg i32 %i to i64
+  %pa = getelementptr [4 x i8], ptr addrspace(1) %a, i64 %0
+  %va = load i32, ptr addrspace(1) %pa, align 4
+  %smax = tail call i32 @llvm.smax.i32(i32 %n, i32 1)
+  br label %loop
+
+loop:
+  %k = phi i32 [ 0, %entry ], [ %k1, %loop ]
+  %s = phi i32 [ 0, %entry ], [ %s1, %loop ]
+  %t = mul i32 %s, 3
+  %s1 = add i32 %t, %va
+  %k1 = add nuw nsw i32 %k, 1
+  %exitcond.not = icmp sgt i32 %k1, %smax
+  br i1 %exitcond.not, label %exit, label %loop
+
+exit:
+  %po = getelementptr [4 x i8], ptr addrspace(1) %out, i64 %0
+  store i32 %s1, ptr addrspace(1) %po, align 4
+  ret void
+}
+"
+example : cfSrcAnalyze (ll_def_of% sgt_src "k") (ll_dl_of% sgt_src) = none := by decide +kernel
+
+/-- The exit test `%k1 == %n` without the `smax`: the count is `n` (`2^32` iterations for
+`n = 0`); the obligation `nuw nsw` on `%k + 1` does not hold for every iteration then, so the
+analysis rejects the loop. -/
+def eqn_src : String := "target datalayout = \"e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-p7:160:256:256:32-p8:128:128:128:48-p9:192:256:256:32-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048-n32:64-S32-A5-G1-ni:7:8:9\"
+target triple = \"amdgcn-amd-amdhsa\"
+
+declare i32 @llvm.amdgcn.workitem.id.x()
+declare i32 @llvm.smax.i32(i32, i32)
+
+define amdgpu_kernel void @k(ptr addrspace(1) noalias %out, ptr addrspace(1) noalias readonly %a, i32 %n) {
+entry:
+  %i = tail call i32 @llvm.amdgcn.workitem.id.x()
+  %0 = zext nneg i32 %i to i64
+  %pa = getelementptr [4 x i8], ptr addrspace(1) %a, i64 %0
+  %va = load i32, ptr addrspace(1) %pa, align 4
+  %smax = tail call i32 @llvm.smax.i32(i32 %n, i32 1)
+  br label %loop
+
+loop:
+  %k = phi i32 [ 0, %entry ], [ %k1, %loop ]
+  %s = phi i32 [ 0, %entry ], [ %s1, %loop ]
+  %t = mul i32 %s, 3
+  %s1 = add i32 %t, %va
+  %k1 = add nuw nsw i32 %k, 1
+  %exitcond.not = icmp eq i32 %k1, %n
+  br i1 %exitcond.not, label %exit, label %loop
+
+exit:
+  %po = getelementptr [4 x i8], ptr addrspace(1) %out, i64 %0
+  store i32 %s1, ptr addrspace(1) %po, align 4
+  ret void
+}
+"
+example : cfSrcAnalyze (ll_def_of% eqn_src "k") (ll_dl_of% eqn_src) = none := by decide +kernel
+
+/-- The same exit test with `add i32 %k, 1` (no flags): the count `n` is a fold count. -/
+def eqnNF_src : String := "target datalayout = \"e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-p7:160:256:256:32-p8:128:128:128:48-p9:192:256:256:32-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048-n32:64-S32-A5-G1-ni:7:8:9\"
+target triple = \"amdgcn-amd-amdhsa\"
+
+declare i32 @llvm.amdgcn.workitem.id.x()
+declare i32 @llvm.smax.i32(i32, i32)
+
+define amdgpu_kernel void @k(ptr addrspace(1) noalias %out, ptr addrspace(1) noalias readonly %a, i32 %n) {
+entry:
+  %i = tail call i32 @llvm.amdgcn.workitem.id.x()
+  %0 = zext nneg i32 %i to i64
+  %pa = getelementptr [4 x i8], ptr addrspace(1) %a, i64 %0
+  %va = load i32, ptr addrspace(1) %pa, align 4
+  %smax = tail call i32 @llvm.smax.i32(i32 %n, i32 1)
+  br label %loop
+
+loop:
+  %k = phi i32 [ 0, %entry ], [ %k1, %loop ]
+  %s = phi i32 [ 0, %entry ], [ %s1, %loop ]
+  %t = mul i32 %s, 3
+  %s1 = add i32 %t, %va
+  %k1 = add i32 %k, 1
+  %exitcond.not = icmp eq i32 %k1, %n
+  br i1 %exitcond.not, label %exit, label %loop
+
+exit:
+  %po = getelementptr [4 x i8], ptr addrspace(1) %out, i64 %0
+  store i32 %s1, ptr addrspace(1) %po, align 4
+  ret void
+}
+"
+example : (cfSrcAnalyze (ll_def_of% eqnNF_src "k") (ll_dl_of% eqnNF_src)).map (·.val) =
+    some (.fold ⟨xBase, .arg 2, .const 0, .ac .add (.ac .mul (.arg accIx) (.const 3)) (.buf 1)⟩
+      (.leaf (.arg xBase))) := by decide +kernel
+
 end RjLLVMTest.CFGLoops
