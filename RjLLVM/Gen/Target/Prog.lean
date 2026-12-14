@@ -32,7 +32,7 @@ The supported instructions:
 |---|---|
 | `sload` | `s_load_b32/b64/b96/b128/b256 s[D..], s[S:S+1], off` |
 | `wait` | `s_wait_kmcnt imm`, `s_wait_loadcnt imm` (installs a wait target) |
-| `nop` | `s_clause`, `s_delay_alu`, `s_wait_xcnt` (no write, no target) |
+| `nop` | `s_clause`, `s_delay_alu`, `s_wait_xcnt`, `global_prefetch_b8`, `flat_prefetch_b8`, `s_prefetch_data` (no write, no target) |
 | `smov` | `s_mov_b64 s[D:D+1], s[S:S+1]` |
 | `vmov` | `v_mov_b32_e32 vD, src` |
 | `vbin (.bin _)` | `_e32` and `_e64` of `v_xor/and/or_b32`, `v_add/sub/subrev_nc_u32`, `v_lshlrev/lshrrev_b32`, `v_ashrrev_i32`, `v_min/max_i32/u32`; `v_mul_lo_u32` (`VBin`) |

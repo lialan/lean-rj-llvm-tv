@@ -10,9 +10,12 @@ import RjIsa.Logic.Cdna5.MemLift.Compare
 decoder of lean-rj-isa, the decoder that `RjLLVM.Gen.Target.Analyze` uses, into one `DI` per
 instruction: its word offset, class, size, SOPP immediate and its operation `Op`. The body
 operations are the `TI` of `RjLLVM.Gen.Target.Prog` (`classify`, the analyzer's classification);
-the prologue operations (`s_setreg_imm32_b32`, `s_mov_b64` of a constant, `v_nop`,
-`global_prefetch_b8`), `s_endpgm`, `s_nop`, `s_wait_xcnt` and the waits the table does not cover
-are `Op`'s other constructors.
+the prologue operations (`s_setreg_imm32_b32`, `s_mov_b64` of a constant, `v_nop`),
+`s_endpgm`, `s_nop`, `s_wait_xcnt` and the waits the table does not cover are `Op`'s other
+constructors. A prefetch (`global_prefetch_b8`, of the prologue or of the body,
+`flat_prefetch_b8`, `s_prefetch_data`) is the body instruction `TI.nop`: lean-rj-isa runs it as
+an ALU-path instruction with an empty body, so it reads and writes nothing that changes a value
+(assumption A-PREFETCH for the hardware).
 
 `effOf d` is the effect summary `Eff` of a decoded instruction: the registers it reads (`rd`),
 the registers it writes in the issue step (`wr`) or at its completion (`pw`), whether it issues
@@ -482,8 +485,6 @@ inductive Op where
   | smovImm (D : Nat)
   | vnop
   | snop
-  /-- `global_prefetch_b8 vV, s[S:S+1]`. -/
-  | prefetch (V S : Nat)
   | endpgm
   | codeEnd
   /-- An `s_wait_*` of a class the table does not cover. -/
@@ -513,7 +514,6 @@ def sgprTop : Nat := 106
 def classifyX (d : Decode.Cdna5.DecodedInst) (n : Nat) : Option Op :=
   let i := Step.Cdna5.instOfDecoded d
   let imm := (d.words.getD 0 0).toNat % 65536
-  let F := Mem.Cdna5.Flat.Fields.ofWords d.words
   match d.cls with
   | 173 => some (.waitX imm)
   | 187 => some .setreg
@@ -521,7 +521,6 @@ def classifyX (d : Decode.Cdna5.DecodedInst) (n : Nat) : Option Op :=
   | 137 => some .snop
   | 159 => some .endpgm
   | 151 => some .codeEnd
-  | 1602 => if F.saddr + 1 < sgprTop then some (.prefetch F.vaddr F.saddr) else none
   | 2 =>
     let D := (Cdna5.opnd i.dsts 0).ev
     let o := Cdna5.opnd i.srcs 0
@@ -609,7 +608,6 @@ def Op.rd : Op → List Reg
     | .vbin (.s _) .. => t.rd
     | .vmov .. | .vbin .. | .vtern .. | .lload .. | .lstore .. => t.rd ++ [.mode]
     | _ => t.rd
-  | .prefetch V S => [.exec, .s S, .s (S + 1), .v V, .mode]
   | _ => []
 
 /-- The registers an operation writes (in the issue step or at the completion). -/

@@ -72,7 +72,7 @@ def classify (d : Decode.Cdna5.DecodedInst) (n : Nat) : Option TI :=
   let G := Mem.Cdna5.Smem.Fields.ofInst i
   match d.cls with
   | 171 | 175 => some (.wait d.cls n ((d.words.getD 0 0).toNat % 65536))
-  | 141 | 143 | 173 => some (.nop d.cls n)
+  | 141 | 143 | 173 | 1602 | 1507 | 288 => some (.nop d.cls n)
   | 2 => some (.smov (Cdna5.opnd i.dsts 0).ev (Cdna5.opnd i.srcs 0).ev)
   | 292 => do
     let D ← vgprOf? (Cdna5.opnd i.dsts 0)

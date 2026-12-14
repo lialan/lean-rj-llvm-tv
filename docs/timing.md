@@ -111,7 +111,7 @@ body (§7.5; `isaCovered`, `isaAssumptions`, `isa_assumptions_split`, `EWChecked
 | A-CAPTURE | A request reads its source registers at one capture point after its issue and no later than its completion; XCNT counts it until then; `s_wait_xcnt n` continues when at most `n` counted requests have uncaptured sources. | **Stays** as the mode's assumption R-CAPTURE (the capture point at any step between issue and completion). The XCNT part is a theorem: R-XCNT (cited), `uncapturedX_proj`, `enabled_of_guard`. |
 | A-WAIT0 | `s_wait_<c> 0` continues only when no request of counter `c` is outstanding (every counted issue increments by ≥ 1, no saturation: the checker keeps `c ≤ Ctr.max`). | **Theorem.** Rules R-WAIT, R-COUNT (cited); `tokens_proj`, `enabled_of_guard`; the counter metadata check `isaOkB` (`reqFit`, `guardFit`). |
 | A-STORE-VIS | The bytes of a store are visible no later than its completion; before it, a read may see old or new bytes. | **Stays** as the mode's assumption R-DATA (bytes and load results at the completion; rocjitsu writes back at the issue). |
-| A-PREFETCH | `global_prefetch_b8` writes no register or byte, raises no fault, and no wait is known to cover the read of its sources. | **Stays**: the prefetch is in the prologue, which the mode does not run (`bodyEntry`, `ewBase`). |
+| A-PREFETCH | A prefetch (`global_prefetch_b8`, `flat_prefetch_b8`, `s_prefetch_data`) writes no register or byte, counts on no wait counter, raises no fault for any address (out of bounds or unmapped included), and changes no value that a later load returns; the time at which it reads its address registers does not matter. | **Stays** as the hardware fact. In lean-rj-isa each prefetch is an ALU-path instruction (`PlainAlu`, no issue metadata, `isMemClass` false) with the generated body `done []`: no write, no request, no counter. The checker classifies it as the body instruction `TI.nop` (prologue and body). |
 | A-END | Observation at dispatch completion: after `s_endpgm` the wave halts only when every counted request has completed. | **Theorem.** Rule R-END (cited); `isa_halted` with `AsyncMode.halted_out` (`isaProg_counted`). |
 | A-NOTEXEC | `s_code_end` after `s_endpgm` is padding; no straight-line run reaches it. | Not used by the mode (`isaProg` ends at `s_endpgm`). |
 
@@ -136,7 +136,9 @@ as `unknownWait`.
 | 187 | `s_setreg_imm32_b32` | SOPK + literal | none (the literal) | MODE (the HWREG field; bit 25 REPLAY_MODE) | - | - | issue step | - | - | - | - |
 | 2 | `s_mov_b64` | SOP1 | s[S:S+1], or none for an inline constant | s[D:D+1] | - | - | issue step | - | - | - | - |
 | 291 | `v_nop` | VOP1 | none | none | - | - | issue step | - | - | - | - |
-| 1602 | `global_prefetch_b8` | VGLOBAL (3 dwords) | vADDR, s[SADDR:SADDR+1], EXEC | none | unknown (never waited) | - | - | hint (none) | any | - | - |
+| 1602 | `global_prefetch_b8` | VGLOBAL (3 dwords) | vADDR, s[SADDR:SADDR+1] or vADDR[0:1], EXEC (the values change nothing) | none | - (no request) | - | - | hint (none) | - | - | - |
+| 1507 | `flat_prefetch_b8` | VFLAT (3 dwords) | vADDR, s[SADDR:SADDR+1] or vADDR[0:1], EXEC (the values change nothing) | none | - (no request) | - | - | hint (none) | - | - | - |
+| 288 | `s_prefetch_data` | SMEM (2 dwords) | s[SBASE:SBASE+1], SOFFSET or M0 (the values change nothing) | none | - (no request) | - | - | hint (none) | - | - | - |
 | 263 | `s_load_b32` | SMEM (2 dwords) | s[SBASE:SBASE+1] (address) | s[SDATA:SDATA+0] | capture point ≤ completion (XCNT) | KMcnt +1 | completion | read | any | - | - |
 | 264 | `s_load_b64` | SMEM (2 dwords) | s[SBASE:SBASE+1] (address) | s[SDATA:SDATA+1] | capture point ≤ completion (XCNT) | KMcnt +2 | completion | read | any | - | - |
 | 268 | `s_load_b96` | SMEM (2 dwords) | s[SBASE:SBASE+1] (address) | s[SDATA:SDATA+2] | capture point ≤ completion (XCNT) | KMcnt +2 | completion | read | any | - | - |
@@ -170,7 +172,7 @@ as `unknownWait`.
 
 **291 `v_nop`**: encoding: rj `RjIsa/Exec/Families/Cdna5/Gen/VintIndex.lean:22`. registers: rj `RjIsa/Logic/Cdna5/Auto/Family.lean:98-117`; rj `RjIsa/Logic/Cdna5/Auto/Ternary.lean:208-210`; rj `RjIsa/Logic/Examples/Cdna5/Bodies.lean:32-34`. capture: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. counter: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. writeback: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. memory: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. order: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. wait: rj `RjIsa/Glue/Cdna5/ScalarCtrl.lean:276-301`. end: rj `RjIsa/Exec/Families/Cdna5/Sctrl.lean:117`; rj `RjIsa/Exec/Event.lean:101-104`.
 
-**1602 `global_prefetch_b8`**: encoding: rj `RjIsa/Exec/Families/Cdna5/Gen/Sctrl.lean:107-110`. registers: rj `RjIsa/Exec/Families/Cdna5/Gen/Sctrl.lean:107-110`. capture: **A-PREFETCH**. counter: rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; LLVM `llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp:3828-3842`. writeback: rj `RjIsa/Exec/Families/Cdna5/Gen/Sctrl.lean:107-110`. memory: rj `RjIsa/Logic/Export/Cdna5/Inflight.lean:6-25`; **A-PREFETCH**. order: **A-ASYNC**. wait: rj `RjIsa/Glue/Cdna5/ScalarCtrl.lean:276-301`. end: rj `RjIsa/Exec/Families/Cdna5/Sctrl.lean:117`; rj `RjIsa/Exec/Event.lean:101-104`.
+**1602 `global_prefetch_b8`, 1507 `flat_prefetch_b8`, 288 `s_prefetch_data`** (`prefetchRow`): encoding and registers: rj `RjIsa/Exec/Families/Cdna5/Gen/Sctrl.lean:107-110` (1602), `:97-100` (1507), `:82-85` (288), each an ALU-path instruction with the body `done []` (`:113-132`); capture, counter: the ALU path (no issue metadata, `isMemClass` false), **A-PREFETCH**. writeback: none. memory: rj `RjIsa/Logic/Export/Cdna5/Inflight.lean:6-25`; **A-PREFETCH**. order, wait, end: none. In the body each is `TI.nop` (`RjLLVM/Gen/Target/Analyze.lean`, `classify`).
 
 **263 `s_load_b32`**: encoding: rj `RjIsa/Exec/Families/Cdna5/MemSmem.lean:24-30`. registers: rj `RjIsa/Mem/Cdna5/Smem.lean:92-`; rj `RjIsa/Logic/Cdna5/MemLift/Load.lean:129-130`. capture: rj `RjIsa/Machine/Cdna5/Mem.lean:142-147`; rj `RjIsa/Mem/Cdna5/Form.lean:53-57`; LLVM `llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp:307`; LLVM `llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp:986-997`; LLVM `llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp:2608-2609`; **A-CAPTURE**. counter: rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:390`; rj `RjIsa/Mem/Issue.lean:215-223`. writeback: rj `RjIsa/Mem/Pipeline.lean:275-`; rj `RjIsa/Machine/Cdna5/Mem.lean:58-62`; **A-ASYNC**. memory: rj `RjIsa/Mem/Pipeline.lean:229-`; rj `RjIsa/Logic/Cdna5/MemLift/Load.lean:115-130`. order: rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:390`; LLVM `llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp:1329-1331`; **A-ASYNC**. wait: rj `RjIsa/Glue/Cdna5/ScalarCtrl.lean:276-301`. end: rj `RjIsa/Exec/Families/Cdna5/Sctrl.lean:117`; rj `RjIsa/Exec/Event.lean:101-104`.
 
@@ -219,7 +221,7 @@ as `unknownWait`.
 `decodeText text` decodes the whole kernel text with the lean-rj-isa gfx1250 decoder
 (`Decode.Cdna5.decodeWindow`, as `RjLLVM/Gen/Target/Analyze.lean`), classifies each instruction
 into `Op` (`.ti t` for the body classes of `RjLLVM.Gen.Target.classify`, plus `waitX`, `setreg`,
-`smovImm`, `vnop`, `snop`, `prefetch`, `endpgm`, `codeEnd`, `waitUnknown`), and fails with the
+`smovImm`, `vnop`, `snop`, `endpgm`, `codeEnd`, `waitUnknown`; a prefetch is `.ti (TI.nop ..)`), and fails with the
 word offset on a decode failure or an unsupported class. `effOf d : Option Eff` builds the effect
 summary from the operand fields and the table row.
 
@@ -253,7 +255,7 @@ structure Eff where
 `MInv` and `∀ k, inp.releases k = []`. `TI.rd_sub_op`: `Op.rd` contains `TI.rd`.
 
 **UNKNOWN (table evidence only, `Op.proved = false`)**: `s_setreg_imm32_b32`, `s_mov_b64` of an
-inline constant, `v_nop`, `global_prefetch_b8`, `s_nop`, `s_wait_xcnt`, `s_endpgm`,
+inline constant, `v_nop`, `s_nop`, `s_wait_xcnt`, `s_endpgm`,
 `s_code_end`. Their summaries rest on the cited code locations, not on a proof.
 
 ## 5. The asynchronous state and the checker (C1.3, C2)
@@ -412,7 +414,7 @@ Where each assumption is in the model:
 | A-CAPTURE | `capture` at any step after the issue; `complete` needs the capture; the completion uses the captured wave `sc` (store data, addresses, EXEC); `footprint_issue`: the footprint at the capture is the footprint at the issue |
 | A-WAIT0 | an issue needs `e.Enabled` on the outstanding requests (`tokens ≤ n`, `uncapturedX ≤ n`) |
 | A-STORE-VIS | a store's bytes appear at its completion; an earlier visibility is not observable in the wave, since `SafeIssue.mem` allows no other memory request while a store is outstanding |
-| A-PREFETCH | the prologue runs synchronously (`bodyEntry`); its prefetch is an abstract request without counter or XCNT that never completes (`prefixOut`, `BaseOk`) and changes nothing |
+| A-PREFETCH | a prefetch (prologue or body) is `TI.nop`: no request, no counter, no register write; the hardware's prefetch changes nothing |
 | A-END | `Halted` needs `ended` and no outstanding request |
 | A-NOTEXEC | `s_code_end` is not in the body; `WProg.okB` needs `s_endpgm` right after it |
 
@@ -531,7 +533,8 @@ Axioms of all PR 06 results: `propext, Classical.choice, Quot.sound`.
    `WProg.okB` is then its end check only. `timingOk`, `prefixOkB`, `bodyOpsB` and the end
    check stay per-kernel checks: the target analysis does not give them.
 3. The prologue and `s_endpgm` run in the synchronous model (`bodyEntry`, `ew_launch_halt`).
-   The prologue has no counted request (`prefixOkB`), so this is the A-PREFETCH case only.
+   The prologue has no counted request (`prefixOkB`); its prefetch issues none (`TI.nop`,
+   A-PREFETCH).
 4. One wave; other waves and external wait-counter releases are excluded (`NoExternalReleases`).
 
 ### 7.5 The lean-rj-isa asynchronous mode on the body (`RjLLVM/Timing/IsaAsync.lean`)
@@ -604,8 +607,9 @@ What stays an assumption, and why:
   that no executable model in the chain runs.
 * **A-STORE-VIS** (as R-DATA): rocjitsu writes the results back at the issue; that the bytes
   and the load results appear at the completion is a rule of the mode, not of rocjitsu.
-* **A-PREFETCH**: the prologue runs in the synchronous model (`bodyEntry`); its prefetch is an
-  abstract request of the checker (`prefixOut`), not a request of the mode.
+* **A-PREFETCH**: a prefetch, in the prologue or in the body, is `TI.nop` for the checker and an
+  ALU-path instruction with an empty body for the mode: no request, no counter, no write. That
+  the hardware prefetch is the same no-op for every address is the assumption.
 * **Fair**: `isaComplete` takes lean-rj-isa's `AsyncMode.Fair` (a hypothesis of progress only).
 * The mode is the body of one wave; the prologue, other waves and external releases
   (`NoExternalReleases`) are outside it.
