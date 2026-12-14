@@ -41,10 +41,14 @@ structure ArgDesc where
   access : Option Perm
   deriving DecidableEq, Repr
 
-/-- The variable part of the contract of an elementwise kernel (module docstring). -/
+/-- The variable part of the contract of an elementwise kernel (module docstring). `pre`: the
+definedness obligations of the source (`RjLLVM.Gen.Source.srcAnalyzeX`), a precondition on the
+inputs: the contract has the inputs on which every obligation holds in every work-item
+(`RjLLVM.Gen.Source.OblsHold pre bufs args`). Empty for the kernels without obligations. -/
 structure ContractDesc where
   kernel : String
   args : List ArgDesc
+  pre : List Obl := []
   deriving DecidableEq, Repr
 
 /-- The canonical descriptor of the kernel `name` with parameters `ps` and actual source
@@ -54,6 +58,11 @@ def ContractDesc.ofSpec (name : String) (ps : List Param) (accs : List Access) :
   kernel := name
   args := ps.zipIdx.map fun (p, k) =>
     { kind := p, access := if p.isPtr then some (canonPerm accs k) else none }
+
+/-- The canonical descriptor with the definedness obligations `obls` as the precondition. -/
+def ContractDesc.ofSpecX (name : String) (ps : List Param) (accs : List Access)
+    (obls : List Obl) : ContractDesc :=
+  { ContractDesc.ofSpec name ps accs with pre := obls }
 
 /-- The Lean toolchain of this checkout (`lean-toolchain`). -/
 def leanToolchain : String := "leanprover/lean4:v4.36.0"
@@ -87,8 +96,12 @@ the certificate type increments it, so a certificate of an older claim does not 
   (`SyncEvidence.accessLog`).
 * 3: the assembly path `RjLLVM.Strict.StrictAsm` has the same closure: `ModuleEnv`, and the
   full module at the entry states `ewFullAt` with its proved `SourceFidelity`
-  (`ewFullAt_fidelity`; no hypothesis `fidelity`), `layout_exists`. -/
-def claimVersion : Nat := 3
+  (`ewFullAt_fidelity`; no hypothesis `fidelity`), `layout_exists`.
+* 4: `AsmClaim` has three kernel classes: the straight-line class (as in 3), the control-flow
+  class (`cfSrcAnalyze`, `cfTgtAnalyze`, `joinOk`; `RjLLVM.Strict.AsmClaimCF`) and the class
+  with definedness obligations (`srcAnalyzeX`; the obligations are the precondition
+  `ContractDesc.pre`; `RjLLVM.Strict.AsmClaimObl`). -/
+def claimVersion : Nat := 4
 
 /-- The model a certificate is about. -/
 structure ModelVersion where
