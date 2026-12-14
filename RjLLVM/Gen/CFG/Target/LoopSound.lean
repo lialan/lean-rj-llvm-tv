@@ -87,6 +87,8 @@ theorem loopTry_spec {ps : List Param} {A0 : CState} {k cls : Nat} {Q : List CI}
         split at h
         · cases h
         · rename_i E U hE
+          split at h
+          · cases h
           cases h
           exact ⟨K, B, c, E, U, keepFix_spec 4 K0 hK, hc.1.1, hc.1.2, hc.2, hc', hE, rfl⟩
     · cases h

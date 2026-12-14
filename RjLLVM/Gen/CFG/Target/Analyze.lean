@@ -547,7 +547,8 @@ The body (`runS`, items without a branch) runs once from the invariant to `A_B`;
 checks that `A_B` gives the invariant of the next iteration: the counter is ring-equal to
 `e0 ± (arg idxIx + 1)`, the accumulator is `leaf step`, the kept registers are unchanged and
 read no placeholder. The branch condition (`takenC`) is a continue test of `cntOf`: the loop
-runs `eqCount E` iterations. After the loop (`exitState`) the accumulator is
+runs `eqCount E` iterations; `E` must read a kernel argument (a ground count is left to
+unrolling). After the loop (`exitState`) the accumulator is
 `fold ⟨xBase, E, init, step⟩ (leaf (arg xBase))`, a register that reads a placeholder is
 unknown. The registers `K` and the candidates `L` come from trial runs (`loopItem`). -/
 
@@ -686,7 +687,10 @@ def loopTry (ps : List Param) (A0 : CState) (k cls : Nat) (Q : List CI) (K0 : LK
       | some c =>
         match cntOf c with
         | none => none
-        | some (E, _) => some (exitState L ⟨xBase, E, L.init, stepOfB L B⟩ B)
+        | some (E, _) =>
+          -- a ground count is left to unrolling (`runF` without loops)
+          if E.argsAll (fun _ => false) then none
+          else some (exitState L ⟨xBase, E, L.init, stepOfB L B⟩ B)
     else none
 
 /-- **A loop at word `k`**: the word after the loop and the state there. -/
