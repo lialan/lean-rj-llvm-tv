@@ -46,6 +46,7 @@ import concurrent.futures
 import json
 import os
 import pathlib
+import re
 import shutil
 import struct
 import subprocess
@@ -232,6 +233,121 @@ def one_kernel(kdir, name, text, base_bin, head_bin, cfgs):
 
 
 # ---------------------------------------------------------------------------------------------
+# Kernels from the tests of the pull request
+
+DEFINE = re.compile(r"^define\s+(.*?)@([\w.$-]+)\((.*)\)(.*)\{\s*$")
+PARAM = re.compile(r"^i32((?:\s+(?:inreg|noundef|signext|zeroext))*)\s+(%[\w.$-]+)$")
+
+
+def wrap_function(fname, ret, params, body, decls):
+    """An elementwise kernel that calls the function (the template of coverage.kernel_text), or
+    the reason that the function is not of the supported shape."""
+    if not re.search(r"(^|\s)i32\s*$", ret.strip()) or "<" in ret:
+        return None, "return type is not i32"
+    if params.strip() == "":
+        return None, "no parameter"
+    ps = []
+    for q in [x.strip() for x in params.split(",")]:
+        m = PARAM.match(q)
+        if not m:
+            return None, "a parameter is not i32"
+        ps.append(("inreg" in m.group(1), m.group(2)))
+    if len(ps) > 3:
+        return None, "more than 3 parameters"
+    text = "\n".join(body)
+    for c in re.findall(r"call[^@]*@([\w.$-]+)", text):
+        if not c.startswith("llvm."):
+            return None, "a call of a function that is not an intrinsic"
+    if re.search(r"@(?!llvm\.)[\w.$-]+", text.replace(f"@{fname}", "")):
+        return None, "a global value"
+    if re.search(r"![\w.]+", text):
+        return None, "metadata"
+    lanes = [n for r, n in ps if not r]
+    unif = [n for r, n in ps if r]
+    if len(lanes) > 2:
+        unif = lanes[2:] + unif
+        lanes = lanes[:2]
+    if len(unif) > 1:
+        return None, "more than one uniform parameter"
+    args = dict(zip(lanes, ["%x", "%y"]))
+    args.update(zip(unif, ["%s"]))
+    callee = "f." + re.sub(r"[^\w]", "_", fname)
+    sig = ", ".join(f"i32 {n}" for _r, n in ps)
+    call = ", ".join(f"i32 {args[n]}" for _r, n in ps)
+    used = set(re.findall(r"@(llvm\.[\w.]+)", text))
+    ds = [d for name, d in decls.items() if name in used]
+    fn = f"define internal i32 @{callee}({sig}) #0 {{\n" + "\n".join(body) + "\n}\n"
+    return (fn, f"%r = call i32 @{callee}({call})", ds), None
+
+
+def kernel_as_is(name, fname, head_line, body, decls):
+    """A kernel of the test as its own module (renamed, attribute groups removed), or the
+    reason that it is not used."""
+    text = "\n".join(body)
+    for c in re.findall(r"call[^@]*@([\w.$-]+)", text):
+        if not c.startswith("llvm."):
+            return None, "kernel: a call of a function that is not an intrinsic"
+    if re.search(r"@(?!llvm\.)[\w.$-]+", text):
+        return None, "kernel: a global value"
+    if re.search(r"![\w.]+", text):
+        return None, "kernel: metadata"
+    head_line = re.sub(r"\s#\d+(?=\s*\{)", "", head_line).replace(f"@{fname}(", f"@{name}(", 1)
+    used = set(re.findall(r"@(llvm\.[\w.]+)", text))
+    ds = [d for n, d in decls.items() if n in used]
+    return (f'target datalayout = "{coverage.DL}"\ntarget triple = "amdgcn-amd-amdhsa"\n\n'
+            + "\n".join(ds) + "\n\n" + head_line + "\n" + text + "\n}\n"), None
+
+
+def kernel_of(name, wrapped):
+    fn, call, ds = wrapped
+    k = coverage.kernel_text(name, call)
+    extra = [d for d in ds if d not in k]
+    return k + "\n" + fn + "\n" + "\n".join(extra) + "\nattributes #0 = { alwaysinline }\n"
+
+
+def pr_test_kernels(src, base, head):
+    files = sh(["git", "-C", src, "diff", "--name-only", base, head, "--",
+                "llvm/test/CodeGen/AMDGPU/*.ll", "llvm/test/CodeGen/AMDGPU/**/*.ll"]).split()
+    out, stats = [], {}
+    for path in files:
+        rc, text, _ = sh(["git", "-C", src, "show", f"{head}:{path}"], check=False)
+        if rc != 0:
+            continue
+        lines = text.splitlines()
+        decls = {}
+        for ln in lines:
+            m = re.match(r"^declare\s.*@(llvm\.[\w.]+)\(", ln)
+            if m:
+                decls[m.group(1)] = re.sub(r"\s#\d+\s*$", "", ln.strip())
+        stem = re.sub(r"[^\w]", "_", pathlib.Path(path).stem)
+        i = 0
+        while i < len(lines):
+            m = DEFINE.match(lines[i])
+            if not m:
+                i += 1
+                continue
+            j = i + 1
+            while j < len(lines) and lines[j].rstrip() != "}":
+                j += 1
+            kname = "t_" + stem + "_" + re.sub(r"[^\w]", "_", m.group(2))
+            if "amdgpu_kernel" in m.group(1):
+                k, why = kernel_as_is(kname, m.group(2), lines[i], lines[i + 1:j], decls)
+                stats[why or "kernel: accepted"] = stats.get(why or "kernel: accepted", 0) + 1
+                if k:
+                    out.append((kname, k))
+                i = j + 1
+                continue
+            ret = re.sub(r"\b(amdgpu_\w+|internal|dso_local|noundef|signext|zeroext|"
+                         r"inreg|private|hidden|local_unnamed_addr)\b", "", m.group(1))
+            w, why = wrap_function(m.group(2), ret, m.group(3), lines[i + 1:j], decls)
+            stats[why or "accepted"] = stats.get(why or "accepted", 0) + 1
+            if w:
+                out.append((kname, kernel_of(kname, w)))
+            i = j + 1
+    return out, {"files": files, "functions": stats}
+
+
+# ---------------------------------------------------------------------------------------------
 # Prove
 
 def prove_side(rec, side, levels):
@@ -298,6 +414,8 @@ def main():
     ap.add_argument("--prove-jobs", type=int, default=8)
     ap.add_argument("--levels", default="1,2")
     ap.add_argument("--no-prove", action="store_true")
+    ap.add_argument("--no-pr-tests", action="store_true",
+                    help="do not add kernels made from the functions of the changed AMDGPU tests")
     ap.add_argument("--prove-unchanged", type=int, default=0, metavar="K",
                     help="also prove the head side of the first K unchanged code objects "
                     "(sorted by kernel and configuration)")
@@ -339,6 +457,10 @@ def main():
         report["head_cached"] = cached
 
         ks = coverage.corpus()
+        if not a.no_pr_tests:
+            tk, tstats = pr_test_kernels(work / "llvm-src", base, head)
+            ks += tk
+            report["pr_tests"] = tstats
         if a.kernels:
             ks += [(p.stem, p.read_text()) for p in sorted(pathlib.Path(a.kernels).glob("*.ll"))]
         if a.only:
@@ -399,6 +521,10 @@ def render(rep):
           f"* code objects compiled on each side: {rep.get('objects', '?')}; changed: "
           f"{len(rep.get('changed', []))}; IR errors: {rep.get('ir_errors', '?')}; "
           f"compile errors: {len(rep.get('compile_errors', []))}"]
+    pt = rep.get("pr_tests")
+    if pt:
+        fs = ", ".join(f"{k}: {v}" for k, v in sorted(pt["functions"].items()))
+        L += [f"* changed AMDGPU tests: {len(pt['files'])}; their functions: {fs or 'none'}"]
     if rep.get("error"):
         L += [f"* ERROR: {rep['error']}"]
     L += [f"* total wall time: {rep.get('total_wall_s', '?')} s", "", "## Steps", "",
