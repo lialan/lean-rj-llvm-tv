@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT
 import RjLLVM.Gen.CFG.Target.Prog
+import RjLLVM.Gen.CFG.Fold
 import RjLLVM.Gen.Target.Analyze
 
 /-!
@@ -310,6 +311,18 @@ def ptrAtC (ps : List Param) (A : CState) (S : Nat) : Option Nat :=
     | _, _ => none
   else none
 
+/-- A value defined on every lane: `defOn`, under the folds of loop results. -/
+def defAll : CExpr → Bool
+  | .fold _ body => defAll body
+  | e => defOn e.atoms .tt e
+
+theorem defAll_sound : ∀ {v : CExpr}, defAll v = true → ∀ ρ, ∃ w, v.evalP ρ = some w
+  | .fold _ body, h, ρ => by
+    simp only [defAll] at h
+    exact defAll_sound h _
+  | .leaf _, h, ρ | .ite .., h, ρ | .unk, h, ρ =>
+    defOn_sound h (fun x hx => by cases hx) (fun x hx => hx) ρ rfl
+
 /-- One straight-line instruction. -/
 def CState.stepTI (ps : List Param) (A : CState) : TI → Option CState
   | .sload _ _ D cnt S off =>
@@ -368,7 +381,7 @@ def CState.stepTI (ps : List Param) (A : CState) : TI → Option CState
   | .lstore _ S V R =>
     match A.out, A.vg V with
     | none, .leaf .lane =>
-      if taut A.g.atoms A.g ∧ defOn (A.vg R).atoms .tt (A.vg R) then
+      if taut A.g.atoms A.g ∧ defAll (A.vg R) then
         (ptrAtC ps A S).map fun p => { A with out := some (p, A.vg R) }
       else none
     | _, _ => none
@@ -456,9 +469,12 @@ def CState.run (ps : List Param) : CState → Nat → List CI → Option CState
 
 /-! ## Control flow between items -/
 
-/-- The items after which SCC is the SCC before them, or the compare they set. -/
+/-- The items after which SCC is the SCC before them, or the compare they set: the compare, the
+waits, and the VALU operations that write one VGPR (`v_mov`, the binary and unary VALU
+operations, the ternary ones). -/
 def CI.keepsScc : CI → Bool
-  | .scmp .. | .ti (.wait ..) | .ti (.nop ..) => true
+  | .scmp .. | .ti (.wait ..) | .ti (.nop ..) | .ti (.vmov ..) | .ti (.vbin (.bin _) ..)
+  | .ti (.vbin (.un _) ..) | .ti (.vtern ..) => true
   | _ => false
 
 /-- One item that is not a SOPP branch: `CState.step`, the path condition kept, SCC forgotten
@@ -520,6 +536,190 @@ def takenC (A : CState) : Nat → Option BExpr
   | 154 => A.scc
   | _ => none
 
+/-! ## Loops with an undecided exit test
+
+At a word `k` where the items run up to a backward `s_cbranch_scc*` to `k` (`splitBody`), the
+analysis with loops (`lp`) describes every iteration by one abstract state, the *invariant*
+`invState A0 L K` (`A0` the state on entry):
+
+* the accumulator VGPR `L.ra` is `arg accIx`, its value in iteration `j` (`init` on entry);
+* the counter SGPR `L.rc` is `e0 + arg idxIx` (`L.up`) or `e0 - arg idxIx` (`e0` on entry);
+* the registers of `K` keep their entry values, every other register is unknown.
+
+The body (`runS`, items without a branch) runs once from the invariant to `A_B`; `loopCheck`
+checks that `A_B` gives the invariant of the next iteration: the counter is ring-equal to
+`e0 ± (arg idxIx + 1)`, the accumulator is `leaf step`, the kept registers are unchanged and
+read no placeholder. The branch condition (`takenC`) is a continue test of `cntOf`: the loop
+runs `eqCount E` iterations; `E` must read a kernel argument (a ground count is left to
+unrolling). After the loop (`exitState`) the accumulator is
+`fold ⟨xBase, E, init, step⟩ (leaf (arg xBase))`, a register that reads a placeholder is
+unknown. The registers `K` and the candidates `L` come from trial runs (`loopItem`). -/
+
+/-- A scalar value that reads no placeholder. -/
+def svFree : SV → Bool
+  | .val e => e.argsAll noLV
+  | _ => true
+
+/-- An optional lane condition that reads no placeholder. -/
+def obFree : Option BExpr → Bool
+  | some b => b.argsAll noLV
+  | none => true
+
+/-- The registers the invariant keeps. -/
+structure LKeep where
+  v : List Nat
+  s : List Nat
+  m : List Nat
+  vcc : Bool
+  deriving DecidableEq, Repr
+
+/-- The accumulator VGPR, the counter SGPR, the direction, the initial values. -/
+structure LShape where
+  ra : Nat
+  rc : Nat
+  up : Bool
+  init : LExpr
+  e0 : LExpr
+  deriving DecidableEq, Repr
+
+/-- The counter in iteration `arg idxIx`. -/
+def LShape.form (L : LShape) : LExpr :=
+  if L.up then .ac .add L.e0 (.arg idxIx) else .sub L.e0 (.arg idxIx)
+
+/-- The counter after iteration `arg idxIx`. -/
+def LShape.next (L : LShape) : LExpr :=
+  if L.up then .ac .add L.e0 (.ac .add (.arg idxIx) (.const 1))
+  else .sub L.e0 (.ac .add (.arg idxIx) (.const 1))
+
+/-- **The invariant** of a loop entered with `A0`. -/
+def invState (A0 : CState) (L : LShape) (K : LKeep) : CState :=
+  { A0 with
+    vg := fun r => if r = L.ra then .leaf (.arg accIx) else if r ∈ K.v then A0.vg r else .unk
+    sg := fun j => if j = L.rc then .val L.form else if j ∈ K.s then A0.sg j else .unk
+    sm := fun j => if j ∈ K.m then A0.sm j else none
+    vcc := if K.vcc then A0.vcc else none
+    scc := none }
+
+/-- A branch item. -/
+def CI.isBr : CI → Bool
+  | .brz .. | .brc .. => true
+  | _ => false
+
+/-- The items before the first branch, and that branch (`brc`). -/
+def splitBody : List CI → Option (List CI × Nat × Nat × Nat × Nat)
+  | [] => none
+  | .brc cls n j t :: _ => some ([], cls, n, j, t)
+  | .brz .. :: _ => none
+  | i :: P => (splitBody P).map fun (Q, x) => (i :: Q, x)
+
+/-- Items without a branch from word `k`, each by `stepF`. -/
+def runS (ps : List Param) : CState → Nat → List CI → Option CState
+  | A, _, [] => some A
+  | A, k, i :: Q =>
+    if 0 < i.size ∧ i.isBr = false then
+      match A.stepF ps k Q i with
+      | some A' => runS ps A' (k + i.size) Q
+      | none => none
+    else none
+
+/-- The registers that keep their value: `K` without the ones `B` changes from `A`. -/
+def keepAfter (A B : CState) (K : LKeep) : LKeep :=
+  { v := K.v.filter fun r => B.vg r = A.vg r
+    s := K.s.filter fun j => B.sg j = A.sg j
+    m := K.m.filter fun j => B.sm j = A.sm j
+    vcc := K.vcc && B.vcc = A.vcc }
+
+/-- The registers of `A0` without placeholders (VGPRs below 256). -/
+def keep0 (A0 : CState) : LKeep :=
+  { v := (List.range 256).filter fun r => A0.vg r != .unk && (A0.vg r).argsAll noLV
+    s := (List.range 102).filter fun j => A0.sg j != .unk && svFree (A0.sg j)
+    m := (List.range 102).filter fun j => (A0.sm j).isSome && obFree (A0.sm j)
+    vcc := A0.vcc.isSome && obFree A0.vcc }
+
+/-- **The checks of a loop**: the body from the invariant gives `B`; `B` gives the invariant of
+the next iteration. -/
+def loopCheck (A0 : CState) (L : LShape) (K : LKeep) (B : CState) : Bool :=
+  (B.vg L.ra matches .leaf _) &&
+  (match B.sg L.rc with
+   | .val eB => LExpr.beq (rnormE eB) (rnormE L.next)
+   | _ => false) &&
+  L.init.argsAll noLV && L.e0.argsAll noLV && L.ra ∉ K.v && L.rc ∉ K.s && L.rc ≤ 101 &&
+  K.v.all (fun r => B.vg r == A0.vg r && (A0.vg r).argsAll noLV) &&
+  K.s.all (fun j => j ≤ 101 && B.sg j == A0.sg j && svFree (A0.sg j)) &&
+  K.m.all (fun j => j ≤ 101 && B.sm j == A0.sm j && obFree (A0.sm j)) &&
+  (!K.vcc || (B.vcc == A0.vcc && obFree A0.vcc)) &&
+  B.g == A0.g && B.out == none && B.pc == A0.pc
+
+/-- The step of the accumulator. -/
+def stepOfB (L : LShape) (B : CState) : LExpr :=
+  match B.vg L.ra with
+  | .leaf e => e
+  | _ => .const 0
+
+/-- **The state after the loop**: the accumulator is the fold, registers that read a placeholder
+are unknown. -/
+def exitState (L : LShape) (b : LoopBind) (B : CState) : CState :=
+  { B with
+    vg := fun r => if r = L.ra then .fold b (.leaf (.arg xBase))
+      else if (B.vg r).argsAll noLV then B.vg r else .unk
+    sg := fun j => if j = L.rc then .unk else if svFree (B.sg j) then B.sg j else .unk
+    sm := fun j => if obFree (B.sm j) then B.sm j else none
+    vcc := if obFree B.vcc then B.vcc else none
+    scc := none }
+
+/-- The fixed point of the kept registers, at most `n` rounds. -/
+def keepFix (ps : List Param) (A0 : CState) (L : LShape) (k : Nat) (Q : List CI) :
+    Nat → LKeep → Option (LKeep × CState)
+  | 0, _ => none
+  | n + 1, K =>
+    match runS ps (invState A0 L K) k Q with
+    | none => none
+    | some B =>
+      let K' := keepAfter (invState A0 L K) B K
+      if K' = K then some (K, B) else keepFix ps A0 L k Q n K'
+
+/-- One candidate shape: the invariant, the checks, the count, the state after the loop. -/
+def loopTry (ps : List Param) (A0 : CState) (k cls : Nat) (Q : List CI) (K0 : LKeep)
+    (L : LShape) : Option CState :=
+  match keepFix ps A0 L k Q 4 K0 with
+  | none => none
+  | some (K, B) =>
+    if loopCheck A0 L K B && A0.vg L.ra == .leaf L.init && sgExpr ps (A0.sg L.rc) == some L.e0 then
+      match takenC B cls with
+      | none => none
+      | some c =>
+        match cntOf c with
+        | none => none
+        | some (E, _) =>
+          -- a ground count is left to unrolling (`runF` without loops)
+          if E.argsAll (fun _ => false) then none
+          else some (exitState L ⟨xBase, E, L.init, stepOfB L B⟩ B)
+    else none
+
+/-- **A loop at word `k`**: the word after the loop and the state there. -/
+def loopItem (ps : List Param) (k : Nat) (A0 : CState) (P : List CI) : Option (Nat × CState) :=
+  if ps.length ≤ accIx ∧ A0.out = none ∧ A0.g.argsAll noLV = true ∧ A0.pc.argsAll noLV = true then
+    match splitBody P with
+    | none => none
+    | some (Q, cls, n, _, t) =>
+      if t = k ∧ 0 < n then
+        let K0 := keep0 A0
+        let T := invState A0 ⟨1024, 102, true, .const 0, .const 0⟩ K0
+        match runS ps T k Q with
+        | none => none
+        | some B0 =>
+          let cv := K0.v.filter fun r => B0.vg r != T.vg r
+          let cs := K0.s.filter fun j => B0.sg j != T.sg j
+          let K1 := keepAfter T B0 K0
+          let K1 := { K1 with v := K1.v.filter (· ∉ cv), s := K1.s.filter (· ∉ cs) }
+          let cands := cv.flatMap fun ra => cs.flatMap fun rc => [true, false].filterMap fun up =>
+            match A0.vg ra, sgExpr ps (A0.sg rc) with
+            | .leaf init, some e0 => some (LShape.mk ra rc up init e0)
+            | _, _ => none
+          (cands.findSome? fun L => loopTry ps A0 k cls Q K1 L).map fun AX => (k + sizeOf Q + n, AX)
+      else none
+  else none
+
 /-- The result of one step of `runF`: the end with a result, or the next word, state and pending
 states. -/
 inductive SR where
@@ -570,21 +770,39 @@ def stepR (ps : List Param) (Pall : List CI) (k : Nat) (cur : Option CState)
         else .done none
   else .done none
 
+/-- **A loop at word `k`** (`loopItem`), after the joins at `k`. -/
+def loopStep (ps : List Param) (Pall : List CI) (k : Nat) (cur : Option CState)
+    (pend : List (Nat × CState)) : Option (Nat × CState × List (Nat × CState)) :=
+  if pend.all (fun e => k ≤ e.1) then
+    match mergeAt k cur pend with
+    | some (some A, pend') =>
+      match skipW Pall k with
+      | some (_, P) => (loopItem ps k A P).map fun x => (x.1, x.2, pend')
+      | none => none
+    | _ => none
+  else none
+
 /-- **The analysis with uniform branches**: `stepR` until the end, at most `fuel` steps. -/
-def runF (ps : List Param) (Pall : List CI) :
+def runF (ps : List Param) (lp : Bool) (Pall : List CI) :
     Nat → Nat → Option CState → List (Nat × CState) → Option CState
   | 0, _, _, _ => none
   | fuel + 1, k, cur, pend =>
-    match stepR ps Pall k cur pend with
-    | .done r => r
-    | .next k' cur' pend' => runF ps Pall fuel k' cur' pend'
+    match (if lp then loopStep ps Pall k cur pend else none) with
+    | some (k', A', pend') => runF ps lp Pall fuel k' (some A') pend'
+    | none =>
+      match stepR ps Pall k cur pend with
+      | .done r => r
+      | .next k' cur' pend' => runF ps lp Pall fuel k' cur' pend'
 
 /-- The analysis of a list of items: `CState.run` (EXEC branches), else `runF` (uniform
 branches and loops with a decided trip count). -/
 def runAll (ps : List Param) (P : List CI) (fuel : Nat) : Option CState :=
   match CState.init.run ps 0 P with
   | some A => some A
-  | none => runF ps P fuel 0 (some CState.init) []
+  | none =>
+    match runF ps false P fuel 0 (some CState.init) [] with
+    | some A => some A
+    | none => runF ps true P fuel 0 (some CState.init) []
 
 /-! ## The result -/
 

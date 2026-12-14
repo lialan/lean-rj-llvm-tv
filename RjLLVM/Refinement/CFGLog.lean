@@ -8,7 +8,8 @@ import RjLLVM.Gen.CFG.Target
 `RjLLVM.Refinement.TgtLog` checks the machine's access log (`Vm.log`) of the straight-line
 bodies (`tgtAnalyze`). This module checks it for the bodies that
 `RjLLVM.Gen.CFG.Target.cfTgtAnalyze` accepts: EXEC masks and `s_cbranch_execz` (`CState.run`),
-and uniform branches on SCC and loops with a constant trip count (`runF`).
+uniform branches on SCC and loops with a constant trip count (`runF`), and loops whose trip
+count is an argument (`runF` with `loopItem`).
 
 * `minv_e_log`, `minv_brt_log`: the EXEC-writing step and the branch step append no log entry
   (`machine_step_alu`).
@@ -19,6 +20,9 @@ and uniform branches on SCC and loops with a constant trip count (`runF`).
   `TI.Pre` holds on a second layout `Lp` has only `Perm` keys. The abstract state's accesses are
   allowed on the machine layout `L` and on `Lp` (`CBnd`); `stepTI_sound` gives `TI.Pre` on both
   at the actual wave. The items a taken branch skips are not executed and append nothing.
+* `body_reach_log`, `loop_reach_log`: the items of a loop body and a loop whose trip count is an
+  argument (`loopItem`), every iteration (`loop_reach`); the loads of the body in each iteration
+  append their keys, the back branch none.
 * `runF_reach_log`: the same for the analysis with uniform branches and loops (`runF_reach`);
   `cf_body_reach_log` takes the analysis that `runAll` used.
 * `cf_kernel_ids_log`: the prologue, the body and `s_endpgm`, from the launch state to the halt.
@@ -103,14 +107,14 @@ theorem minv_brc_log (hrel : ∀ k, inp.releases k = []) {b : BitVec 64}
 whose keys each satisfy `Perm`. Only a straight-line instruction (`CI.ti`) appends entries; the
 SALU, VALU and compare items append none. -/
 theorem item_log (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M : Bytes}
-    {s0 : WaveState cfg} {b : BitVec 64} {code : Array (BitVec 32)} {L Lp : Layout} {i : CI}
+    {s0 : WaveState cfg} {E : Nat → Env} [EnvOkC ps M s0 E] {b : BitVec 64} {code : Array (BitVec 32)} {L Lp : Layout} {i : CI}
     {k : Nat} {P : List CI} {A A' : CState} {st : Isa.cdna5.State cfg} {t : WaveState cfg}
     {Mt : Bytes} (Perm : LogKey → Prop)
     (hperm : ∀ (i : TI) (t : WaveState cfg), i.Pre {} Lp t →
       ∀ x ∈ i.keys L.pageBytes t, Perm x)
     (hI : i.Ok b code k) (hnb : i.isBrz = false) (hA' : A.step ps k P i = some A')
     (hJ : MInv inp b code {} L st t Mt) (hpc : t.pc = b + BitVec.ofNat 64 (4 * k))
-    (hR : CRel ps M s0 A t Mt) (hB' : CBnd ps L M s0 A') (hBp : CBnd ps Lp M s0 A') :
+    (hR : CRel ps M s0 E A t Mt) (hB' : CBnd ps L M s0 A') (hBp : CBnd ps Lp M s0 A') :
     ∃ u ks, (mmachine cfg Table.forms5 inp).step b () st = .next u ∧
       LogExt st.cu.mem.vm u.cu.mem.vm ks ∧ ∀ x ∈ ks, Perm x := by
   cases i with
@@ -148,14 +152,14 @@ whose keys each satisfy `Perm`. Hypothesis `hperm`: the keys of a straight-line 
 whose run-time requirement holds on the layout `Lp` satisfy `Perm`. The accesses of `Af` are
 allowed on the machine layout `L` and on `Lp`. -/
 theorem crun_reach_log (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M : Bytes}
-    {s0 : WaveState cfg} {b : BitVec 64} {code : Array (BitVec 32)} {L Lp : Layout}
+    {s0 : WaveState cfg} {E : Nat → Env} [EnvOkC ps M s0 E] {b : BitVec 64} {code : Array (BitVec 32)} {L Lp : Layout}
     (hs : code.size < 2 ^ 32) (Pr : Isa.cdna5.State cfg → Prop) (Perm : LogKey → Prop)
     (hperm : ∀ (i : TI) (t : WaveState cfg), i.Pre {} Lp t →
       ∀ x ∈ i.keys L.pageBytes t, Perm x) :
     ∀ (fuel : Nat) (P : List CI) (k : Nat) (A Af : CState) (st : Isa.cdna5.State cfg)
       (t : WaveState cfg) (Mt : Bytes), P.length ≤ fuel →
       CFacts b code k P → A.run ps k P = some Af → MInv inp b code {} L st t Mt →
-      t.pc = b + BitVec.ofNat 64 (4 * k) → CRel ps M s0 A t Mt → CBnd ps L M s0 Af →
+      t.pc = b + BitVec.ofNat 64 (4 * k) → CRel ps M s0 E A t Mt → CBnd ps L M s0 Af →
       CBnd ps Lp M s0 Af →
       ∃ u ks, Reach ((mregion b code.size Pr).sys (mmachine cfg Table.forms5 inp))
           ((mregion b code.size Pr).exitTest (mmachine cfg Table.forms5 inp)) st (.exit u) ∧
@@ -202,7 +206,7 @@ theorem crun_reach_log (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M 
               · -- taken: the skipped items are not executed and append nothing
                 obtain ⟨rfl, hsz⟩ := skipW_spec P j hQR
                 obtain ⟨Am, hAm, hrest⟩ := run_append Q hQ h
-                have hoff : ∀ l < 32, A.g.eval (RjLLVM.Gen.Target.tgtEnv ps M s0 l) = false :=
+                have hoff : ∀ l < 32, A.g.eval (E l) = false :=
                   fun l hl => by rw [← hR.exec l hl, h0]; simp
                 have hRm := run_inert Q hQ hAm hR1 hoff
                 have hPR := cfacts_append Q hP
@@ -226,6 +230,167 @@ theorem crun_reach_log (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M 
       | _ => simp [CI.isBrz] at hbz
     · cases h
 
+/-! ## Loops with the log
+
+`body_reach` and `loop_reach` (`RjLLVM.Gen.CFG.Target.SoundU`) are stated for a goal `G` that
+every machine step preserves backward. The versions with the log take a goal that every step
+preserves backward when the step appends only `Perm` keys (`hGL`), and the accesses of the
+state after the body (or the loop) allowed on the second layout `Lp` as well. -/
+
+section
+variable {ps : List Param} {M : Bytes} {s0 : WaveState cfg}
+
+/-- **Items without a branch with the log** (`body_reach` with the log). -/
+theorem body_reach_log (hrel : ∀ k, inp.releases k = []) {E : Nat → Env} [EnvOkC ps M s0 E]
+    {b : BitVec 64} {code : Array (BitVec 32)} {L Lp : Layout} (Perm : LogKey → Prop)
+    (hperm : ∀ (i : TI) (t : WaveState cfg), i.Pre {} Lp t →
+      ∀ x ∈ i.keys L.pageBytes t, Perm x)
+    (G : Isa.cdna5.State cfg → Prop)
+    (hGL : ∀ {st u : Isa.cdna5.State cfg} {t : WaveState cfg} {Mt : Bytes} {k : Nat}
+      {ks : List LogKey}, MInv inp b code {} L st t Mt → t.pc = b + BitVec.ofNat 64 (4 * k) →
+      k < code.size → (mmachine cfg Table.forms5 inp).step b () st = .next u →
+      LogExt st.cu.mem.vm u.cu.mem.vm ks → (∀ x ∈ ks, Perm x) → G u → G st) :
+    ∀ (Q R : List CI) (k : Nat) (A B : CState) (st : Isa.cdna5.State cfg) (t : WaveState cfg)
+      (Mt : Bytes), runS ps A k Q = some B → CFacts b code k (Q ++ R) → CBnd ps L M s0 B →
+      CBnd ps Lp M s0 B → MInv inp b code {} L st t Mt → t.pc = b + BitVec.ofNat 64 (4 * k) →
+      CRelU ps M s0 E A t Mt →
+      (∀ u t' Mt', MInv inp b code {} L u t' Mt' →
+        t'.pc = b + BitVec.ofNat 64 (4 * (k + sizeOf Q)) → CRelU ps M s0 E B t' Mt' → G u) →
+      G st
+  | [], R, k, A, B, st, t, Mt, h, _, _, _, hJ, hpc, hR, K => by
+    simp only [runS, Option.some.injEq] at h
+    subst h
+    exact K st t Mt hJ (by simpa [sizeOf] using hpc) hR
+  | i :: Q, R, k, A, B, st, t, Mt, h, hF, hB, hBp, hJ, hpc, hR, K => by
+    simp only [runS] at h
+    split at h
+    · rename_i hc
+      obtain ⟨hsz, hbr⟩ := hc
+      split at h
+      · rename_i A' hA'
+        obtain ⟨A'', hst, rfl⟩ := Option.map_eq_some_iff.mp hA'
+        cases hF with
+        | cons hI hP =>
+        have hnb : i.isBrz = false := by cases i <;> simp_all [CI.isBr, CI.isBrz]
+        have hle : CLe A'' B :=
+          ((⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩ : CLe A''
+            { A'' with pc := A.pc, scc := if i.keepsScc then A''.scc else none }).trans
+            (runS_le Q h))
+        have hB'' : CBnd ps L M s0 A'' := hB.of_le hle
+        have hBp'' : CBnd ps Lp M s0 A'' := hBp.of_le hle
+        obtain ⟨u, t', Mt', h1, hk, hJ', hpc', hR', hscc⟩ :=
+          item_sound hrel hI hnb hst hJ hpc hR.rel hB''
+        obtain ⟨u2, ks0, h1', hl, hks0⟩ :=
+          item_log hrel Perm hperm hI hnb hst hJ hpc hR.rel hB'' hBp''
+        rw [h1] at h1'
+        cases h1'
+        have hRU : CRelU ps M s0 E
+            { A'' with pc := A.pc, scc := if i.keepsScc then A''.scc else none } t' Mt' := by
+          refine ⟨crel_congr hR' rfl rfl rfl rfl rfl rfl, hR.pc, fun x hx l hl => ?_⟩
+          simp only at hx
+          split at hx
+          · rename_i hks
+            exact hscc hks hR.scc x hx l hl
+          · cases hx
+        refine hGL hJ hpc hk h1 hl hks0
+          (body_reach_log hrel Perm hperm G hGL Q R _ _ B u t' Mt' h hP hB hBp hJ' hpc' hRU ?_)
+        intro u2 t2 M2 hJ2 hpc2 hR2
+        exact K u2 t2 M2 hJ2 (by simpa [sizeOf, Nat.add_assoc] using hpc2) hR2
+      · cases h
+    · cases h
+
+/-- **A loop with the log** (`loop_reach` with the log): the proof of `loop_reach`, with
+`body_reach_log` for the body and `minv_brc_log` (no entry) for the back branch. -/
+theorem loop_reach_log (hrel : ∀ k, inp.releases k = []) {E : Nat → Env} [hE : EnvOkC ps M s0 E]
+    {b : BitVec 64} {code : Array (BitVec 32)} {L Lp : Layout} (Perm : LogKey → Prop)
+    (hperm : ∀ (i : TI) (t : WaveState cfg), i.Pre {} Lp t →
+      ∀ x ∈ i.keys L.pageBytes t, Perm x)
+    (G : Isa.cdna5.State cfg → Prop)
+    (hGL : ∀ {st u : Isa.cdna5.State cfg} {t : WaveState cfg} {Mt : Bytes} {k : Nat}
+      {ks : List LogKey}, MInv inp b code {} L st t Mt → t.pc = b + BitVec.ofNat 64 (4 * k) →
+      k < code.size → (mmachine cfg Table.forms5 inp).step b () st = .next u →
+      LogExt st.cu.mem.vm u.cu.mem.vm ks → (∀ x ∈ ks, Perm x) → G u → G st)
+    {k : Nat} {A0 : CState} {P : List CI} {k' : Nat} {AX : CState}
+    (h : loopItem ps k A0 P = some (k', AX)) (hF : CFacts b code k P) (hB : CBnd ps L M s0 AX)
+    (hBp : CBnd ps Lp M s0 AX)
+    {st : Isa.cdna5.State cfg} {t : WaveState cfg} {Mt : Bytes}
+    (hJ : MInv inp b code {} L st t Mt) (hpc : t.pc = b + BitVec.ofNat 64 (4 * k))
+    (hR : CRelU ps M s0 E A0 t Mt)
+    (K : ∀ u t' Mt', MInv inp b code {} L u t' Mt' → t'.pc = b + BitVec.ofNat 64 (4 * k') →
+      CRelU ps M s0 E AX t' Mt' → G u) : G st := by
+  obtain ⟨Ls, Ks, B, Q, R, cls, n, jj, c, cn, U, hlen, hout, hg, hpcf, rfl, hn, rfl, hrun, hchk,
+    hra, hrc, hc, hcnt, rfl⟩ := loopItem_spec h
+  have hLC := loopCheck_spec hchk
+  have hCnt := cntOf_sound hcnt
+  have hBB : CBnd ps L M s0 B := hB.of_le (exitState_le _ _ _)
+  have hBBp : CBnd ps Lp M s0 B := hBp.of_le (exitState_le _ _ _)
+  have hF' : CFacts b code k (Q ++ CI.brc cls n jj k :: R) := hF
+  have hFb := cfacts_append Q hF'
+  have hI : CI.Ok b code (k + sizeOf Q) (CI.brc cls n jj k) := hFb.head
+  have hkb : k + sizeOf Q < code.size := CFacts.lt hFb (by simpa [CI.size] using hn)
+  let T : Nat → Nat := fun l => eqCount (cn.eval (E l))
+  have hpcA0 : ∀ l < 32, A0.pc.eval (E l) = true := hR.pc
+  have key : ∀ (m j : Nat) (st : Isa.cdna5.State cfg) (t : WaveState cfg) (Mt : Bytes),
+      (∀ l < 32, j < T l) → T 0 ≤ j + m → MInv inp b code {} L st t Mt →
+      t.pc = b + BitVec.ofNat 64 (4 * k) →
+      CRelU ps M s0 (itEnv E (stepOfB Ls B) Ls.init j) (invState A0 Ls Ks) t Mt → G st := by
+    intro m
+    induction m with
+    | zero =>
+      intro j st t Mt hj hm
+      have := hj 0 (by decide)
+      omega
+    | succ m ih =>
+      intro j st t Mt hj hm hJ hpc hRj
+      haveI := envOkC_it (M := M) (s0 := s0) (E := E) hlen (stepOfB Ls B) Ls.init j
+      refine body_reach_log hrel Perm hperm G hGL Q (CI.brc cls n jj k :: R) k _ B st t Mt hrun
+        hF' hBB hBBp hJ hpc hRj ?_
+      intro u t' Mt' hJ' hpc' hRB
+      obtain ⟨u', h1, hJ'', hl⟩ := minv_brc_log hrel hI hJ' hpc'
+      have hcond := takenC_sound hc hRB
+      have hcv : ∀ l < 32, brCond cls t' = decide (j + 1 < T l) := fun l hl => by
+        rw [hcond l hl]
+        exact (hCnt.2 (E l)).2 _ j (hj l hl)
+      have hRb := crelU_brPostC hRB (brCond cls t') n jj
+      have hpcB : ∀ l < 32, A0.pc.eval (itEnv E (stepOfB Ls B) Ls.init j l) = true :=
+        fun l hl => by
+          have := hRB.pc l hl
+          rwa [hLC.pc] at this
+      refine hGL hJ' hpc' hkb h1 hl (fun _ h => by cases h) ?_
+      cases hbc : brCond cls t' with
+      | true =>
+        have hj' : ∀ l < 32, j + 1 < T l := fun l hl => by
+          have := hcv l hl; rw [hbc] at this
+          exact of_decide_eq_true this.symm
+        refine ih (j + 1) _ _ Mt' hj' (by omega) hJ'' (brPostC_pc_taken hI hpc' hbc) ?_
+        refine ⟨crel_next hRb.rel hout hg hLC, fun l hl => ?_, fun x hx => by
+          simp [invState] at hx⟩
+        simp only [invState]
+        rw [bexpr_move (fun l => (itEnv_agree E (stepOfB Ls B) Ls.init j l).symm.trans
+          (itEnv_agree E (stepOfB Ls B) Ls.init (j + 1) l)) hpcf l]
+        exact hpcB l hl
+      | false =>
+        have hj' : ∀ l < 32, j + 1 = T l := fun l hl => by
+          have := hcv l hl; rw [hbc] at this
+          have h2 := of_decide_eq_false this.symm
+          have := hj l hl
+          omega
+        have hpc2 := brPostC_pc_fall (n := n) (j := jj) b hpc' hbc
+        refine K u' _ Mt' hJ'' (by rw [hpc2]) ⟨crel_exit hRb.rel hLC hg hj', fun l hl => ?_,
+          fun x hx => by simp [exitState] at hx⟩
+        simp only [exitState, hLC.pc]
+        exact hpcA0 l hl
+  have hT0 : ∀ l < 32, 0 < T l := fun l _ => eqCount_pos _
+  haveI := envOkC_it (M := M) (s0 := s0) (E := E) hlen (stepOfB Ls B) Ls.init 0
+  refine key (2 ^ 32) 0 st t Mt hT0 (by have := eqCount_le (cn.eval (E 0)); omega) hJ hpc ?_
+  refine ⟨crel_entry (stepOfB Ls B) hR.rel hout hg hLC hra hrc, fun l hl => ?_, fun x hx => by
+    simp [invState] at hx⟩
+  simp only [invState]
+  rw [bexpr_move (itEnv_agree E _ _ 0) hpcf l]
+  exact hpcA0 l hl
+
+end
+
 /-- **The log of the body run with uniform branches** (`runF_reach` with the log). From the run
 invariant at word `w`, where the analysis has the current state or a pending state `X`, a wave
 and bytes that meet `X`, and the accesses of the final state allowed on `L` and on `Lp`, the
@@ -234,22 +399,57 @@ whose keys each satisfy `Perm`. The proof follows `runF_reach`: a step at a word
 is not does not move the machine; a step at the wave's word runs one item (`item_log`) or one
 SOPP branch (`minv_brc_log`, no entry). -/
 theorem runF_reach_log (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M : Bytes}
-    {s0 : WaveState cfg} {b : BitVec 64} {code : Array (BitVec 32)} {L Lp : Layout}
+    {s0 : WaveState cfg} {E : Nat → Env} [EnvOkC ps M s0 E] {b : BitVec 64}
+    {code : Array (BitVec 32)} {L Lp : Layout}
     (hs : code.size < 2 ^ 32) (Pr : Isa.cdna5.State cfg → Prop) (Perm : LogKey → Prop)
     (hperm : ∀ (i : TI) (t : WaveState cfg), i.Pre {} Lp t →
       ∀ x ∈ i.keys L.pageBytes t, Perm x)
-    {Pall : List CI} (hF : CFacts b code 0 Pall) :
+    {lp : Bool} {Pall : List CI} (hF : CFacts b code 0 Pall) :
     ∀ (fuel k : Nat) (cur : Option CState) (pend : List (Nat × CState)) (Af : CState),
-      runF ps Pall fuel k cur pend = some Af → CBnd ps L M s0 Af → CBnd ps Lp M s0 Af →
+      runF ps lp Pall fuel k cur pend = some Af → CBnd ps L M s0 Af → CBnd ps Lp M s0 Af →
       ∀ (w : Nat) (X : CState) (st : Isa.cdna5.State cfg) (t : WaveState cfg) (Mt : Bytes),
         ((w = k ∧ cur = some X) ∨ (w, X) ∈ pend) → MInv inp b code {} L st t Mt →
-        t.pc = b + BitVec.ofNat 64 (4 * w) → CRelU ps M s0 X t Mt →
+        t.pc = b + BitVec.ofNat 64 (4 * w) → CRelU ps M s0 E X t Mt →
         ∃ u ks, Reach ((mregion b code.size Pr).sys (mmachine cfg Table.forms5 inp))
             ((mregion b code.size Pr).exitTest (mmachine cfg Table.forms5 inp)) st (.exit u) ∧
           LogExt st.cu.mem.vm u.cu.mem.vm ks ∧ ∀ x ∈ ks, Perm x
   | 0, _, _, _, _, h, _, _, _, _, _, _, _, _, _, _, _ => by simp [runF] at h
   | fuel + 1, k, cur, pend, Af, h, hB, hBp, w, X, st, t, Mt, hpos, hJ, hpc, hR => by
     simp only [runF] at h
+    split at h
+    · rename_i k' A' pend' hl
+      have hl' : loopStep ps Pall k cur pend = some (k', A', pend') := by
+        cases lp <;> simp_all
+      obtain ⟨A, Q, P, hm, hsk, hli⟩ := loopStep_spec hl'
+      obtain ⟨-, h2, h3⟩ := mergeAt_spec k pend cur hm
+      by_cases hat : w = k ∧ (cur = some X ∨ (k, X) ∈ pend)
+      · obtain ⟨rfl, hX⟩ := hat
+        obtain ⟨C, hC, -, hCR⟩ := h3 X hX
+        cases hC
+        have hRA := hCR hR
+        obtain ⟨hPQ, hQ⟩ := skipW_spec Pall w hsk
+        have hFe := cfacts_append Q (hPQ ▸ hF : CFacts b code 0 (Q ++ P))
+        rw [Nat.zero_add, hQ] at hFe
+        have hleX : CLe A' Af := (runF_le fuel _ _ _ h).1 _ rfl
+        exact loop_reach_log hrel Perm hperm
+          (fun st => ∃ u ks, Reach ((mregion b code.size Pr).sys (mmachine cfg Table.forms5 inp))
+            ((mregion b code.size Pr).exitTest (mmachine cfg Table.forms5 inp)) st (.exit u) ∧
+            LogExt st.cu.mem.vm u.cu.mem.vm ks ∧ ∀ x ∈ ks, Perm x)
+          (fun hJ hpc hk h1 hl hks0 ⟨v, ks, hv, hlv, hks⟩ =>
+            ⟨v, _ ++ ks, reach_step hJ hpc hk hs h1 hv, hl.trans hlv, fun x hx => by
+              rcases List.mem_append.1 hx with hx | hx
+              · exact hks0 x hx
+              · exact hks x hx⟩)
+          hli hFe (hB.of_le hleX) (hBp.of_le hleX) hJ hpc hRA (fun u t' Mt' hJ' hpc' hR' =>
+            runF_reach_log hrel hs Pr Perm hperm hF fuel k' (some A') pend' Af h hB hBp k' A' u
+              t' Mt' (.inl ⟨rfl, rfl⟩) hJ' hpc' hR')
+      · have hp : (w, X) ∈ pend ∧ w ≠ k := by
+          rcases hpos with ⟨rfl, hc⟩ | hp
+          · exact absurd ⟨rfl, .inl hc⟩ hat
+          · refine ⟨hp, fun hw => hat ⟨hw, .inr ?_⟩⟩
+            rw [← hw]; exact hp
+        exact runF_reach_log hrel hs Pr Perm hperm hF fuel _ _ _ Af h hB hBp w X st t Mt
+          (.inr (h2 _ hp.1 hp.2)) hJ hpc hR
     split at h
     · rename_i r hs'
       subst h
@@ -294,7 +494,7 @@ theorem runF_reach_log (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M 
             item_log hrel Perm hperm hI hnb hst hJ hpc hRA.rel hB'' hBp''
           rw [h1] at h1'
           cases h1'
-          have hRU : CRelU ps M s0
+          have hRU : CRelU ps M s0 E
               { A'' with pc := A.pc, scc := if i.keepsScc then A''.scc else none } t' Mt' := by
             refine ⟨crel_congr hR' rfl rfl rfl rfl rfl rfl, hRA.pc, fun x hx l hl => ?_⟩
             simp only at hx
@@ -313,10 +513,10 @@ theorem runF_reach_log (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M 
           have hcond := takenC_sound hc hRA
           have hRb := crelU_brPostC hRA (brCond cls t) n j
           have hstep : ∀ {k2 : Nat} {cur2 : Option CState} {pend2 : List (Nat × CState)}
-              {w2 : Nat} {Y : CState}, runF ps Pall fuel k2 cur2 pend2 = some Af →
+              {w2 : Nat} {Y : CState}, runF ps lp Pall fuel k2 cur2 pend2 = some Af →
               ((w2 = k2 ∧ cur2 = some Y) ∨ (w2, Y) ∈ pend2) →
               (brPostC (brCond cls t) t n j).pc = b + BitVec.ofNat 64 (4 * w2) →
-              CRelU ps M s0 Y (brPostC (brCond cls t) t n j) Mt →
+              CRelU ps M s0 E Y (brPostC (brCond cls t) t n j) Mt →
               ∃ u ks, Reach ((mregion b code.size Pr).sys (mmachine cfg Table.forms5 inp))
                   ((mregion b code.size Pr).exitTest (mmachine cfg Table.forms5 inp)) st
                   (.exit u) ∧ LogExt st.cu.mem.vm u.cu.mem.vm ks ∧ ∀ x ∈ ks, Perm x := by
@@ -392,8 +592,13 @@ theorem cf_body_reach_log (hrel : ∀ k, inp.releases k = []) {ps : List Param}
     cases hA
     exact crun_reach_log hrel hs Pr Perm hperm r.prog.length r.prog 0 _ _ st s0 M
       (Nat.le_refl _) hfacts h0 hJ hpc0 hR0 hB hBp
-  · exact runF_reach_log hrel hs Pr Perm hperm hfacts _ 0 _ [] A hA hB hBp 0 CState.init st s0 M
-      (.inl ⟨rfl, rfl⟩) hJ hpc0 ⟨hR0, fun _ _ => rfl, fun x hx => by cases hx⟩
+  · split at hA
+    · rename_i A1 h1
+      cases hA
+      exact runF_reach_log hrel hs Pr Perm hperm hfacts _ 0 _ [] _ h1 hB hBp 0 CState.init st s0
+        M (.inl ⟨rfl, rfl⟩) hJ hpc0 ⟨hR0, fun _ _ => rfl, fun x hx => by cases hx⟩
+    · exact runF_reach_log hrel hs Pr Perm hperm hfacts _ 0 _ [] A hA hB hBp 0 CState.init st s0
+        M (.inl ⟨rfl, rfl⟩) hJ hpc0 ⟨hR0, fun _ _ => rfl, fun x hx => by cases hx⟩
 
 /-- **The kernel run's log with control flow, launch state to the halt** (`cf_kernel_ids` with
 the log): the run halts in `v`, and the log of `v` is the log of `st` followed by entries whose

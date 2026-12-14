@@ -22,6 +22,8 @@ TABLE = [
     ("RjLLVM/Gen/Source/Examples.lean", "madd_i32_src", "fixtures/madd_i32/input.ll"),
     ("RjLLVM/Gen/CFG/ExamplesU.lean", "uniform_i32_src", "fixtures/uniform_i32/input.ll"),
     ("RjLLVM/Gen/CFG/ExamplesU.lean", "sum4_i32_src", "fixtures/sum4_i32/input.ll"),
+    ("RjLLVMTest/CFGLoops.lean", "sum_n_i32_src", "fixtures/sum_n_i32/input.ll"),
+    ("RjLLVMTest/CFGLoops.lean", "prod_n_i32_src", "fixtures/prod_n_i32/input.ll"),
 ]
 
 

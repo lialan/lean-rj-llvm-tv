@@ -22,6 +22,11 @@ normal form. A divergent branch on the source side (`br i1` with a `phi`, or `se
 EXEC masks on the target side give selections on the same compares (`lit`: the source's
 `icmp ult %i, 16` and the machine's `v_cmpx_lt_u32 15, v0` are the same atom with opposite
 polarity), so the check is a finite truth table.
+
+A loop whose trip count is an argument gives a fold on both sides (`CExpr.fold`): the join of
+two folds (`joinF`, `joinF_sound`) needs the same placeholder and ring-equal trip count, initial
+value and step, then joins the bodies; `cf_tvF` takes this join. A failed join is `false`: the
+kernel is not validated (UNKNOWN), never a wrong result.
 -/
 
 namespace RjLLVM.Gen.CFG
@@ -42,6 +47,11 @@ local notation "cfg" => @WaveConfig.gfx1250R RjLLVM.ISA.fillRegs
 /-- **The join of two selected values**: equal values in every environment. -/
 theorem eval_eq_of_joinOk {s t : CExpr} (h : joinOk s t = true) (ρ : Env) : s.eval ρ = t.eval ρ := by
   obtain ⟨v, hs, ht⟩ := joinOk_sound h ρ
+  simp only [CExpr.eval, hs, ht]
+
+/-- **The join of two values with folds**: equal values in every environment. -/
+theorem eval_eq_of_joinF {s t : CExpr} (h : joinF s t = true) (ρ : Env) : s.eval ρ = t.eval ρ := by
+  obtain ⟨v, hs, ht⟩ := joinF_sound h ρ
   simp only [CExpr.eval, hs, ht]
 
 /-- **The TV statement of a kernel with control flow** at the instruction-sequence level. -/
@@ -80,5 +90,19 @@ theorem cf_tv {D : LeanNanoLlvm.AST.Definition} {dl : LeanNanoLlvm.AST.DataLayou
   rw [hout] at hbytes hframe
   refine ⟨v, hrun, huniq, fun l hl j hj => ?_, hframe⟩
   rw [hbytes l hl j hj, eval_eq_of_joinOk hjoin]
+
+/-- **`cf_tvF`**: the TV statement from the per-kernel checks, with the join of folds. -/
+theorem cf_tvF {D : LeanNanoLlvm.AST.Definition} {dl : LeanNanoLlvm.AST.DataLayout} {sp : CFSpec}
+    {body : Array (BitVec 32)} {r : CTgtResult}
+    (hsrc : CFKernelSource D dl sp) (hk : CFKernel sp.params body r)
+    (hjoin : joinF sp.val r.val = true) (hout : r.out = sp.out) :
+    CFTV D dl sp body r := by
+  refine ⟨hsrc, hout, ?_⟩
+  intro inp hrel b w0 L st s M Pr Pb Pe hJ hpc hlb hle hw0 hv hex hload hin hw
+  obtain ⟨v, hrun, huniq, hbytes, hframe⟩ :=
+    hk hrel Pr Pb Pe hJ hpc hlb hle hw0 hv hex hload hin (hout ▸ hw)
+  rw [hout] at hbytes hframe
+  refine ⟨v, hrun, huniq, fun l hl j hj => ?_, hframe⟩
+  rw [hbytes l hl j hj, eval_eq_of_joinF hjoin]
 
 end RjLLVM.Gen.CFG

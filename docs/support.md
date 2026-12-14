@@ -155,11 +155,12 @@ constant and constants (`xor x, -1` as `not x`); `and`, `or`, `xor`, `smin`, `sm
 commutativity and associativity of each one operation. An equal value with another normal form
 gives UNKNOWN.
 
-**Control flow** (`RjLLVM/Gen/CFG/`, theorem `cf_tv`; fixtures `ifelse_i32`, `select_i32`,
-`uniform_i32`, `sum4_i32`; on the `rjtv prove` path at level 1 only, see "Kernel classes"
-below): a CFG with `icmp`, `select i1`, `br i1` and `phi i32` on the source side
-(`cfSrcAnalyze`), divergent `if`/`else` with EXEC masks, `v_cmp*`, `v_cndmask_b32` and
-`s_cbranch_execz`, or uniform branches on SCC and constant-count loops (unrolled), on the
+**Control flow** (`RjLLVM/Gen/CFG/`, theorems `cf_tv`, `cf_tvF`; fixtures `ifelse_i32`,
+`select_i32`, `uniform_i32`, `sum4_i32`, `sum_n_i32`, `prod_n_i32`; on the `rjtv prove` path at
+level 1 only, see "Kernel classes" below): a CFG with `icmp`, `select i1`, `br i1` and `phi i32`
+on the source side (`cfSrcAnalyze`), divergent `if`/`else` with EXEC masks, `v_cmp*`,
+`v_cndmask_b32` and `s_cbranch_execz`, or uniform branches on SCC, constant-count loops
+(unrolled) and loops whose trip count is an argument, on the
 target side (`cfTgtAnalyze`). The straight-line shapes inside it:
 
 * Source: the shapes of `srcAnalyze` without a definedness obligation, or whose obligations are
@@ -169,7 +170,21 @@ target side (`cfTgtAnalyze`). The straight-line shapes inside it:
   `llvm.abs` with `i1 true`); the CFG analysis does not carry obligations.
 * Source loops: a `br i1` whose condition is ground (`BExpr.decide?`) is followed, not joined,
   so a loop with a constant trip count is walked iteration by iteration (at most
-  `blocks + 256` jumps, `cfFuel`). A loop whose exit test is not ground gives `none`.
+  `blocks + 256` jumps, `cfFuel`).
+* Source loops whose trip count is an argument (`Source/Loop.lean`, `loopSum`; tried only when
+  the walk above fails): a single-block loop `B` (`br i1 %c, B, X` or `br i1 %c, X, B`) whose
+  phis are induction variables `e0 + j` (the back-edge value is `e0 + (j + 1)` in the ring
+  normal form) and at most one accumulator; the body is straight-line shapes without a store,
+  and `icmp`. The continue test (`%c` or `not %c`) must be `A != B`, `A <s B` or `A <u B` (or
+  an equivalent `icmp`) with one side an induction variable and the other side without
+  placeholders (`cntOf`); the loop runs `eqCount E` iterations, at least one (`smax(n, 1)` gives
+  one iteration for `n <= 0`). The value after the loop is a fold
+  `CExpr.fold <x, E, init, step> v` (`accAt`); the registers that read the iteration are
+  dropped at the exit, except the accumulator's step, which becomes the fold result. The
+  obligations of the body must hold in every iteration `j < U` (`oblLoop`, with `U` a bound of
+  the count from `smax(_, c)`): `add nuw nsw %k, c` on an induction variable is discharged from
+  the iteration bound (`k + c < 2^31`); no contract precondition is added. The proof
+  (`loop_iter`) is by induction on the iterations left.
 * Target: every `TI` form of `tgtAnalyze`, `TI.vbin` with each `VOp` (`.bin VBin`, `.un VUn`,
   `.s SOp`). A SALU operation (`.s`) writes an SGPR on every lane, whatever EXEC is: its value
   is the uniform `SV.val`, and it is not *inert*, so `s_cbranch_execz` cannot skip it.
@@ -183,7 +198,19 @@ target side (`cfTgtAnalyze`). The straight-line shapes inside it:
   `pc ∧ ¬c`, and the states join at the target (`CState.merge`: registers select on the path
   condition, scalar values that differ become unknown, the stores must be equal). A body is
   analysed by `CState.run` (EXEC branches) or else by `runF`; EXEC branches inside uniform
-  control flow, and loops whose trip count is a kernel argument (`sum_n_i32`), give `none`.
+  control flow give `none`.
+* Target loops whose trip count is an argument (`Target/LoopSound.lean`, `loopItem`; tried only
+  when the analyses above fail): a header word `k`, branch-free items, then one
+  `s_cbranch_scc0/1` back to `k`. The analysis proposes the invariant (one VGPR accumulator
+  `arg accIx`, one SGPR counter `e0 ± j`, the registers the body does not change kept, the
+  others unknown), runs the body once, and checks that it gives the forms of iteration `j + 1`
+  (ring normal form); the SCC test gives the count by `cntOf`, which must read an argument (a
+  constant count stays with unrolling). The proof (`loop_reach`) is by induction on the
+  iteration, with the distance to the trip count as the measure. The value after the loop is
+  the same fold as on the source side; `joinF` compares count, initial value and step in the
+  ring normal form (`cf_tvF`). SCC set by `s_cmp_*` survives the waits and the VALU operations
+  that write one VGPR (`CI.keepsScc`). Not covered (UNKNOWN): a zero-trip guard around the loop, more
+  than one accumulator, nested loops, a second loop that reads the first fold.
 
 ### Kernel classes of `rjtv prove` (claim version 4)
 

@@ -4,8 +4,8 @@
 #
 # For each fixture (the straight-line fixtures fill_i32, add3_i32, add3_i32_O0, xorsub_i32,
 # shlor_i32, madd_i32; the kernel classes of docs/support.md: the control-flow fixtures ifelse_i32,
-# select_i32, uniform_i32 (a uniform branch on SCC), sum4_i32 (a loop with a constant trip count)
-# and the coverage fixtures add_nsw_i32, relu_i32, abs_i32, shlv_i32, minmax_i32,
+# select_i32, uniform_i32 (a uniform branch on SCC), sum4_i32 (a loop with a constant trip count),
+# sum_n_i32 and prod_n_i32 (loops whose trip count is an argument) and the coverage fixtures add_nsw_i32, relu_i32, abs_i32, shlv_i32, minmax_i32,
 # ordisj_i32, not_i32, lshrc_i32, some of them with definedness obligations) and each profile that `rjtv prove` issues (checked-sync, checked-async) it runs `rjtv prove` on
 # input.ll and the fixture's kernel.s (`--asm`: the certificate is a `StrictAsm` theorem about the
 # instruction words that the pinned llvm-mc gives) and then `rjtv replay --strict` on the
@@ -19,7 +19,8 @@
 #
 # A row passes only if prove gives VERIFIED and the strict replay gives the same verdict. Every
 # other verdict (UNKNOWN, unsupported, skipped) counts as not passed. The checked-async row of a
-# control-flow fixture (ifelse_i32, select_i32, uniform_i32, sum4_i32) is not a pass: its expected result is UNKNOWN
+# control-flow fixture (ifelse_i32, select_i32, uniform_i32, sum4_i32, sum_n_i32, prod_n_i32) is
+# not a pass: its expected result is UNKNOWN
 # (openObligation, "no level-2 claim"; AsmClaimCF … .checkedAsync is False), before any Lean run. The O0 and O3 rows of
 # add3_i32 are separate proofs, each bound to its own instruction words.
 #
@@ -63,13 +64,14 @@ timed() { # timed <time file> <log> <cmd...>: run, record wall seconds and peak 
 cases="$work/cases.tsv"
 : >"$cases"
 FIXTURES="fill_i32 add3_i32 add3_i32_O0 xorsub_i32 shlor_i32 madd_i32 ifelse_i32 select_i32
-  uniform_i32 sum4_i32 add_nsw_i32 relu_i32 abs_i32 shlv_i32 minmax_i32 ordisj_i32 not_i32 lshrc_i32"
+  uniform_i32 sum4_i32 sum_n_i32 prod_n_i32 add_nsw_i32 relu_i32 abs_i32 shlv_i32 minmax_i32 ordisj_i32 not_i32 lshrc_i32"
 for fx in $FIXTURES; do
   kernel="${fx%_O0}"
   case "$kernel" in
     fill_i32) con=contracts/fill32.json ;;
     add3_i32) con=contracts/add3_32.json ;;
-    ifelse_i32 | select_i32 | uniform_i32 | sum4_i32) con="contracts/$kernel.json" ;;
+    ifelse_i32 | select_i32 | uniform_i32 | sum4_i32 | sum_n_i32 | prod_n_i32)
+      con="contracts/$kernel.json" ;;
     *)
       con="$work/$kernel.json"
       "$rjtv" contract --source "fixtures/$fx/input.ll" --kernel "$kernel" >"$con" 2>/dev/null ||
@@ -92,7 +94,7 @@ run_case() { # run_case <fx> <kernel> <contract> <input> <profile>: one row of t
   local cfa=0
   case "$fx:$profile" in
     ifelse_i32:checked-async | select_i32:checked-async | uniform_i32:checked-async | \
-      sum4_i32:checked-async) cfa=1 ;;
+      sum4_i32:checked-async | sum_n_i32:checked-async | prod_n_i32:checked-async) cfa=1 ;;
   esac
   if [ "$no_proof" = 1 ] && [ "$input" = input.ll ] && [ "$profile" != legacy-sync ] &&
     [ "$cfa" = 0 ]; then
@@ -132,7 +134,7 @@ wait
 echo "matrix: wall $((SECONDS - m_t0)) s"
 
 python3 - "$rows" "$out_md" "$out_json" "$no_proof" "$(git rev-parse HEAD 2>/dev/null)" <<'EOF'
-CF = {"ifelse_i32", "select_i32", "uniform_i32", "sum4_i32"}
+CF = {"ifelse_i32", "select_i32", "uniform_i32", "sum4_i32", "sum_n_i32", "prod_n_i32"}
 import json, sys, datetime
 rows_f, out_md, out_json, no_proof, head = sys.argv[1:6]
 V = {0: "VERIFIED", 1: "COUNTEREXAMPLE", 2: "UNKNOWN", 3: "INVALID INPUT"}
@@ -198,7 +200,8 @@ for line in open(rows_f):
              replay_s=secs(rt), replay_peak_gib=peak(rt), passed=passed, expected=expected)
     rows.append(r)
 FX = ["fill_i32", "add3_i32", "add3_i32_O0", "xorsub_i32", "shlor_i32", "madd_i32",
-      "ifelse_i32", "select_i32", "uniform_i32", "sum4_i32", "add_nsw_i32", "relu_i32", "abs_i32", "shlv_i32", "minmax_i32",
+      "ifelse_i32", "select_i32", "uniform_i32", "sum4_i32", "sum_n_i32", "prod_n_i32",
+      "add_nsw_i32", "relu_i32", "abs_i32", "shlv_i32", "minmax_i32",
       "ordisj_i32", "not_i32", "lshrc_i32"]
 PR = ["checked-sync", "checked-async", "legacy-sync"]
 rows.sort(key=lambda r: (FX.index(r["fixture"]), r["input"], PR.index(r["profile"])))
@@ -220,7 +223,7 @@ md.append("A row passes only if `rjtv prove --profile P` gives VERIFIED with a t
           "`amdgpu-no-workitem-id-x`: its expected result is UNKNOWN (sourceUndefined), not a pass. "
           "A `legacy-sync` row checks that prove refuses that profile (INVALID INPUT). "
           "The checked-async row of a control-flow fixture (`ifelse_i32`, `select_i32`, "
-          "`uniform_i32`, `sum4_i32`) expects "
+          "`uniform_i32`, `sum4_i32`, `sum_n_i32`, `prod_n_i32`) expects "
           "UNKNOWN (openObligation): the control-flow class has no level-2 claim. Class: the "
           "kernel class of `result.json` (`straight`, `obligations` with the number of "
           "obligations in the contract's `pre`, `controlFlow`). "

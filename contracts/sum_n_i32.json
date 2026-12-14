@@ -1,0 +1,58 @@
+{
+  "kernel": "sum_n_i32",
+  "device": {
+    "arch": "gfx1250",
+    "model": "mi455x",
+    "wave_size": 32
+  },
+  "grid": [
+    32,
+    1,
+    1
+  ],
+  "workgroup": [
+    32,
+    1,
+    1
+  ],
+  "args": [
+    {
+      "name": "out",
+      "kind": "global_buffer",
+      "access": "write",
+      "size_bytes": 128,
+      "align": 4,
+      "non_null": true,
+      "no_overlap": [
+        "code_object",
+        "kernarg"
+      ],
+      "initial_contents": "arbitrary"
+    },
+    {
+      "name": "a",
+      "kind": "global_buffer",
+      "access": "read",
+      "size_bytes": 128,
+      "align": 4,
+      "non_null": true,
+      "no_overlap": [
+        "code_object",
+        "kernarg"
+      ],
+      "initial_contents": "arbitrary"
+    },
+    {
+      "name": "n",
+      "kind": "scalar",
+      "value": "arbitrary",
+      "type": "i32"
+    }
+  ],
+  "pairwise_disjoint": [
+    "out",
+    "a"
+  ],
+  "no_concurrent_writers": true,
+  "no_volatile_atomic_barrier_lds": true
+}

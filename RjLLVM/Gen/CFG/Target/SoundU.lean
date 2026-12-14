@@ -1,10 +1,10 @@
 -- SPDX-License-Identifier: MIT
-import RjLLVM.Gen.CFG.Target.Sound
+import RjLLVM.Gen.CFG.Target.LoopSound
 
 /-!
 # Control flow, target side: uniform branches and loops are sound
 
-`CRelU ps M s0 A t Mt`: `CRel`, the path condition `A.pc` holds on every lane, and the abstract
+`CRelU ps M s0 E A t Mt`: `CRel`, the path condition `A.pc` holds on every lane, and the abstract
 SCC (when known) is the machine's SCC on every lane.
 
 * `crelU_merge_left`, `crelU_merge_right`: a wave that meets one of two states whose path
@@ -20,6 +20,7 @@ SCC (when known) is the machine's SCC on every lane.
 -/
 
 set_option maxRecDepth 100000
+set_option linter.unusedSectionVars false
 
 namespace RjLLVM.Gen.CFG.Target
 
@@ -37,14 +38,15 @@ local notation "cfg" => @WaveConfig.gfx1250R RjLLVM.ISA.fillRegs
 variable {inp : Inputs}
 
 /-- The relation with the path condition and SCC. -/
-structure CRelU (ps : List Param) (M : Bytes) (s0 : WaveState cfg) (A : CState)
+structure CRelU (ps : List Param) (M : Bytes) (s0 : WaveState cfg) (E : Nat → Env) (A : CState)
     (t : WaveState cfg) (Mt : Bytes) : Prop where
-  rel : CRel ps M s0 A t Mt
-  pc : ∀ l < 32, A.pc.eval (tgtEnv ps M s0 l) = true
-  scc : ∀ x, A.scc = some x → ∀ l < 32, sccOf t = x.eval (tgtEnv ps M s0 l)
+  rel : CRel ps M s0 E A t Mt
+  pc : ∀ l < 32, A.pc.eval (E l) = true
+  scc : ∀ x, A.scc = some x → ∀ l < 32, sccOf t = x.eval (E l)
 
 section
-variable {ps : List Param} {M : Bytes} {s0 : WaveState cfg}
+variable {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {E : Nat → Env}
+  [hE : EnvOkC ps M s0 E]
 
 /-! ## Joins -/
 
@@ -67,14 +69,14 @@ theorem merge_le {A B C : CState} (h : A.merge B = some C) : CLe A C ∧ CLe B C
 /-- The join, on a wave that meets the state selected by `A.pc` (`q`), and the out of `X`. -/
 theorem crelU_merge {A B C X : CState} {t : WaveState cfg} {Mt : Bytes} (h : A.merge B = some C)
     (q : Bool) (hX : X = if q then A else B)
-    (hq : ∀ l < 32, A.pc.eval (tgtEnv ps M s0 l) = q) (hR : CRelU ps M s0 X t Mt) :
-    CRelU ps M s0 C t Mt := by
+    (hq : ∀ l < 32, A.pc.eval (E l) = q) (hR : CRelU ps M s0 E X t Mt) :
+    CRelU ps M s0 E C t Mt := by
   unfold CState.merge at h
   split at h
   · rename_i heq
     cases h
     have hsel : ∀ {α : Type} (x y : α), ∀ l < 32,
-        (if A.pc.eval (tgtEnv ps M s0 l) then x else y) = if q then x else y := by
+        (if A.pc.eval (E l) then x else y) = if q then x else y := by
       intro α x y l hl; rw [hq l hl]
     have hXout : X.out = A.out := by subst hX; cases q <;> simp [heq]
     have hR' := hR.rel
@@ -85,7 +87,7 @@ theorem crelU_merge {A B C X : CState} {t : WaveState cfg} {Mt : Bytes} (h : A.m
     · show _ = (BExpr.bite A.pc A.g B.g).eval _
       rw [BExpr.eval_bite, hsel _ _ l hl, hR'.exec l hl, hX]
       cases q <;> rfl
-    · show SVOk ps M s0 (if A.sg j = B.sg j then A.sg j else .unk) _
+    · show SVOkE M s0 E (if A.sg j = B.sg j then A.sg j else .unk) _
       split
       · rename_i he
         have := hR'.sg j hj
@@ -134,12 +136,12 @@ theorem crelU_merge {A B C X : CState} {t : WaveState cfg} {Mt : Bytes} (h : A.m
   · cases h
 
 theorem crelU_merge_left {A B C : CState} {t : WaveState cfg} {Mt : Bytes}
-    (h : A.merge B = some C) (hR : CRelU ps M s0 A t Mt) : CRelU ps M s0 C t Mt :=
+    (h : A.merge B = some C) (hR : CRelU ps M s0 E A t Mt) : CRelU ps M s0 E C t Mt :=
   crelU_merge h true rfl hR.pc hR
 
 theorem crelU_merge_right {A B C : CState} {t : WaveState cfg} {Mt : Bytes}
-    (h : A.merge B = some C) (hx : exclOk A B = true) (hR : CRelU ps M s0 B t Mt) :
-    CRelU ps M s0 C t Mt :=
+    (h : A.merge B = some C) (hx : exclOk A B = true) (hR : CRelU ps M s0 E B t Mt) :
+    CRelU ps M s0 E C t Mt :=
   crelU_merge h false rfl (fun l hl => exclOk_sound hx _ (hR.pc l hl)) hR
 
 end
@@ -151,8 +153,8 @@ theorem mergeAt_spec (k : Nat) : ∀ (pend : List (Nat × CState)) (cur : Option
     mergeAt k cur pend = some (cur', pend') →
     (∀ e ∈ pend', e ∈ pend ∧ e.1 ≠ k) ∧ (∀ e ∈ pend, e.1 ≠ k → e ∈ pend') ∧
     ∀ X, (cur = some X ∨ (k, X) ∈ pend) → ∃ C, cur' = some C ∧ CLe X C ∧
-      ∀ {ps : List Param} {M : Bytes} {s0 t : WaveState cfg} {Mt : Bytes},
-        CRelU ps M s0 X t Mt → CRelU ps M s0 C t Mt
+      ∀ {ps : List Param} {M : Bytes} {s0 t : WaveState cfg} {Mt : Bytes} {E : Nat → Env} [EnvOkC ps M s0 E],
+        CRelU ps M s0 E X t Mt → CRelU ps M s0 E C t Mt
   | [], cur, cur', pend', h => by
     simp only [mergeAt, Option.some.injEq, Prod.mk.injEq] at h
     obtain ⟨rfl, rfl⟩ := h
@@ -315,13 +317,78 @@ theorem stepR_next {ps : List Param} {Pall : List CI} {k : Nat} {cur : Option CS
         · cases h
   · cases h
 
+theorem CFacts.head {b : BitVec 64} {code : Array (BitVec 32)} {k : Nat} {i : CI} {P : List CI}
+    (h : CFacts b code k (i :: P)) : i.Ok b code k := by
+  cases h with
+  | cons hI _ => exact hI
+
+theorem runS_le {ps : List Param} : ∀ {A B : CState} {k : Nat} (Q : List CI),
+    runS ps A k Q = some B → CLe A B
+  | A, B, k, [], h => by simp only [runS, Option.some.injEq] at h; subst h; exact CLe.refl _
+  | A, B, k, i :: Q, h => by
+    simp only [runS] at h
+    split at h
+    · split at h
+      · rename_i A' hA'
+        exact (stepF_le hA').trans (runS_le Q h)
+      · cases h
+    · cases h
+
+theorem exitState_le (L : LShape) (bd : LoopBind) (B : CState) : CLe B (exitState L bd B) :=
+  ⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩
+
+theorem invState_le (A0 : CState) (L : LShape) (K : LKeep) : CLe A0 (invState A0 L K) :=
+  ⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩
+
+/-- `loopItem` extends the state. -/
+theorem loopItem_le {ps : List Param} {k : Nat} {A0 : CState} {P : List CI} {k' : Nat}
+    {AX : CState} (h : loopItem ps k A0 P = some (k', AX)) : CLe A0 AX := by
+  obtain ⟨L, K, B, Q, R, cls, n, j, c, E, U, -, -, -, -, -, -, -, hrun, -, -, -, -, -, rfl⟩ :=
+    loopItem_spec h
+  exact (invState_le A0 L K).trans ((runS_le Q hrun).trans (exitState_le _ _ _))
+
+theorem loopStep_spec {ps : List Param} {Pall : List CI} {k : Nat} {cur : Option CState}
+    {pend : List (Nat × CState)} {k' : Nat} {A' : CState} {pend' : List (Nat × CState)}
+    (h : loopStep ps Pall k cur pend = some (k', A', pend')) :
+    ∃ A Q P, mergeAt k cur pend = some (some A, pend') ∧ skipW Pall k = some (Q, P) ∧
+      loopItem ps k A P = some (k', A') := by
+  unfold loopStep at h
+  split at h
+  · split at h
+    · rename_i A pend'' hm
+      split at h
+      · rename_i Q P hsk
+        obtain ⟨⟨k2, A2⟩, h1, h2⟩ := Option.map_eq_some_iff.mp h
+        simp only [Prod.mk.injEq] at h2
+        obtain ⟨rfl, rfl, rfl⟩ := h2
+        exact ⟨A, Q, P, hm, hsk, h1⟩
+      · cases h
+    · cases h
+  · cases h
+
 /-- **Every state of the analysis extends to the final state.** -/
-theorem runF_le {ps : List Param} {Pall : List CI} : ∀ (fuel k : Nat) (cur : Option CState)
-    (pend : List (Nat × CState)) {Af : CState}, runF ps Pall fuel k cur pend = some Af →
+theorem runF_le {ps : List Param} {lp : Bool} {Pall : List CI} : ∀ (fuel k : Nat)
+    (cur : Option CState) (pend : List (Nat × CState)) {Af : CState},
+    runF ps lp Pall fuel k cur pend = some Af →
     (∀ X, cur = some X → CLe X Af) ∧ ∀ e ∈ pend, CLe e.2 Af
   | 0, _, _, _, _, h => by simp [runF] at h
   | fuel + 1, k, cur, pend, Af, h => by
     simp only [runF] at h
+    split at h
+    · rename_i k' A' pend' hl
+      have hl' : loopStep ps Pall k cur pend = some (k', A', pend') := by
+        cases lp <;> simp_all
+      obtain ⟨g1, g2⟩ := runF_le fuel k' (some A') pend' h
+      obtain ⟨A, Q, P, hm, -, hli⟩ := loopStep_spec hl'
+      obtain ⟨-, h2, h3⟩ := mergeAt_spec k pend cur hm
+      have hC : ∀ X, (cur = some X ∨ (k, X) ∈ pend) → CLe X Af := fun X hX => by
+        obtain ⟨C, hC, hle, -⟩ := h3 X hX
+        cases hC
+        exact hle.trans ((loopItem_le hli).trans (g1 _ rfl))
+      refine ⟨fun X hX => hC X (.inl hX), fun e he => ?_⟩
+      by_cases hk : e.1 = k
+      · exact hC e.2 (.inr (by rw [← hk]; exact he))
+      · exact g2 e (h2 e he hk)
     split at h
     · rename_i r hs
       subst h
@@ -412,12 +479,13 @@ theorem stepR_cases {ps : List Param} {Pall : List CI} {k : Nat} {cur : Option C
 /-! ## Branches -/
 
 section
-variable {ps : List Param} {M : Bytes} {s0 : WaveState cfg}
+variable {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {E : Nat → Env}
+  [hE : EnvOkC ps M s0 E]
 
 /-- **A SOPP branch is taken exactly when its abstract condition holds.** -/
 theorem takenC_sound {A : CState} {cls : Nat} {c : BExpr} {t : WaveState cfg} {Mt : Bytes}
-    (h : takenC A cls = some c) (hR : CRelU ps M s0 A t Mt) :
-    ∀ l < 32, brCond cls t = c.eval (tgtEnv ps M s0 l) := by
+    (h : takenC A cls = some c) (hR : CRelU ps M s0 E A t Mt) :
+    ∀ l < 32, brCond cls t = c.eval (E l) := by
   intro l hl
   unfold takenC at h
   split at h
@@ -427,18 +495,163 @@ theorem takenC_sound {A : CState} {cls : Nat} {c : BExpr} {t : WaveState cfg} {M
   · simp only [brCond, hR.scc c h l hl]
   · cases h
 
-theorem crelU_brPostC {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRelU ps M s0 A t Mt)
-    (c : Bool) (n j : Nat) : CRelU ps M s0 A (brPostC c t n j) Mt :=
+theorem crelU_brPostC {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRelU ps M s0 E A t Mt)
+    (c : Bool) (n j : Nat) : CRelU ps M s0 E A (brPostC c t n j) Mt :=
   ⟨crel_keep hR.rel (execOf_brPostC c t n j) (wm_brPostC c t n j)
     (fun _ _ => readCell_brPostC c t n j (by simp) (by simp))
     (fun _ _ => readCell_brPostC c t n j (by simp) (by simp))
     (readCell_brPostC c t n j (by simp) (by simp)), hR.pc,
     fun x hx l hl => by rw [sccOf_brPostC]; exact hR.scc x hx l hl⟩
 
-theorem crelU_withPc {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRelU ps M s0 A t Mt)
-    {p : BExpr} (hp : ∀ l < 32, p.eval (tgtEnv ps M s0 l) = true) :
-    CRelU ps M s0 { A with pc := p } t Mt :=
+theorem crelU_withPc {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRelU ps M s0 E A t Mt)
+    {p : BExpr} (hp : ∀ l < 32, p.eval (E l) = true) :
+    CRelU ps M s0 E { A with pc := p } t Mt :=
   ⟨crel_congr hR.rel rfl rfl rfl rfl rfl rfl, hp, hR.scc⟩
+
+end
+
+/-! ## Loops -/
+
+section
+variable {ps : List Param} {M : Bytes} {s0 : WaveState cfg}
+
+/-- **Items without a branch** (`runS`), as continuations: from the run invariant at word `k`
+and a wave that meets `A`, the machine reaches word `k + sizeOf Q` with a wave that meets `B`. -/
+theorem body_reach (hrel : ∀ k, inp.releases k = []) {E : Nat → Env} [EnvOkC ps M s0 E]
+    {b : BitVec 64} {code : Array (BitVec 32)} {L : Layout} (G : Isa.cdna5.State cfg → Prop)
+    (hG : ∀ {st u : Isa.cdna5.State cfg} {t : WaveState cfg} {Mt : Bytes} {k : Nat},
+      MInv inp b code {} L st t Mt → t.pc = b + BitVec.ofNat 64 (4 * k) → k < code.size →
+      (mmachine cfg Table.forms5 inp).step b () st = .next u → G u → G st) :
+    ∀ (Q R : List CI) (k : Nat) (A B : CState) (st : Isa.cdna5.State cfg) (t : WaveState cfg)
+      (Mt : Bytes), runS ps A k Q = some B → CFacts b code k (Q ++ R) → CBnd ps L M s0 B →
+      MInv inp b code {} L st t Mt → t.pc = b + BitVec.ofNat 64 (4 * k) →
+      CRelU ps M s0 E A t Mt →
+      (∀ u t' Mt', MInv inp b code {} L u t' Mt' →
+        t'.pc = b + BitVec.ofNat 64 (4 * (k + sizeOf Q)) → CRelU ps M s0 E B t' Mt' → G u) →
+      G st
+  | [], R, k, A, B, st, t, Mt, h, _, _, hJ, hpc, hR, K => by
+    simp only [runS, Option.some.injEq] at h
+    subst h
+    exact K st t Mt hJ (by simpa [sizeOf] using hpc) hR
+  | i :: Q, R, k, A, B, st, t, Mt, h, hF, hB, hJ, hpc, hR, K => by
+    simp only [runS] at h
+    split at h
+    · rename_i hc
+      obtain ⟨hsz, hbr⟩ := hc
+      split at h
+      · rename_i A' hA'
+        obtain ⟨A'', hst, rfl⟩ := Option.map_eq_some_iff.mp hA'
+        cases hF with
+        | cons hI hP =>
+        have hnb : i.isBrz = false := by cases i <;> simp_all [CI.isBr, CI.isBrz]
+        have hB'' : CBnd ps L M s0 A'' := hB.of_le
+          ((⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩ : CLe A''
+            { A'' with pc := A.pc, scc := if i.keepsScc then A''.scc else none }).trans
+            (runS_le Q h))
+        obtain ⟨u, t', Mt', h1, hk, hJ', hpc', hR', hscc⟩ :=
+          item_sound hrel hI hnb hst hJ hpc hR.rel hB''
+        have hRU : CRelU ps M s0 E
+            { A'' with pc := A.pc, scc := if i.keepsScc then A''.scc else none } t' Mt' := by
+          refine ⟨crel_congr hR' rfl rfl rfl rfl rfl rfl, hR.pc, fun x hx l hl => ?_⟩
+          simp only at hx
+          split at hx
+          · rename_i hks
+            exact hscc hks hR.scc x hx l hl
+          · cases hx
+        refine hG hJ hpc hk h1 (body_reach hrel G hG Q R _ _ B u t' Mt' h hP hB hJ' hpc' hRU ?_)
+        intro u2 t2 M2 hJ2 hpc2 hR2
+        exact K u2 t2 M2 hJ2 (by simpa [sizeOf, Nat.add_assoc] using hpc2) hR2
+      · cases h
+    · cases h
+
+/-- **A loop** (`loopItem`), as a continuation: from the run invariant at the header word `k`
+and a wave that meets the state on entry `A0`, the machine runs every iteration and reaches
+the word `k'` after the loop with a wave that meets the state after the loop `AX`. The proof is
+by induction on the iterations left: in iteration `j` the wave meets the invariant in the
+environments `itEnv E step init j` (`crel_entry`, `crel_next`); the branch is taken exactly when
+`j + 1` is below the trip count of every lane (`cntOf_sound`), and after the last iteration the
+wave meets `AX` (`crel_exit`). -/
+theorem loop_reach (hrel : ∀ k, inp.releases k = []) {E : Nat → Env} [hE : EnvOkC ps M s0 E]
+    {b : BitVec 64} {code : Array (BitVec 32)} {L : Layout} (G : Isa.cdna5.State cfg → Prop)
+    (hG : ∀ {st u : Isa.cdna5.State cfg} {t : WaveState cfg} {Mt : Bytes} {k : Nat},
+      MInv inp b code {} L st t Mt → t.pc = b + BitVec.ofNat 64 (4 * k) → k < code.size →
+      (mmachine cfg Table.forms5 inp).step b () st = .next u → G u → G st)
+    {k : Nat} {A0 : CState} {P : List CI} {k' : Nat} {AX : CState}
+    (h : loopItem ps k A0 P = some (k', AX)) (hF : CFacts b code k P) (hB : CBnd ps L M s0 AX)
+    {st : Isa.cdna5.State cfg} {t : WaveState cfg} {Mt : Bytes}
+    (hJ : MInv inp b code {} L st t Mt) (hpc : t.pc = b + BitVec.ofNat 64 (4 * k))
+    (hR : CRelU ps M s0 E A0 t Mt)
+    (K : ∀ u t' Mt', MInv inp b code {} L u t' Mt' → t'.pc = b + BitVec.ofNat 64 (4 * k') →
+      CRelU ps M s0 E AX t' Mt' → G u) : G st := by
+  obtain ⟨Ls, Ks, B, Q, R, cls, n, jj, c, cn, U, hlen, hout, hg, hpcf, rfl, hn, rfl, hrun, hchk,
+    hra, hrc, hc, hcnt, rfl⟩ := loopItem_spec h
+  have hLC := loopCheck_spec hchk
+  have hCnt := cntOf_sound hcnt
+  have hBB : CBnd ps L M s0 B := hB.of_le (exitState_le _ _ _)
+  have hF' : CFacts b code k (Q ++ CI.brc cls n jj k :: R) := hF
+  have hFb := cfacts_append Q hF'
+  have hI : CI.Ok b code (k + sizeOf Q) (CI.brc cls n jj k) := hFb.head
+  have hkb : k + sizeOf Q < code.size := CFacts.lt hFb (by simpa [CI.size] using hn)
+  -- the trip count of lane `l`
+  let T : Nat → Nat := fun l => eqCount (cn.eval (E l))
+  have hpcA0 : ∀ l < 32, A0.pc.eval (E l) = true := hR.pc
+  have key : ∀ (m j : Nat) (st : Isa.cdna5.State cfg) (t : WaveState cfg) (Mt : Bytes),
+      (∀ l < 32, j < T l) → T 0 ≤ j + m → MInv inp b code {} L st t Mt →
+      t.pc = b + BitVec.ofNat 64 (4 * k) →
+      CRelU ps M s0 (itEnv E (stepOfB Ls B) Ls.init j) (invState A0 Ls Ks) t Mt → G st := by
+    intro m
+    induction m with
+    | zero =>
+      intro j st t Mt hj hm
+      have := hj 0 (by decide)
+      omega
+    | succ m ih =>
+      intro j st t Mt hj hm hJ hpc hRj
+      haveI := envOkC_it (M := M) (s0 := s0) (E := E) hlen (stepOfB Ls B) Ls.init j
+      refine body_reach hrel G hG Q (CI.brc cls n jj k :: R) k _ B st t Mt hrun hF' hBB hJ hpc hRj
+        ?_
+      intro u t' Mt' hJ' hpc' hRB
+      obtain ⟨u', h1, hJ''⟩ := minv_brc hrel hI hJ' hpc'
+      have hcond := takenC_sound hc hRB
+      have hcv : ∀ l < 32, brCond cls t' = decide (j + 1 < T l) := fun l hl => by
+        rw [hcond l hl]
+        exact (hCnt.2 (E l)).2 _ j (hj l hl)
+      have hRb := crelU_brPostC hRB (brCond cls t') n jj
+      have hpcB : ∀ l < 32, A0.pc.eval (itEnv E (stepOfB Ls B) Ls.init j l) = true := fun l hl => by
+        have := hRB.pc l hl
+        rwa [hLC.pc] at this
+      refine hG hJ' hpc' hkb h1 ?_
+      cases hbc : brCond cls t' with
+      | true =>
+        have hj' : ∀ l < 32, j + 1 < T l := fun l hl => by
+          have := hcv l hl; rw [hbc] at this
+          exact of_decide_eq_true this.symm
+        refine ih (j + 1) _ _ Mt' hj' (by omega) hJ'' (brPostC_pc_taken hI hpc' hbc) ?_
+        refine ⟨crel_next hRb.rel hout hg hLC, fun l hl => ?_, fun x hx => by
+          simp [invState] at hx⟩
+        simp only [invState]
+        rw [bexpr_move (fun l => (itEnv_agree E (stepOfB Ls B) Ls.init j l).symm.trans
+          (itEnv_agree E (stepOfB Ls B) Ls.init (j + 1) l)) hpcf l]
+        exact hpcB l hl
+      | false =>
+        have hj' : ∀ l < 32, j + 1 = T l := fun l hl => by
+          have := hcv l hl; rw [hbc] at this
+          have h2 := of_decide_eq_false this.symm
+          have := hj l hl
+          omega
+        have hpc2 := brPostC_pc_fall (n := n) (j := jj) b hpc' hbc
+        refine K u' _ Mt' hJ'' (by rw [hpc2]) ⟨crel_exit hRb.rel hLC hg hj', fun l hl => ?_,
+          fun x hx => by simp [exitState] at hx⟩
+        simp only [exitState, hLC.pc]
+        exact hpcA0 l hl
+  have hT0 : ∀ l < 32, 0 < T l := fun l _ => eqCount_pos _
+  haveI := envOkC_it (M := M) (s0 := s0) (E := E) hlen (stepOfB Ls B) Ls.init 0
+  refine key (2 ^ 32) 0 st t Mt hT0 (by have := eqCount_le (cn.eval (E 0)); omega) hJ hpc ?_
+  refine ⟨crel_entry (stepOfB Ls B) hR.rel hout hg hLC hra hrc, fun l hl => ?_, fun x hx => by
+    simp [invState] at hx⟩
+  simp only [invState]
+  rw [bexpr_move (itEnv_agree E _ _ 0) hpcf l]
+  exact hpcA0 l hl
 
 end
 
@@ -449,20 +662,51 @@ the analysis has the current state or a pending state `X`, a wave and bytes that
 the accesses of the final state allowed, the machine region reaches its exit, where the run
 invariant holds with a wave and bytes that meet the final state. -/
 theorem runF_reach (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M : Bytes}
-    {s0 : WaveState cfg} {b : BitVec 64} {code : Array (BitVec 32)} {L : Layout}
-    (hs : code.size < 2 ^ 32) (Pr : Isa.cdna5.State cfg → Prop) {Pall : List CI}
+    {s0 : WaveState cfg} {E : Nat → Env} [EnvOkC ps M s0 E] {b : BitVec 64} {code : Array (BitVec 32)} {L : Layout}
+    (hs : code.size < 2 ^ 32) (Pr : Isa.cdna5.State cfg → Prop) {lp : Bool} {Pall : List CI}
     (hF : CFacts b code 0 Pall) :
     ∀ (fuel k : Nat) (cur : Option CState) (pend : List (Nat × CState)) (Af : CState),
-      runF ps Pall fuel k cur pend = some Af → CBnd ps L M s0 Af →
+      runF ps lp Pall fuel k cur pend = some Af → CBnd ps L M s0 Af →
       ∀ (w : Nat) (X : CState) (st : Isa.cdna5.State cfg) (t : WaveState cfg) (Mt : Bytes),
         ((w = k ∧ cur = some X) ∨ (w, X) ∈ pend) → MInv inp b code {} L st t Mt →
-        t.pc = b + BitVec.ofNat 64 (4 * w) → CRelU ps M s0 X t Mt →
+        t.pc = b + BitVec.ofNat 64 (4 * w) → CRelU ps M s0 E X t Mt →
         ∃ u v Mv, Reach ((mregion b code.size Pr).sys (mmachine cfg Table.forms5 inp))
             ((mregion b code.size Pr).exitTest (mmachine cfg Table.forms5 inp)) st (.exit u) ∧
-          MInv inp b code {} L u v Mv ∧ CRel ps M s0 Af v Mv
+          MInv inp b code {} L u v Mv ∧ CRel ps M s0 E Af v Mv
   | 0, _, _, _, _, h, _, _, _, _, _, _, _, _, _, _ => by simp [runF] at h
   | fuel + 1, k, cur, pend, Af, h, hB, w, X, st, t, Mt, hpos, hJ, hpc, hR => by
     simp only [runF] at h
+    split at h
+    · rename_i k' A' pend' hl
+      have hl' : loopStep ps Pall k cur pend = some (k', A', pend') := by
+        cases lp <;> simp_all
+      obtain ⟨A, Q, P, hm, hsk, hli⟩ := loopStep_spec hl'
+      obtain ⟨-, h2, h3⟩ := mergeAt_spec k pend cur hm
+      by_cases hat : w = k ∧ (cur = some X ∨ (k, X) ∈ pend)
+      · obtain ⟨rfl, hX⟩ := hat
+        obtain ⟨C, hC, -, hCR⟩ := h3 X hX
+        cases hC
+        have hRA := hCR hR
+        obtain ⟨hPQ, hQ⟩ := skipW_spec Pall w hsk
+        have hFe := cfacts_append Q (hPQ ▸ hF : CFacts b code 0 (Q ++ P))
+        rw [Nat.zero_add, hQ] at hFe
+        have hBX : CBnd ps L M s0 A' := hB.of_le ((runF_le fuel _ _ _ h).1 _ rfl)
+        exact loop_reach hrel
+          (fun st => ∃ u v Mv, Reach ((mregion b code.size Pr).sys (mmachine cfg Table.forms5 inp))
+            ((mregion b code.size Pr).exitTest (mmachine cfg Table.forms5 inp)) st (.exit u) ∧
+            MInv inp b code {} L u v Mv ∧ CRel ps M s0 E Af v Mv)
+          (fun hJ hpc hk h1 ⟨v, w', Mw, hv, hJv, hRv⟩ =>
+            ⟨v, w', Mw, reach_step hJ hpc hk hs h1 hv, hJv, hRv⟩)
+          hli hFe hBX hJ hpc hRA (fun u t' Mt' hJ' hpc' hR' =>
+            runF_reach hrel hs Pr hF fuel k' (some A') pend' Af h hB k' A' u t' Mt'
+              (.inl ⟨rfl, rfl⟩) hJ' hpc' hR')
+      · have hp : (w, X) ∈ pend ∧ w ≠ k := by
+          rcases hpos with ⟨rfl, hc⟩ | hp
+          · exact absurd ⟨rfl, .inl hc⟩ hat
+          · refine ⟨hp, fun hw => hat ⟨hw, .inr ?_⟩⟩
+            rw [← hw]; exact hp
+        exact runF_reach hrel hs Pr hF fuel _ _ _ Af h hB w X st t Mt
+          (.inr (h2 _ hp.1 hp.2)) hJ hpc hR
     split at h
     · rename_i r hs'
       subst h
@@ -503,7 +747,7 @@ theorem runF_reach (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M : By
               ((runF_le fuel _ _ _ h).1 _ rfl))
           obtain ⟨u, t', Mt', h1, hk, hJ', hpc', hR', hscc⟩ :=
             item_sound hrel hI hnb hst hJ hpc hRA.rel hB''
-          have hRU : CRelU ps M s0
+          have hRU : CRelU ps M s0 E
               { A'' with pc := A.pc, scc := if i.keepsScc then A''.scc else none } t' Mt' := by
             refine ⟨crel_congr hR' rfl rfl rfl rfl rfl rfl, hRA.pc, fun x hx l hl => ?_⟩
             simp only at hx
@@ -519,13 +763,13 @@ theorem runF_reach (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M : By
           have hcond := takenC_sound hc hRA
           have hRb := crelU_brPostC hRA (brCond cls t) n j
           have hstep : ∀ {k2 : Nat} {cur2 : Option CState} {pend2 : List (Nat × CState)}
-              {w2 : Nat} {Y : CState}, runF ps Pall fuel k2 cur2 pend2 = some Af →
+              {w2 : Nat} {Y : CState}, runF ps lp Pall fuel k2 cur2 pend2 = some Af →
               ((w2 = k2 ∧ cur2 = some Y) ∨ (w2, Y) ∈ pend2) →
               (brPostC (brCond cls t) t n j).pc = b + BitVec.ofNat 64 (4 * w2) →
-              CRelU ps M s0 Y (brPostC (brCond cls t) t n j) Mt →
+              CRelU ps M s0 E Y (brPostC (brCond cls t) t n j) Mt →
               ∃ u v Mv, Reach ((mregion b code.size Pr).sys (mmachine cfg Table.forms5 inp))
                   ((mregion b code.size Pr).exitTest (mmachine cfg Table.forms5 inp)) st
-                  (.exit u) ∧ MInv inp b code {} L u v Mv ∧ CRel ps M s0 Af v Mv := by
+                  (.exit u) ∧ MInv inp b code {} L u v Mv ∧ CRel ps M s0 E Af v Mv := by
             intro k2 cur2 pend2 w2 Y hr hp hpc2 hRY
             obtain ⟨v, w', Mw, hv, hJv, hRv⟩ := runF_reach hrel hs Pr hF fuel _ _ _ Af hr hB _ _ u
               _ Mt hp hJ' hpc2 hRY

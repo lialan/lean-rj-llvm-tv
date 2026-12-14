@@ -11,7 +11,7 @@ straight-line class in every environment: any function tables where the intrinsi
 semantics' intrinsics (`envAllow`), and any layout of the buffers (`Layout`). This module does
 the same for the control-flow class.
 
-The proof is that of `RjLLVM.Gen.CFG.Source.Steps`/`Walk`/`Entry`, with the state `CStE` (the
+The proof is that of `RjLLVM.Gen.CFG.Source.Steps`/`Walk`/`Loop`/`Entry`, with the state `CStE` (the
 tables are any tables with `envAllow`, not `∅`), the register invariant `CtxOkI L.ι` and the
 memory `memAtL L`. The straight-line instructions are the cases of `run_detHaltsE`.
 
@@ -402,6 +402,51 @@ theorem pushUps_okI {ι : Nat → Nat} {ps : List Param} {ρ : Env} {bases : Nat
 
 /-! ## The paths -/
 
+/-! ## Registers in an environment, across loop iterations -/
+
+theorem concI_agree {ι : Nat → Nat} {f : Nat → Bool} {ρ ρ' : Env} (h : EnvAgree f ρ ρ')
+    (bases : Nat → BitVec 64) (l : Nat) : ∀ {a : AVal}, a.argsAll f = true →
+      concI ι ρ bases l a = concI ι ρ' bases l a
+  | .val e, hf => by simp only [concI, LExpr.eval_agree h hf]
+  | .idx, _ | .ptr _, _ | .slot _, _ => rfl
+
+/-- `CtxOk.agree` for `CtxOkI`. -/
+theorem CtxOkI.agree {ι : Nat → Nat} {ps : List Param} {ρ ρ' : Env} {bases : Nat → BitVec 64}
+    {l : Nat} {Γ : Ctx} {regs : AssocMap Identifier RegisterValue} {f : Nat → Bool}
+    (h : CtxOkI ι ps ρ bases l Γ regs) (hΓ : Γ.all (fun x => x.2.argsAll f) = true)
+    (he : EnvAgree f ρ ρ') : CtxOkI ι ps ρ' bases l Γ regs := by
+  refine ⟨fun r a ha => ?_, h.ok⟩
+  rw [h.get r a ha]
+  have := List.all_eq_true.1 hΓ _ (look_mem ha)
+  rw [concI_agree he bases l this]
+
+/-- `CtxOk.suffix` for `CtxOkI`. -/
+theorem CtxOkI.suffix {ι : Nat → Nat} {ps : List Param} {ρ : Env} {bases : Nat → BitVec 64}
+    {l : Nat} {Γ Γ2 p : Ctx} {regs : AssocMap Identifier RegisterValue}
+    (h : CtxOkI ι ps ρ bases l Γ2 regs) (hnd : (Γ2.map (·.1)).Nodup) (he : Γ2 = p ++ Γ) :
+    CtxOkI ι ps ρ bases l Γ regs := by
+  have hl : ∀ r a, look Γ r = some a → look Γ2 r = some a := fun r a ha =>
+    lookup_of_mem hnd (by rw [he]; exact List.mem_append_right _ (look_mem ha))
+  exact ⟨fun r a ha => h.get r a (hl r a ha), fun r a ha => h.ok r a (hl r a ha)⟩
+
+/-- **The registers after the loop**, for `CtxOkI` (`exitCtx_ok`). -/
+theorem exitCtx_okI {ι : Nat → Nat} {ps : List Param} {ρ ρX : Env} {bases : Nat → BitVec 64}
+    {l : Nat} {Γ : Ctx} {regs : AssocMap Identifier RegisterValue} {step : LExpr}
+    (h : CtxOkI ι ps ρ bases l Γ regs) (hnd : (Γ.map (·.1)).Nodup) (he : EnvAgree okX ρ ρX)
+    (hx : step.eval ρ = ρX.arg xBase) : CtxOkI ι ps ρX bases l (exitCtx step Γ) regs := by
+  constructor
+  · intro r a ha
+    obtain ⟨a', h1, h2⟩ := mem_exitCtx (look_mem ha)
+    rw [h.get r a' (lookup_of_mem hnd h1)]
+    rcases h2 with ⟨rfl, hok⟩ | ⟨rfl, rfl⟩
+    · rw [concI_agree he bases l hok]
+    · simp only [concI, LExpr.eval, hx]
+  · intro r a ha
+    obtain ⟨a', h1, h2⟩ := mem_exitCtx (look_mem ha)
+    rcases h2 with ⟨rfl, -⟩ | ⟨rfl, rfl⟩
+    · exact h.ok r a (lookup_of_mem hnd h1)
+    · trivial
+
 section Paths
 
 variable {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : Nat → BitVec 64}
@@ -557,30 +602,309 @@ theorem code_okE (hphi : D.phisChoiceFree = true) (hnr : D.prototype.isNoReturn 
       · cases h
     · cases h
 
-/-- **The jumps with fuel `n`**, in an environment. -/
+/-! ## Loops, in an environment
+
+The proof of `RjLLVM.Gen.CFG.Source.Loop` (`body_ok`, `loop_iter`, `loopSum_ok`) for the state
+`CStE`, the registers `CtxOkI L.ι` and the memory `memAtL L`. The lemmas of `Loop` that do not
+mention the state are used as they are. -/
+
+/-- **The body of a loop**, in an environment (`body_ok`). -/
+theorem body_okE (hphi : D.phisChoiceFree = true) (hdl : DlFacts dl) (hB : SrcBases sp bases)
+    (hw : w l = bufs sp.out l) {ok : Obl → Bool}
+    (hok : ∀ o, ok o = true → o.holds (laneEnv bufs args l) = true) {v : RegisterValue}
+    {M : MemoryState} {cur : BlockId} {term : Terminator} {stored : Stored}
+    (hout : ∀ k e, stored = some (k, e) → k = sp.out) :
+    ∀ (cs : List CInstr) (Γ : Ctx) (Δ : Conds) (Γ' : Ctx) (Δ' : Conds) (st : MachineState)
+      (fr : CallFrame), bodyRun ok cs Γ Δ stored = some (Γ', Δ') →
+      CStE D dl l.val st fr cur term cs (memAtL L bufs args w l stored) →
+      CtxOkI L.ι sp.params (laneEnv bufs args l) bases l.val Γ fr.registers →
+      DOk (laneEnv bufs args l) Δ fr.registers → Config.WellFormed (.running st) →
+      (∀ st' fr', CStE D dl l.val st' fr' cur term [] (memAtL L bufs args w l stored) →
+        CtxOkI L.ι sp.params (laneEnv bufs args l) bases l.val Γ' fr'.registers →
+        DOk (laneEnv bufs args l) Δ' fr'.registers → Config.WellFormed (.running st') →
+        DetHalts v M (.running st')) →
+      DetHalts v M (.running st)
+  | [], Γ, Δ, Γ', Δ', st, fr, h, hS, hΓ, hΔ, hwf, K => by
+    simp only [bodyRun, Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact K st fr hS hΓ hΔ hwf
+  | .base s :: cs, Γ, Δ, Γ', Δ', st, fr, h, hS, hΓ, hΔ, hwf, K => by
+    simp only [bodyRun] at h
+    split at h
+    · rename_i hc
+      simp only [Bool.and_eq_true, List.all_eq_true] at hc
+      split at h
+      · rename_i Γ1 st1 hs
+        split at h
+        · rename_i hst
+          subst hst
+          exact base_stepE L hphi hdl hB hw hs hc.1.2 (fun o ho => hok o (hc.2 o ho)) hout hS hΓ
+            hΔ hwf (fun st'' fr'' hS' hΓ' hΔ' hwf' =>
+              body_okE hphi hdl hB hw hok hout cs _ _ _ _ st'' fr'' h hS' hΓ' hΔ' hwf' K)
+        · cases h
+      · cases h
+    · cases h
+  | .icmp dst ss p a b :: cs, Γ, Δ, Γ', Δ', st, fr, h, hS, hΓ, hΔ, hwf, K => by
+    simp only [bodyRun] at h
+    split at h
+    · rename_i ea eb ha hb
+      split at h
+      · rename_i hc
+        simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at hc
+        exact icmp_stepE ha hb hc.1 hc.2 hS hΓ hΔ hwf (fun st' fr' hS' hΓ' hΔ' hwf' =>
+          body_okE hphi hdl hB hw hok hout cs _ _ _ _ st' fr' h hS' hΓ' hΔ' hwf' K)
+      · cases h
+    · cases h
+  | .sel .. :: _, _, _, _, _, _, _, h, _, _, _, _, _ => by simp [bodyRun] at h
+
+/-- A `br i1` whose condition register holds `cb`, in an environment (`condBr_jump`). -/
+theorem condBr_jumpE {st : MachineState} {fr : CallFrame} {cur : BlockId} {term : Terminator}
+    {mem : MemoryState} {c : RawId} {t f : BlockId} {cb : Bool} {blk' : Block}
+    {ups : List (RawId × RegisterValue)} {v : RegisterValue} {M : MemoryState}
+    (hS : CStE D dl l.val st fr cur term [] mem)
+    (hterm : term = .condBr (.identifier (.local_id c)) t f)
+    (hreg : fr.registers.get? (.local_id c) = some (.bv 1 (.value (BitVec.ofBool cb))))
+    (hfind : D.findBlock? (if cb then t else f) = some blk')
+    (hphis : ∀ res, EvalPhis st.dataLayout st.config fr.registers fr.curBlock st.memory
+      (splitPhis blk'.code).1 res ↔ res = .ok (ups, st.memory))
+    (hwf : Config.WellFormed (.running st))
+    (hK : Config.WellFormed (.running (st.withFramesAndMemory
+        [fr.jumpTo blk'.id (splitPhis blk'.code).2 blk'.terminator
+          (commitPhiUpdates fr.registers ups)] st.memory)) →
+      DetHalts v M (.running (st.withFramesAndMemory
+        [fr.jumpTo blk'.id (splitPhis blk'.code).2 blk'.terminator
+          (commitPhiUpdates fr.registers ups)] st.memory))) :
+    DetHalts v M (.running st) := by
+  have hc : fr.remainingCode = [] := hS.code
+  have hcond := leaf_reg (dl := st.dataLayout) (cfg := st.config) (mem := st.memory)
+    (ty := .i1) hreg
+  subst hterm
+  cases cb
+  · have hiff := Step.condBr_val_det_iff hS.frames hc (term_eq hS.term) hcond
+      (by rw [hS.defn]; exact hfind) rfl hphis
+    exact detHalts_next hiff hwf hK
+  · have hiff := Step.condBr_val_det_iff hS.frames hc (term_eq hS.term) hcond
+      (by rw [hS.defn]; exact hfind) rfl hphis
+    exact detHalts_next hiff hwf hK
+
+/-- **The iterations of a loop**, in an environment (`loop_iter`). -/
+theorem loop_iterE (hphi : D.phisChoiceFree = true) (hdl : DlFacts dl) (hB : SrcBases sp bases)
+    (hw : w l = bufs sp.out l)
+    {blk : Block} {c : RawId} {X : BlockId} {pos : Bool} {cs : List CInstr} {Γ : Ctx}
+    {Δ : Conds} {st : Stored} {acc : Option RawId} {ups bs : List (RawId × LExpr)}
+    {E : LExpr} {U : Nat} {Γ2 : Ctx} {Δ2 : Conds} {bc : BExpr} {J : Jump} {v : CExpr}
+    {ρ ρX : Env} {a0 : BitVec 32} {T : Nat}
+    (hρ : ρ = laneEnv bufs args l) (hT : T = eqCount (E.eval ρ))
+    (hρX : ρX = ρ.setArg xBase (accAt (stepOf acc bs) ρ a0 T))
+    (hfind : D.findBlock? blk.id = some blk)
+    (hsl : selfLoop blk = some (c, X, pos))
+    (hcs : decodeAllC (splitPhis blk.code).2 = some cs)
+    (hΓ0 : Γ.all (fun x => x.2.argsAll noLV) = true)
+    (hΔ0 : Δ.all (fun x => x.2.argsAll okX) = true)
+    (hu0 : ∀ u ∈ ups, u.2.argsAll noLV = true)
+    (hund : (ups.map (·.1)).Nodup)
+    (hst : storedOk st = true)
+    (hkout : ∀ k e, st = some (k, e) → k = sp.out)
+    (hcnt : CntOk (if pos then bc else .not bc) E U)
+    (hbody : bodyRun (oblLoop U) cs (pushUps Γ (loopForms acc ups)) Δ st = some (Γ2, Δ2))
+    (hbs : phiUps Γ2 Δ2 blk.id (splitPhis blk.code).1 = some bs)
+    (hbc : Δ2.lookup c = some bc) (hback : backOk acc ups bs = true)
+    (hnd2 : (Γ2.map (·.1)).Nodup) (hnd2' : (Δ2.map (·.1)).Nodup)
+    (hJ : JumpOkE D dl sp bases L bufs ρX.arg w l J)
+    (hres : J blk.id X (exitCtx (stepOf acc bs) Γ2) (Δ2.filter (fun x => x.2.argsAll okX)) st =
+      some (sp.out, v)) :
+    ∀ m j, j + m + 1 = T → ∀ (st' : MachineState) (fr : CallFrame),
+      CStE D dl l.val st' fr blk.id blk.terminator.2 cs (memAtL L bufs args w l st) →
+      CtxOkI L.ι sp.params (ρ.iter (accAt (stepOf acc bs) ρ a0 j) j) bases l.val
+        (pushUps Γ (loopForms acc ups)) fr.registers →
+      DOk (ρ.iter (accAt (stepOf acc bs) ρ a0 j) j) Δ fr.registers →
+      Config.WellFormed (.running st') →
+      DetHalts .void (memFinL L bufs w l (v.eval ρX)) (.running st') := by
+  obtain ⟨t, f, hterm, htf⟩ := selfLoop_spec hsl
+  obtain ⟨⟨p2, hp2⟩, ⟨q2, hq2⟩⟩ := bodyRun_ext _ _ _ _ _ _ hbody
+  have hbk := backOk_keys hback
+  have hbnd : (bs.map (·.1)).Nodup := by rw [← hbk]; exact hund
+  have hagX : EnvAgree okX ρ ρX := by rw [hρX]; exact EnvAgree.setArg ρ (by decide) _
+  have hetaX : laneEnv bufs ρX.arg l = ρX := laneEnv_eta (by
+    rw [← hρ]; exact hagX.mono (fun _ h => by cases h))
+  have hmemX : memAtL L bufs ρX.arg w l st = memAtL L bufs args w l st := by
+    show memL L bufs (bufOf (outAt bufs ρX.arg w l st)) = memL L bufs (bufOf (outAt bufs args w l st))
+    rw [outAt_agree (args := ρX.arg) (args' := args) (by rw [hetaX, ← hρ]; exact hagX.symm) st hst]
+  intro m
+  induction m with
+  | zero => ?_
+  | succ m ih => ?_
+  all_goals
+    intro j hj st' fr hS hΓ hΔ hwf
+    have hag : EnvAgree noLV ρ (ρ.iter (accAt (stepOf acc bs) ρ a0 j) j) := agree_iter ρ _ j
+    have heta : laneEnv bufs (ρ.iter (accAt (stepOf acc bs) ρ a0 j) j).arg l =
+        ρ.iter (accAt (stepOf acc bs) ρ a0 j) j :=
+      laneEnv_eta (by rw [← hρ]; exact hag.mono (fun _ h => by cases h))
+    have hjT : j < T := by omega
+    have hjU : j < U := by have := (hcnt.2 ρ).1; omega
+    have hmem : memAtL L bufs (ρ.iter (accAt (stepOf acc bs) ρ a0 j) j).arg w l st =
+        memAtL L bufs args w l st := by
+      show memL L bufs (bufOf (outAt bufs _ w l st)) = memL L bufs (bufOf (outAt bufs args w l st))
+      rw [outAt_agree (args := (ρ.iter (accAt (stepOf acc bs) ρ a0 j) j).arg) (args' := args)
+        (by rw [heta, ← hρ]; exact (hag.mono (fun _ h => okX_noLV h)).symm)
+        st hst]
+    have hcont := (hcnt.2 ρ).2 (accAt (stepOf acc bs) ρ a0 j) j (by rw [← hT]; exact hjT)
+    rw [← hT] at hcont
+    refine body_okE (args := (ρ.iter (accAt (stepOf acc bs) ρ a0 j) j).arg) hphi hdl hB hw
+      (ok := oblLoop U) (fun o ho => by rw [heta]; exact oblLoop_sound ho hjU (iter_idx _ _ _))
+      hkout cs _ _ _ _ st' fr hbody (by rw [hmem]; exact hS) (by rw [heta]; exact hΓ)
+      (by rw [heta]; exact hΔ) hwf (fun st2 fr2 hS2 hΓ2 hΔ2 hwf2 => ?_)
+    rw [heta] at hΓ2 hΔ2
+    rw [hmem] at hS2
+    have hreg := hΔ2 c bc hbc
+  · -- the last iteration: the exit
+    have hlast : j + 1 = T := by omega
+    have hcb : (if bc.eval (ρ.iter (accAt (stepOf acc bs) ρ a0 j) j) then t else f) = X := by
+      have hc0 : (if pos then bc else .not bc).eval (ρ.iter (accAt (stepOf acc bs) ρ a0 j) j) =
+          false := by rw [hcont]; simp [hlast]
+      cases pos
+      · simp only [Bool.false_eq_true, ite_false] at htf hc0
+        simp only [BExpr.eval, Bool.not_eq_false'] at hc0
+        simp only [hc0, ite_true, htf.2]
+      · simp only [ite_true] at htf hc0
+        simp only [hc0, Bool.false_eq_true, ite_false, htf.2]
+    have hx : (stepOf acc bs).eval (ρ.iter (accAt (stepOf acc bs) ρ a0 j) j) = ρX.arg xBase := by
+      rw [hρX]
+      simp only [Env.setArg, ite_true, ← hlast]
+      rfl
+    have hagj : EnvAgree okX (ρ.iter (accAt (stepOf acc bs) ρ a0 j) j) ρX :=
+      (hag.symm.mono (fun _ h => okX_noLV h)).trans hagX
+    obtain ⟨blk', upsX, hfX, hphX, hKX⟩ := hJ blk.id X _ _ st v hres st2 fr2 _
+      (by rw [hmemX]; exact hS2) (by rw [hetaX]; exact exitCtx_okI hΓ2 hnd2 hagj hx)
+      (by rw [hetaX]; exact DOk.filter hΔ2 hnd2' hagj)
+    rw [hetaX] at hKX
+    exact condBr_jumpE hS2 hterm hreg (by rw [hcb]; exact hfX) hphX hwf2 hKX
+  · -- another iteration
+    have hnext : j + 1 < T := by omega
+    have hcb : (if bc.eval (ρ.iter (accAt (stepOf acc bs) ρ a0 j) j) then t else f) = blk.id := by
+      have hc0 : (if pos then bc else .not bc).eval (ρ.iter (accAt (stepOf acc bs) ρ a0 j) j) =
+          true := by rw [hcont]; simp [hnext]
+      cases pos
+      · simp only [Bool.false_eq_true, ite_false] at htf hc0
+        simp only [BExpr.eval, Bool.not_eq_true'] at hc0
+        simp only [hc0, Bool.false_eq_true, ite_false, htf.1]
+      · simp only [ite_true] at htf hc0
+        simp only [hc0, ite_true, htf.1]
+    obtain ⟨hphis, hfr⟩ := phiUps_soundI (dl := st2.dataLayout) (cfg := st2.config)
+      (mem := st2.memory) hΓ2 _ bs hbs
+    have hun : upsConc (ρ.iter (accAt (stepOf acc bs) ρ a0 j) j) bases l.val bs =
+        upsConc (ρ.iter (accAt (stepOf acc bs) ρ a0 (j + 1)) (j + 1)) bases l.val
+          (loopForms acc ups) :=
+      ups_next hback (fun b hb ha => by rw [stepOf_eq hbnd hb ha]; rfl) hu0
+    rw [hun] at hphis
+    refine condBr_jumpE hS2 hterm hreg (by rw [hcb]; exact hfind)
+      (by rw [hS2.cur]; exact hphis) hwf2 (fun hwf3 => ?_)
+    obtain ⟨hS3, hregs⟩ := hS2.jump blk (decodeAllC_sound hcs)
+      (commitPhiUpdates fr2.registers (upsConc (ρ.iter (accAt (stepOf acc bs) ρ a0 (j + 1)) (j + 1))
+        bases l.val (loopForms acc ups)))
+    have hag' : EnvAgree noLV (ρ.iter (accAt (stepOf acc bs) ρ a0 j) j)
+        (ρ.iter (accAt (stepOf acc bs) ρ a0 (j + 1)) (j + 1)) := hag.symm.trans (agree_iter ρ _ _)
+    have hΓh : Γ2 = (p2 ++ (loopForms acc ups |>.map fun u => (u.1, AVal.val u.2)).reverse) ++ Γ := by
+      rw [hp2, pushUps_eq, List.append_assoc]
+    have hΔh : Δ2 = q2 ++ Δ := hq2
+    refine ih (j + 1) (by omega) _ _ hS3 ?_ ?_ hwf3
+    · rw [hregs]
+      exact pushUps_okI _ Γ _ ((CtxOkI.suffix hΓ2 hnd2 hΓh).agree hΓ0 hag')
+    · rw [hregs]
+      refine commit_DOk _ _ ((DOk.suffix hΔ2 hnd2' hΔh).agree hΔ0 (hag'.mono fun _ h => okX_noLV h))
+        (fun u hu => ?_)
+      rw [← loopForms_keys acc ups] at hbk
+      obtain ⟨b, hb, hbu⟩ := keys_mem hbk hu
+      have := hfr b hb
+      rw [hΔh, hbu] at this
+      exact lookup_append_none this
+
+/-- **The jump into a single-block loop**, in an environment (`loopSum_ok`). -/
+theorem loopSum_okE (hphi : D.phisChoiceFree = true) (hdl : DlFacts dl) (hB : SrcBases sp bases)
+    (hw : w l = bufs sp.out l) {J : Jump} (hJ : ∀ args, JumpOkE D dl sp bases L bufs args w l J)
+    (hJk : KOk J) {pred dest : BlockId} {blk : Block} {Γ : Ctx}
+    {Δ : Conds} {stored : Stored} {V : CExpr}
+    (hfind : D.findBlock? dest = some blk)
+    (h : loopSum J blk pred Γ Δ stored = some (sp.out, V)) :
+    ∀ st fr term, CStE D dl l.val st fr pred term [] (memAtL L bufs args w l stored) →
+    CtxOkI L.ι sp.params (laneEnv bufs args l) bases l.val Γ fr.registers →
+    DOk (laneEnv bufs args l) Δ fr.registers →
+    ∃ blk ups, D.findBlock? dest = some blk ∧
+      (∀ res, EvalPhis st.dataLayout st.config fr.registers fr.curBlock st.memory
+        (splitPhis blk.code).1 res ↔ res = .ok (ups, st.memory)) ∧
+      (Config.WellFormed (.running (st.withFramesAndMemory
+          [fr.jumpTo blk.id (splitPhis blk.code).2 blk.terminator
+            (commitPhiUpdates fr.registers ups)] st.memory)) →
+        DetHalts .void (memFinL L bufs w l (V.eval (laneEnv bufs args l)))
+          (.running (st.withFramesAndMemory
+            [fr.jumpTo blk.id (splitPhis blk.code).2 blk.terminator
+              (commitPhiUpdates fr.registers ups)] st.memory))) := by
+  intro st fr term hS hΓ hΔ
+  obtain ⟨acc, -, h⟩ := findSome?_some h
+  obtain ⟨c, X, pos, ups, cs, bc, E, U, Γ2, Δ2, bs, k, v, hsl, hups, hcs, hΓ0, hΔ0, hu0, hund,
+    hst, hcnt, hbody, hbs, hbc, hback, hnd2, hnd2', hres, hr⟩ := loopSumAcc_spec h
+  simp only [Prod.mk.injEq] at hr
+  obtain ⟨rfl, rfl⟩ := hr
+  have hkout : ∀ k e, stored = some (k, e) → k = sp.out := fun k e he => by
+    subst he; exact (hJk _ _ _ _ _ _ _ hres).symm
+  have hid := findBlock?_id hfind
+  obtain ⟨hphis, hfr⟩ := phiUps_soundI (dl := st.dataLayout) (cfg := st.config)
+    (mem := st.memory) hΓ _ ups hups
+  refine ⟨blk, upsConc (laneEnv bufs args l) bases l.val ups, hfind,
+    by rw [hS.cur]; exact hphis, fun hwf => ?_⟩
+  have hun : upsConc (laneEnv bufs args l) bases l.val ups =
+      upsConc ((laneEnv bufs args l).iter ((initOf acc ups).eval (laneEnv bufs args l)) 0)
+        bases l.val (loopForms acc ups) :=
+    ups_entry (fun u hu ha => by rw [initOf_eq hund hu ha]) hu0
+  obtain ⟨hS', hregs⟩ := hS.jump blk (decodeAllC_sound hcs)
+    (commitPhiUpdates fr.registers (upsConc (laneEnv bufs args l) bases l.val ups))
+  have hT := eqCount_pos (E.eval (laneEnv bufs args l))
+  have hag := agree_iter (laneEnv bufs args l) ((initOf acc ups).eval (laneEnv bufs args l)) 0
+  refine loop_iterE (args := args) hphi hdl hB hw rfl rfl rfl (by rw [hid]; exact hfind) hsl hcs
+    hΓ0 hΔ0 hu0 hund hst hkout (cntOf_sound hcnt) hbody hbs hbc hback hnd2 hnd2'
+    (hJ _) hres (eqCount (E.eval (laneEnv bufs args l)) - 1) 0 (by omega) _ _ hS' ?_ ?_ hwf
+  · rw [hregs, hun]
+    exact pushUps_okI _ Γ _ (hΓ.agree hΓ0 hag)
+  · rw [hregs, hun]
+    refine commit_DOk _ _ (hΔ.agree hΔ0 (hag.mono fun _ h => okX_noLV h)) (fun u hu => ?_)
+    have hk := loopForms_keys acc ups
+    obtain ⟨u', hu', hk'⟩ := keys_mem hk hu
+    rw [← hk']
+    exact hfr u' hu'
+
+/-- **The jumps with fuel `n`**, in an environment, for every argument function (`walk_ok`). -/
 theorem walk_okE (hphi : D.phisChoiceFree = true) (hnr : D.prototype.isNoReturn = false)
     (hret : D.retType? = some .void) (hdl : DlFacts dl) (hB : SrcBases sp bases)
-    (hw : w l = bufs sp.out l) : ∀ n, JumpOkE D dl sp bases L bufs args w l (walk D n)
-  | 0 => by
+    (hw : w l = bufs sp.out l) (lp : Bool) :
+    ∀ n (args : Nat → BitVec 32), JumpOkE D dl sp bases L bufs args w l (walk D lp n)
+  | 0, _ => by
     intro pred dest Γ Δ stored v h
     simp [walk] at h
-  | n + 1 => by
+  | n + 1, args => by
     intro pred dest Γ Δ stored v h st fr term hS hΓ hΔ
     simp only [walk] at h
     split at h
     · rename_i blk hfind
       split at h
-      · rename_i ups cs hups hcs
-        obtain ⟨hphis, hfr⟩ := phiUps_soundI (dl := st.dataLayout) (cfg := st.config)
-          (mem := st.memory) hΓ _ ups hups
-        refine ⟨blk, upsConc (laneEnv bufs args l) bases l.val ups, hfind, ?_, fun hwf => ?_⟩
-        · rw [hS.cur]; exact hphis
-        · obtain ⟨hS', hregs⟩ := hS.jump blk (decodeAllC_sound hcs)
-            (commitPhiUpdates fr.registers (upsConc (laneEnv bufs args l) bases l.val ups))
-          exact code_okE hphi hnr hret hdl hB hw (walk_okE hphi hnr hret hdl hB hw n) (walk_k D n)
-            cs _ Δ stored _ _ v h hS' (by rw [hregs]; exact pushUps_okI ups Γ _ hΓ)
-            (by rw [hregs]; exact commit_DOk ups _ hΔ hfr) hwf
-      · cases h
+      · rename_i r' hl
+        cases h
+        split at hl
+        · exact loopSum_okE hphi hdl hB hw (walk_okE hphi hnr hret hdl hB hw lp n) (walk_k D lp n)
+            hfind hl st fr term hS hΓ hΔ
+        · cases hl
+      · split at h
+        · rename_i ups cs hups hcs
+          obtain ⟨hphis, hfr⟩ := phiUps_soundI (dl := st.dataLayout) (cfg := st.config)
+            (mem := st.memory) hΓ _ ups hups
+          refine ⟨blk, upsConc (laneEnv bufs args l) bases l.val ups, hfind, ?_, fun hwf => ?_⟩
+          · rw [hS.cur]; exact hphis
+          · obtain ⟨hS', hregs⟩ := hS.jump blk (decodeAllC_sound hcs)
+              (commitPhiUpdates fr.registers (upsConc (laneEnv bufs args l) bases l.val ups))
+            exact code_okE hphi hnr hret hdl hB hw (walk_okE hphi hnr hret hdl hB hw lp n args)
+              (walk_k D lp n) cs _ Δ stored _ _ v h hS'
+              (by rw [hregs]; exact pushUps_okI ups Γ _ hΓ)
+              (by rw [hregs]; exact commit_DOk ups _ hΔ hfr) hwf
+        · cases h
     · cases h
 
 end Paths
@@ -664,9 +988,10 @@ theorem cf_lane_detHaltsE {D : Definition} {dl : DataLayout} {sp : CFSpec}
     rw [hL.mem]
     exact hLwf _
   rw [hc]
+  obtain ⟨lp, hrun⟩ := hS.run
   exact code_okE (args := args) hA.phi hA.nr (retType_void hS.type) (DlFacts.of hA.dl) hB hw
-    (walk_okE hA.phi hA.nr (retType_void hS.type) (DlFacts.of hA.dl) hB hw _) (walk_k D _) cs _ []
-    none st fr sp.val hS.run hL hctx (DOk.nil _ _) hwf
+    (walk_okE hA.phi hA.nr (retType_void hS.type) (DlFacts.of hA.dl) hB hw lp _ args)
+    (walk_k D lp _) cs _ [] none st fr sp.val hrun hL hctx (DOk.nil _ _) hwf
 
 /-! ## The kernel in any environment -/
 

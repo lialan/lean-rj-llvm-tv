@@ -52,7 +52,7 @@ the buffers: the image of `ewSrcAt D dl sp init`, as `ewFull … F Lf` is the im
 (`RjLLVM.Refinement.StrictClass`, module docstring):
 
 * `AsmClaimEW`: the straight-line class; its claim is described below (claim version 3).
-* `AsmClaimCF`: the control-flow class (`cfSrcAnalyze`, `cfTgtAnalyze`, `joinOk`). Profile
+* `AsmClaimCF`: the control-flow class (`cfSrcAnalyze`, `cfTgtAnalyze`, `joinF`). Profile
   `checkedSync` only: `ClassEvidence` (`Strict` against the projected source and the full module
   `ewFullAt` on the launch contract, termination of every run, the permitted access log, the
   environment model, the per-work-item theorems, `SourceFidelity` of `ewFullAt`). The claim of
@@ -115,8 +115,8 @@ join), the contract and model equations, `code = ewText body` and the size bound
 `EWCheckedSyncAt.of_tv3At`, `TV3At.log_permitted`, `ew_checked_async_at` and
 `ewFullAt_fidelity`, the theorems of the ELF path without the launch step.
 
-`StrictAsm.cf_sync_of_checks` takes the checks of `RjLLVM.Gen.CFG.cf_tv` (`cfSrcAnalyze`,
-`cfTgtAnalyze` and `CFacts`, `joinOk`) and the contract descriptor of `cfSrcAccesses`.
+`StrictAsm.cf_sync_of_checks` takes the checks of `RjLLVM.Gen.CFG.cf_tvF` (`cfSrcAnalyze`,
+`cfTgtAnalyze` and `CFacts`, `joinF`) and the contract descriptor of `cfSrcAccesses`.
 `StrictAsm.obl_sync_of_checks` and `StrictAsm.obl_async_of_checks` take the checks of
 `RjLLVM.Gen.SeqTV.ew_seq_tv` (`srcAnalyzeX`), the satisfiability check `oblsSatB` of the
 obligations, and the contract descriptor `ContractDesc.ofSpecX` with the obligations as `pre`.
@@ -133,7 +133,7 @@ open RjIsa.Verify.AccessLog (key)
 open RjLLVM.Gen RjLLVM.Gen.Target RjLLVM.Gen.Source
 open RjLLVM.Refinement RjLLVM.Refinement.TV3
 open RjLLVM.CheckedModule (envOk)
-open RjLLVM.Gen.CFG (CFSpec cfSrcAnalyze cfSrcAccesses joinOk)
+open RjLLVM.Gen.CFG (CFSpec cfSrcAnalyze cfSrcAccesses joinF)
 open RjLLVM.Gen.CFG.Target (CTgtResult cfTgtAnalyze CFacts)
 open RjLLVM.LLVM.Projection (LaneIn)
 
@@ -224,7 +224,7 @@ theorem StrictAsm.async_of_checks (hsrc : srcAnalyze D dl = some sp)
       fun fns decls henv Lf hL => ⟨r.prog, k0, ha _ (hs.full fns decls henv Lf hL)⟩⟩⟩
 
 /-- **A `checkedSync` certificate of the control-flow class** from the checks of
-`RjLLVM.Gen.CFG.cf_tv` (`cfSrcAnalyze`, `cfTgtAnalyze` and the facts, `joinOk`), the contract
+`RjLLVM.Gen.CFG.cf_tvF` (`cfSrcAnalyze`, `cfTgtAnalyze` and the facts, `joinF`), the contract
 permission of the loads, the source accesses (`cfSrcAccesses`), the module checks, and the
 contract and model equations (`ClassEvidence.of_cf_checks`). -/
 theorem StrictAsm.cf_sync_of_checks {sp : CFSpec} {r : CTgtResult}
@@ -234,7 +234,7 @@ theorem StrictAsm.cf_sync_of_checks {sp : CFSpec} {r : CTgtResult}
     (hdef : moduleDef top dl name = some D) (hcode : code = ewText body)
     (hcs : 4 * code.size + 128 ≤ ewCodeEnd - ewCodeBase) (hks : kargSize sp.params ≤ 4096)
     (htgt : cfTgtAnalyze sp.params body = some r) (hfacts : ∀ b, CFacts b body 0 r.prog)
-    (hjoin : joinOk sp.val r.val = true) (hout : r.out = sp.out) (hwf : sp.wf = true)
+    (hjoin : joinF sp.val r.val = true) (hout : r.out = sp.out) (hwf : sp.wf = true)
     (hkr : r.kargRead ≤ 4096) (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out)
     (hlen : sp.params.length ≤ 2 ^ 20) :
     StrictAsm ⟨text, D, dl, top⟩ code name c .checkedSync m where

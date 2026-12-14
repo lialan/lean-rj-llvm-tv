@@ -462,7 +462,7 @@ import RjLLVM.Gen.TV3
 # The join of `{kernel}` (control-flow class)
 
 The checks of `RjLLVM.Strict.StrictAsm.cf_sync_of_checks`: the stored values agree under every
-assignment of the conditions (`joinOk`), the same output, the bounds, the words as
+assignment of the conditions and the folds of loops (`joinF`), the same output, the bounds, the words as
 `ewText body`, and the size bounds of the entry assumption.
 -/
 
@@ -478,7 +478,7 @@ theorem code_size : 4 * Code.code.size + 128 ≤ ewCodeEnd - ewCodeBase := by de
 
 theorem karg_size : kargSize spec.params ≤ 4096 := by decide +kernel
 
-theorem join : joinOk spec.val result.val = true := by decide +kernel
+theorem join : joinF spec.val result.val = true := by decide +kernel
 
 theorem out_eq : result.out = spec.out := by decide +kernel
 
@@ -578,10 +578,10 @@ def cfJoinCheck (sp : RjLLVM.Gen.CFG.CFSpec) (r : RjLLVM.Gen.CFG.Target.CTgtResu
     throw (.unknown (.unsupportedTarget s!"the body reads {r.kargRead} kernarg bytes"))
   unless sp.params.length ≤ 2 ^ 20 do
     throw (.unknown (.unsupportedSource "too many parameters"))
-  unless RjLLVM.Gen.CFG.joinOk sp.val r.val do
+  unless RjLLVM.Gen.CFG.joinF sp.val r.val do
     throw (.unknown (.openObligation
       s!"the machine stores {CExpr.toLean r.val}, the source {CExpr.toLean sp.val}, and the two \
-differ under some assignment of the conditions (joinOk)"))
+differ under some assignment of the conditions, or the folds of loops differ (joinF)"))
 
 /-- The results of the analyses of a class. -/
 inductive ClassRes where
@@ -719,7 +719,7 @@ R-DATA)."
 known (the source analysis failed), the text of the straight-line class. -/
 def asmClaimOf : Option RjLLVM.CheckedModule.KernelClass → Profile → String
   | some .cf, .checkedSync => "StrictAsm ... .checkedSync, control-flow class (AsmClaimCF: \
-cfSrcAnalyze, cfTgtAnalyze and the per-item facts CFacts, joinOk): ModuleEnv (initModuleExec of the \
+cfSrcAnalyze, cfTgtAnalyze and the per-item facts CFacts, joinF): ModuleEnv (initModuleExec of the \
 parsed module gives tables that pass envOk, the entry's definition in them is the source \
 definition, no inaccessible object); for every input of the contract and every machine state \
 that meets the trusted entry assumption RjLLVM.Gen.AbiEntry for the instruction words: \

@@ -35,6 +35,9 @@ def CExpr.toLean : CExpr → String
   | .leaf e => s!"(.leaf {LExpr.toLean e})"
   | .ite c a b => s!"(.ite {BExpr.toLean c} {CExpr.toLean a} {CExpr.toLean b})"
   | .unk => "(.unk)"
+  | .fold b body =>
+    s!"(.fold \{ x := {b.x}, cnt := {LExpr.toLean b.cnt}, init := {LExpr.toLean b.init}, \
+step := {LExpr.toLean b.step} } {CExpr.toLean body})"
 
 def CFSpec.toLean (sp : CFSpec) : String :=
   let ps := ", ".intercalate (sp.params.map Param.toLean)

@@ -14,8 +14,8 @@ import RjLLVM.Gen.CFAccess
 
 * `AsmClaimEW`: the straight-line class (`srcAnalyze`, `tgtAnalyze`, `rnormE`): the claim of
   claim version 3 (`RjLLVM.Refinement.StrictAsm`, module docstring).
-* `AsmClaimCF`: the control-flow class (`cfSrcAnalyze`, `cfTgtAnalyze`, `joinOk`;
-  `RjLLVM.Gen.CFG.cf_tv`): uniform and divergent branches, `select`, EXEC-masked code. Level 1
+* `AsmClaimCF`: the control-flow class (`cfSrcAnalyze`, `cfTgtAnalyze`, `joinF`;
+  `RjLLVM.Gen.CFG.cf_tvF`): uniform and divergent branches, `select`, EXEC-masked code. Level 1
   (`checkedSync`) only: the timing model of level 2 (`RjLLVM.Timing.Async`, `asyncOkB`) is about
   a straight-line instruction list `List TI`, not about the items `List CI` of a body with
   `s_cbranch_execz` and EXEC masks. `AsmClaimCF _ _ _ _ .checkedAsync` is `False`: no certificate
@@ -46,7 +46,7 @@ open RjIsa RjIsa.Machine RjIsa.Exec RjIsa.Logic RjIsa.Logic.Cdna5
 open RjIsa.Logic.Cdna5.Lift (mstep noExit)
 open RjIsa.Verify.AccessLog (key)
 open RjLLVM.Gen RjLLVM.Gen.Target RjLLVM.Gen.Source
-open RjLLVM.Gen.CFG (CFSpec cfOutWords cfSrcAnalyze cfSrcAccesses joinOk CExpr BExpr)
+open RjLLVM.Gen.CFG (CFSpec cfOutWords cfSrcAnalyze cfSrcAccesses joinF CExpr BExpr)
 open RjLLVM.Gen.CFG.Target (CTgtResult cfTgtAnalyze CFacts)
 open RjLLVM.Refinement RjLLVM.Refinement.TV3
 open RjLLVM.LLVM.Projection
@@ -244,18 +244,116 @@ theorem bexpr_eval_congr {ps : List Param} {ρ ρ' : RjLLVM.Gen.Env}
     intro h; simp only [BExpr.wf, Bool.and_eq_true] at h
     simp only [BExpr.eval, iha h.1, ihb h.2]
 
+/-- An expression with bound placeholders `bnd` reads only its leaves. -/
+theorem lexpr_eval_congrIn {ps : List Param} {bnd : List Nat} {ρ ρ' : RjLLVM.Gen.Env}
+    (hb : ∀ k, isPtrAt ps k = true → ρ.buf k = ρ'.buf k)
+    (ha : ∀ i, (isI32At ps i || bnd.contains i) = true → ρ.arg i = ρ'.arg i)
+    (hl : ρ.lane = ρ'.lane) : ∀ e : LExpr, e.wfIn ps bnd = true → e.eval ρ = e.eval ρ' := by
+  intro e
+  induction e with
+  | buf k => exact fun h => hb k h
+  | arg i => exact fun h => ha i h
+  | lane => exact fun _ => hl
+  | const _ => exact fun _ => rfl
+  | ac o a b iha ihb =>
+    intro h; simp only [LExpr.wfIn, Bool.and_eq_true] at h
+    simp only [LExpr.eval, iha h.1, ihb h.2]
+  | sub a b iha ihb =>
+    intro h; simp only [LExpr.wfIn, Bool.and_eq_true] at h
+    simp only [LExpr.eval, iha h.1, ihb h.2]
+  | not a ih => intro h; simp only [LExpr.wfIn] at h; simp only [LExpr.eval, ih h]
+  | shl a k ih | lshr a k ih | ashr a k ih =>
+    intro h; simp only [LExpr.wfIn, Bool.and_eq_true] at h; simp only [LExpr.eval, ih h.1]
+  | shlv a b iha ihb | lshrv a b iha ihb | ashrv a b iha ihb =>
+    intro h; simp only [LExpr.wfIn, Bool.and_eq_true] at h
+    simp only [LExpr.eval, iha h.1, ihb h.2]
+
+/-- A condition with bound placeholders `bnd` reads only its leaves. -/
+theorem bexpr_eval_congrIn {ps : List Param} {bnd : List Nat} {ρ ρ' : RjLLVM.Gen.Env}
+    (hb : ∀ k, isPtrAt ps k = true → ρ.buf k = ρ'.buf k)
+    (ha : ∀ i, (isI32At ps i || bnd.contains i) = true → ρ.arg i = ρ'.arg i)
+    (hl : ρ.lane = ρ'.lane) : ∀ c : BExpr, c.wfIn ps bnd = true → c.eval ρ = c.eval ρ' := by
+  intro c
+  induction c with
+  | tt | ff => exact fun _ => rfl
+  | cmp p a b =>
+    intro h; simp only [BExpr.wfIn, Bool.and_eq_true] at h
+    simp only [BExpr.eval, lexpr_eval_congrIn hb ha hl a h.1, lexpr_eval_congrIn hb ha hl b h.2]
+  | not a ih => intro h; simp only [BExpr.wfIn] at h; simp only [BExpr.eval, ih h]
+  | and a b iha ihb | or a b iha ihb | xor a b iha ihb =>
+    intro h; simp only [BExpr.wfIn, Bool.and_eq_true] at h
+    simp only [BExpr.eval, iha h.1, ihb h.2]
+
+/-- Setting one argument in both environments keeps them in agreement, with that argument
+bound. -/
+theorem setArg_congr {ps : List Param} {bnd : List Nat} {ρ ρ' : RjLLVM.Gen.Env}
+    (ha : ∀ i, (isI32At ps i || bnd.contains i) = true → ρ.arg i = ρ'.arg i) (x : Nat)
+    (v : BitVec 32) :
+    ∀ i, (isI32At ps i || (x :: bnd).contains i) = true →
+      (ρ.setArg x v).arg i = (ρ'.setArg x v).arg i := by
+  intro i hi
+  simp only [RjLLVM.Gen.Env.setArg]
+  by_cases h : i = x
+  · simp [h]
+  · simp only [h, ↓reduceIte]
+    refine ha i ?_
+    simpa [List.contains_cons, h] using hi
+
+/-- The accumulator of a loop reads only the leaves of its step. -/
+theorem accAt_congrIn {ps : List Param} {bnd : List Nat} {ρ ρ' : RjLLVM.Gen.Env}
+    (hb : ∀ k, isPtrAt ps k = true → ρ.buf k = ρ'.buf k)
+    (ha : ∀ i, (isI32At ps i || bnd.contains i) = true → ρ.arg i = ρ'.arg i)
+    (hl : ρ.lane = ρ'.lane) {step : LExpr}
+    (hs : step.wfIn ps (RjLLVM.Gen.CFG.accIx :: RjLLVM.Gen.CFG.idxIx :: bnd) = true)
+    (a : BitVec 32) : ∀ j, RjLLVM.Gen.CFG.accAt step ρ a j = RjLLVM.Gen.CFG.accAt step ρ' a j
+  | 0 => rfl
+  | j + 1 => by
+    simp only [RjLLVM.Gen.CFG.accAt]
+    rw [accAt_congrIn hb ha hl hs a j]
+    refine lexpr_eval_congrIn (ρ := ρ.iter _ j) (ρ' := ρ'.iter _ j)
+      (bnd := RjLLVM.Gen.CFG.accIx :: RjLLVM.Gen.CFG.idxIx :: bnd) hb ?_ hl step hs
+    intro i hi
+    have h1 := setArg_congr ha RjLLVM.Gen.CFG.accIx (RjLLVM.Gen.CFG.accAt step ρ' a j)
+    have h2 := setArg_congr h1 RjLLVM.Gen.CFG.idxIx (BitVec.ofNat 32 j)
+    refine h2 i ?_
+    simp only [List.contains_cons, Bool.or_eq_true, beq_iff_eq] at hi ⊢
+    rcases hi with h | h | h | h
+    · exact .inl h
+    · exact .inr (.inr (.inl h))
+    · exact .inr (.inl h)
+    · exact .inr (.inr (.inr h))
+
+/-- A selected value with bound placeholders `bnd` reads only its leaves. -/
+theorem cexpr_evalP_congrIn {ps : List Param} :
+    ∀ (e : CExpr) (bnd : List Nat) {ρ ρ' : RjLLVM.Gen.Env},
+    (∀ k, isPtrAt ps k = true → ρ.buf k = ρ'.buf k) →
+    (∀ i, (isI32At ps i || bnd.contains i) = true → ρ.arg i = ρ'.arg i) → ρ.lane = ρ'.lane →
+    e.wfIn ps bnd = true → e.evalP ρ = e.evalP ρ'
+  | .leaf e, bnd, ρ, ρ', hb, ha, hl, h => by
+    simp only [CExpr.wfIn] at h
+    simp only [CExpr.evalP, lexpr_eval_congrIn hb ha hl e h]
+  | .ite c a b, bnd, ρ, ρ', hb, ha, hl, h => by
+    simp only [CExpr.wfIn, Bool.and_eq_true] at h
+    simp only [CExpr.evalP, bexpr_eval_congrIn hb ha hl c h.1.1,
+      cexpr_evalP_congrIn a bnd hb ha hl h.1.2, cexpr_evalP_congrIn b bnd hb ha hl h.2]
+  | .unk, _, _, _, _, _, _, h => by simp [CExpr.wfIn] at h
+  | .fold bd body, bnd, ρ, ρ', hb, ha, hl, h => by
+    simp only [CExpr.wfIn, Bool.and_eq_true] at h
+    obtain ⟨⟨⟨hc, hi⟩, hs⟩, hbody⟩ := h
+    have hval : bd.val ρ = bd.val ρ' := by
+      simp only [RjLLVM.Gen.CFG.LoopBind.val, lexpr_eval_congrIn hb ha hl _ hc,
+        lexpr_eval_congrIn hb ha hl _ hi]
+      exact accAt_congrIn hb ha hl hs _ _
+    simp only [CExpr.evalP]
+    rw [hval]
+    exact cexpr_evalP_congrIn body (bd.x :: bnd) hb (setArg_congr ha _ _) hl hbody
+
 /-- A selected value reads only its leaves. -/
 theorem cexpr_evalP_congr {ps : List Param} {ρ ρ' : RjLLVM.Gen.Env}
     (hb : ∀ k, isPtrAt ps k = true → ρ.buf k = ρ'.buf k)
     (ha : ∀ i, isI32At ps i = true → ρ.arg i = ρ'.arg i) (hl : ρ.lane = ρ'.lane) :
-    ∀ e : CExpr, e.wf ps = true → e.evalP ρ = e.evalP ρ' := by
-  intro e
-  induction e with
-  | leaf e => intro h; simp only [CExpr.wf] at h; simp only [CExpr.evalP, LExpr.eval_congr hb ha hl e h]
-  | ite c a b iha ihb =>
-    intro h; simp only [CExpr.wf, Bool.and_eq_true] at h
-    simp only [CExpr.evalP, bexpr_eval_congr hb ha hl c h.1.1, iha h.1.2, ihb h.2]
-  | unk => intro h; simp [CExpr.wf] at h
+    ∀ e : CExpr, e.wf ps = true → e.evalP ρ = e.evalP ρ' :=
+  fun e h => cexpr_evalP_congrIn e [] hb (fun i hi => ha i (by simpa using hi)) hl h
 
 theorem cexpr_eval_congr {ps : List Param} {ρ ρ' : RjLLVM.Gen.Env}
     (hb : ∀ k, isPtrAt ps k = true → ρ.buf k = ρ'.buf k)
@@ -393,11 +491,12 @@ section Checks
 variable {D : Definition} {dl : DataLayout} {body : Array (BitVec 32)}
   {eb : EWIn → Nat} {init : EWIn → Isa.cdna5.State cfg}
 
-/-- **The level-1 evidence of the control-flow class** from the checks of `cf_tv`. -/
+/-- **The level-1 evidence of the control-flow class** from the checks of `cf_tvF` (the join
+`joinF`, which accepts every pair that `joinOk` accepts, and the folds of loops). -/
 theorem ClassEvidence.of_cf_checks {sp : CFSpec} {r : CTgtResult}
     (hsrc : cfSrcAnalyze D dl = some sp)
     (htgt : cfTgtAnalyze sp.params body = some r) (hfacts : ∀ b, CFacts b body 0 r.prog)
-    (hjoin : joinOk sp.val r.val = true) (hout : r.out = sp.out) (hwf : sp.wf = true)
+    (hjoin : joinF sp.val r.val = true) (hout : r.out = sp.out) (hwf : sp.wf = true)
     (hkr : r.kargRead ≤ 4096) (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out)
     (hlen : sp.params.length ≤ 2 ^ 20)
     (hE : EntryOnC (cfC sp) (ewText body) sp.toEW eb init) :
@@ -416,7 +515,7 @@ theorem ClassEvidence.of_cf_checks {sp : CFSpec} {r : CTgtResult}
     tv3AtW_of (fun _ hi => hi) hseq hk hout hptr hkr (fun k hk => (hloads k hk).1)
       (fun i _ l ρ hb ha hl => by
         show r.val.eval ρ = sp.val.eval (laneEnv i.bufs i.args l)
-        rw [← RjLLVM.Gen.CFG.eval_eq_of_joinOk hjoin]
+        rw [← RjLLVM.Gen.CFG.eval_eq_of_joinF hjoin]
         exact cexpr_eval_congr (ps := sp.params) (ρ := ρ) (ρ' := laneEnv i.bufs i.args l) hb ha hl
           sp.val hwf'.2) hE
   have hlog : ∀ i, cfC sp i → ∀ inp : Inputs, NoExternalReleases inp →

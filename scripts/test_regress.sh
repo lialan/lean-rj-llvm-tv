@@ -291,7 +291,7 @@ else
 fi
 
 # 6c. The kernel classes (docs/support.md): mutants of the control-flow fixtures (ifelse_i32,
-# select_i32, uniform_i32, sum4_i32) and of the coverage fixtures, some with definedness
+# select_i32, uniform_i32, sum4_i32, sum_n_i32, prod_n_i32) and of the coverage fixtures, some with definedness
 # obligations. Each mutant changes one line of kernel.s (a wrong opcode or constant, a swapped
 # operand or branch, a wrong EXEC restore, a wrong scalar compare, a wrong branch target, a loop
 # counter that does not decrease), one line of input.ll (a wrong constant, a swapped branch or select, another
@@ -300,7 +300,7 @@ fi
 # contract that does not state exactly the source's obligations is INVALID INPUT (3). All the
 # verdicts come before any Lean run.
 if python3 -I scripts/asm_words.py --asm "$fill/kernel.s" --kernel fill_i32 >/dev/null 2>&1; then
-cls="ifelse_i32 select_i32 uniform_i32 sum4_i32 add_nsw_i32 relu_i32 abs_i32 shlv_i32 minmax_i32 ordisj_i32 not_i32 lshrc_i32"
+cls="ifelse_i32 select_i32 uniform_i32 sum4_i32 sum_n_i32 prod_n_i32 add_nsw_i32 relu_i32 abs_i32 shlv_i32 minmax_i32 ordisj_i32 not_i32 lshrc_i32"
 for k in $cls; do
   "$rjtv" contract --source "fixtures/$k/input.ll" --kernel "$k" >"$tmp/m/$k.json" 2>/dev/null ||
     fail "contract_$k" "rjtv contract failed"
@@ -328,6 +328,13 @@ mut("uniform_i32", "uni_br_scc0", "s_cbranch_scc1 .LBB0_2", "s_cbranch_scc0 .LBB
 mut("sum4_i32", "sum4_cmp_one", "s_cmp_lg_u32 s2, 0", "s_cmp_lg_u32 s2, 1")
 mut("sum4_i32", "sum4_counter_keep", "s_add_co_i32 s2, s2, -1", "s_add_co_i32 s2, s2, 0")
 mut("sum4_i32", "sum4_counter_up", "s_add_co_i32 s2, s2, -1", "s_add_co_i32 s2, s2, 1")
+mut("sum_n_i32", "sumn_cmp_one", "s_cmp_lg_u32 s0, 0", "s_cmp_lg_u32 s0, 1")
+mut("sum_n_i32", "sumn_br_scc0", "s_cbranch_scc1 .LBB0_1", "s_cbranch_scc0 .LBB0_1")
+mut("sum_n_i32", "sumn_counter_keep", "s_add_co_i32 s0, s0, -1", "s_add_co_i32 s0, s0, 0")
+mut("sum_n_i32", "sumn_clamp", "s_max_i32 s0, s2, 1", "s_max_i32 s0, s2, 2")
+mut("prod_n_i32", "prodn_cmp_eq", "s_cmp_lg_u32 s0, 0", "s_cmp_eq_u32 s0, 0")
+mut("prod_n_i32", "prodn_counter_up", "s_add_co_i32 s0, s0, -1", "s_add_co_i32 s0, s0, 1")
+mut("prod_n_i32", "prodn_xor_a", "v_xor_b32_e32 v1, v1, v3", "v_xor_b32_e32 v1, v1, v2")
 mut("add_nsw_i32", "nsw_sub", "v_add_nc_u32_e32 v1, v2, v1", "v_sub_nc_u32_e32 v1, v2, v1")
 mut("relu_i32", "relu_min", "v_max_i32_e32 v1, 0, v1", "v_min_i32_e32 v1, 0, v1")
 mut("relu_i32", "relu_const", "v_max_i32_e32 v1, 0, v1", "v_max_i32_e32 v1, 1, v1")
@@ -346,6 +353,9 @@ mut("select_i32", "src_sel_swap", "select i1 %c, i32 %vb, i32 %i", "select i1 %c
     "input.ll")
 mut("uniform_i32", "src_uni_cmp", "icmp sgt i32 %n, 0", "icmp sgt i32 %n, 1", "input.ll")
 mut("sum4_i32", "src_sum4_trip", "icmp eq i32 %k1, 4", "icmp eq i32 %k1, 5", "input.ll")
+mut("sum_n_i32", "src_sumn_clamp", "@llvm.smax.i32(i32 %n, i32 1)", "@llvm.smax.i32(i32 %n, i32 2)",
+    "input.ll")
+mut("prod_n_i32", "src_prodn_xor", "xor i32 %t, %vb", "xor i32 %t, %va", "input.ll")
 mut("add_nsw_i32", "src_nsw_sub", "add nsw i32 %y, %x", "sub nsw i32 %y, %x", "input.ll")
 mut("shlv_i32", "src_shlv_lshr", "shl i32 %x, %y", "lshr i32 %x, %y", "input.ll")
 mut("ordisj_i32", "src_ordisj_xor", "or disjoint i32 %y, %x", "xor i32 %y, %x", "input.ll")
@@ -373,14 +383,16 @@ EOF2
 for mk in cf_cmpx_gt:ifelse_i32 cf_xor_const:ifelse_i32 cf_restore_and:ifelse_i32 \
     cf_arm_buffer:ifelse_i32 sel_cnd_swap:select_i32 sel_cmp_gt:select_i32 \
     uni_cmp_le:uniform_i32 uni_br_target:uniform_i32 uni_br_scc0:uniform_i32 \
-    sum4_cmp_one:sum4_i32 sum4_counter_keep:sum4_i32 sum4_counter_up:sum4_i32 nsw_sub:add_nsw_i32 \
+    sum4_cmp_one:sum4_i32 sum4_counter_keep:sum4_i32 sum4_counter_up:sum4_i32 \
+    sumn_cmp_one:sum_n_i32 sumn_br_scc0:sum_n_i32 sumn_counter_keep:sum_n_i32 sumn_clamp:sum_n_i32 \
+    prodn_cmp_eq:prod_n_i32 prodn_counter_up:prod_n_i32 prodn_xor_a:prod_n_i32 nsw_sub:add_nsw_i32 \
     relu_min:relu_i32 relu_const:relu_i32 abs_min:abs_i32 shlv_swap:shlv_i32 \
     minmax_maxmin:minmax_i32 ordisj_and:ordisj_i32 not_mov:not_i32 lshrc_const:lshrc_i32; do
   m="${mk%%:*}" k="${mk##*:}"
   prove_case "$m" "$tmp/m/$m.s" "fixtures/$k/input.ll" "$k" "$tmp/m/$k.json" 2
 done
 for mk in src_cf_const:ifelse_i32 src_cf_swap:ifelse_i32 src_sel_swap:select_i32 \
-    src_uni_cmp:uniform_i32 src_sum4_trip:sum4_i32 \
+    src_uni_cmp:uniform_i32 src_sum4_trip:sum4_i32 src_sumn_clamp:sum_n_i32 src_prodn_xor:prod_n_i32 \
     src_nsw_sub:add_nsw_i32 src_shlv_lshr:shlv_i32 src_ordisj_xor:ordisj_i32 \
     src_minmax_umin:minmax_i32 src_relu_const:relu_i32 src_not_const:not_i32 \
     src_lshrc_const:lshrc_i32; do
@@ -397,7 +409,7 @@ for c in add_nsw_i32_dropped add_nsw_i32_doubled add_nsw_i32_weaker abs_i32_drop
   prove_case "con_$c" "fixtures/$k/kernel.s" "fixtures/$k/input.ll" "$k" "$tmp/m/con_$c.json" 3
 done
 # Level 2 of the control-flow class: UNKNOWN for the unmodified fixtures (no level-2 claim).
-for k in ifelse_i32 select_i32 uniform_i32 sum4_i32; do
+for k in ifelse_i32 select_i32 uniform_i32 sum4_i32 sum_n_i32 prod_n_i32; do
   "$rjtv" prove --source "fixtures/$k/input.ll" --asm "fixtures/$k/kernel.s" --kernel "$k" \
     --contract "$tmp/m/$k.json" --out "$tmp/prove_cf_async_$k" --profile checked-async \
     >"$tmp/prove_cf_async_$k.log" 2>&1

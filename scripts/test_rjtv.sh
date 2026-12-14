@@ -292,19 +292,20 @@ fi
 # (srcAnalyze), the class with definedness obligations (srcAnalyzeX; the obligations are the
 # contract's precondition `pre`) and the control-flow class (cfSrcAnalyze). The contracts of the
 # control-flow fixtures are the ones in contracts/; a kernel with obligations has a field `pre`.
-cov="ifelse_i32 select_i32 add_nsw_i32 relu_i32 abs_i32 shlv_i32 minmax_i32 ordisj_i32 not_i32 lshrc_i32"
+cov="ifelse_i32 select_i32 uniform_i32 sum4_i32 sum_n_i32 prod_n_i32 add_nsw_i32 relu_i32 abs_i32 shlv_i32 minmax_i32 ordisj_i32 not_i32 lshrc_i32"
 for k in $cov; do
   expect "m_contract_$k" 0 - - contract --source "fixtures/$k/input.ll" --kernel "$k"
   cp "$tmp/m_contract_$k.log" "$tmp/$k.json"
 done
-for k in ifelse_i32 select_i32; do
+cfk="ifelse_i32 select_i32 uniform_i32 sum4_i32 sum_n_i32 prod_n_i32"
+for k in $cfk; do
   python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])) == json.load(open(sys.argv[2])) else 1)' \
     "$tmp/$k.json" "contracts/$k.json" ||
     { echo "FAIL m_contract_$k: not the contract of contracts/$k.json"; fails=$((fails + 1)); }
 done
 # The number of obligations of each kernel: never dropped.
 for kn in add_nsw_i32:1 abs_i32:1 shlv_i32:1 ordisj_i32:1 relu_i32:0 minmax_i32:0 not_i32:0 \
-    lshrc_i32:0 ifelse_i32:0 select_i32:0; do
+    lshrc_i32:0 ifelse_i32:0 select_i32:0 uniform_i32:0 sum4_i32:0 sum_n_i32:0 prod_n_i32:0; do
   n="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("pre", [])))' "$tmp/${kn%%:*}.json")"
   [ "$n" = "${kn##*:}" ] ||
     { echo "FAIL m_pre_${kn%%:*}: $n obligations in the contract, expected ${kn##*:}"; fails=$((fails + 1)); }
@@ -342,7 +343,7 @@ if [ "$have_mc" = 1 ]; then
     --asm "$an/kernel.s" --kernel add_nsw_i32 --contract "$tmp/pre_noncanon.json" \
     --out "$tmp/m_pre_noncanon" --profile checked-sync
   # The control-flow class has no level 2: UNKNOWN with the reason, before Lean.
-  for k in ifelse_i32 select_i32; do
+  for k in $cfk; do
     expect "m_cf_async_$k" 2 openObligation "$tmp/m_cf_async_$k" prove \
       --source "fixtures/$k/input.ll" --asm "fixtures/$k/kernel.s" --kernel "$k" \
       --contract "contracts/$k.json" --out "$tmp/m_cf_async_$k" --profile checked-async
@@ -353,7 +354,7 @@ if [ "$have_mc" = 1 ]; then
   for k in $cov; do
     for p in checked-sync checked-async; do
       want=0
-      case "$k:$p" in ifelse_i32:checked-async|select_i32:checked-async) want=2 ;; esac
+      case " $cfk " in *" $k "*) [ "$p" = checked-async ] && want=2 ;; esac
       expect "m_gen_${k}_$p" "$want" - - gen --source "fixtures/$k/input.ll" \
         --asm "fixtures/$k/kernel.s" --kernel "$k" --out "$tmp/mg_${k}_$p" --profile "$p"
     done
@@ -518,11 +519,12 @@ fi
 if [ "${RJTV_TEST_NO_PROOF:-0}" != 1 ]; then
   # (n) The kernel classes with Lean: each fixture at both levels. Expected: VERIFIED, except
   # level 2 (checked-async) of the control-flow class: UNKNOWN (openObligation; no Lean run).
-  # About 1 minute and 6 GB for each generated certificate, 2.5 minutes for ifelse_i32.
+  # About 1 minute and 6 GB for each generated certificate, 2.5 minutes for ifelse_i32, and
+  # 3 minutes and 6 GB for uniform_i32 (TIMING_SUM4 etc.: see docs/matrix.md for the loops).
   for k in $cov; do
     for p in checked-sync checked-async; do
       want=0
-      case "$k:$p" in ifelse_i32:checked-async|select_i32:checked-async) want=2 ;; esac
+      case " $cfk " in *" $k "*) [ "$p" = checked-async ] && want=2 ;; esac
       expect "n_${k}_$p" "$want" - "$tmp/n_${k}_$p" prove --source "fixtures/$k/input.ll" \
         --asm "fixtures/$k/kernel.s" --kernel "$k" --contract "$tmp/$k.json" \
         --out "$tmp/n_${k}_$p" --profile "$p"

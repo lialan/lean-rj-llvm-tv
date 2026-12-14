@@ -98,7 +98,7 @@ the certificate type increments it, so a certificate of an older claim does not 
   full module at the entry states `ewFullAt` with its proved `SourceFidelity`
   (`ewFullAt_fidelity`; no hypothesis `fidelity`), `layout_exists`.
 * 4: `AsmClaim` has three kernel classes: the straight-line class (as in 3), the control-flow
-  class (`cfSrcAnalyze`, `cfTgtAnalyze`, `joinOk`; `RjLLVM.Strict.AsmClaimCF`) and the class
+  class (`cfSrcAnalyze`, `cfTgtAnalyze`, `joinF`; `RjLLVM.Strict.AsmClaimCF`) and the class
   with definedness obligations (`srcAnalyzeX`; the obligations are the precondition
   `ContractDesc.pre`; `RjLLVM.Strict.AsmClaimObl`). -/
 def claimVersion : Nat := 4
