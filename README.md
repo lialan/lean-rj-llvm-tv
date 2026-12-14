@@ -222,16 +222,16 @@ source that opt printed with `amdgpu-no-workitem-id-x` (`input.raw.ll`) gets no 
 `sourceUndefined`. The exact rules for the source and the instruction words are in
 `docs/support.md`.
 
-**Coverage.** On a corpus of 352 code objects (`scripts/coverage.py`, `docs/coverage.md`), the
-analyses accept 257 objects (73 %) at level 1 and 244 (69 %) at level 2. This counts the native
+**Coverage.** On a corpus of 436 code objects (`scripts/coverage.py`, `docs/coverage.md`), the
+analyses accept 341 objects (78 %) at level 1 and 324 (74 %) at level 2. This counts the native
 analyses; real proofs run on the fixtures (`docs/matrix.md`).
 
 | | Level 1 | Level 2 |
 |---|---|---|
-| Straight-line (188 objects) | 181 | 172 |
-| With obligations (76 objects) | 72 | 72 |
-| Control flow (12 objects) | 4 | 0 |
-| No class (76 objects) | 0 | 0 |
+| Straight-line (260 objects) | 253 | 244 |
+| With obligations (84 objects) | 80 | 80 |
+| Control flow (12 objects) | 8 | 0 |
+| No class (80 objects) | 0 | 0 |
 
 * **Loops.** A loop with a constant trip count (`sum4_i32`) is unrolled on both sides. A
   single-block loop whose trip count is a kernel argument (`sum_n_i32`, `prod_n_i32`) is a fold

@@ -9963,19 +9963,19 @@
    },
    "join": {
     "index": null,
-    "ok": false,
-    "reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)"
+    "ok": true,
+    "reason": ""
    },
    "joinX": {
     "index": null,
-    "ok": false,
-    "reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)"
+    "ok": true,
+    "reason": ""
    },
    "kernel": "k_s_andn",
-   "level1": false,
-   "level1_reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)",
-   "level2": false,
-   "level2_reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
    "source": {
     "index": null,
     "obligations": 0,
@@ -9997,7 +9997,7 @@
     "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
    },
    "target": {
-    "expr": "(.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3))))",
+    "expr": "(.ac .mul (.buf 1) (.ac .xor (.ac .and (.const 1000) (.arg 3)) (.const 1000)))",
     "index": null,
     "ok": true,
     "out": 0,
@@ -10065,19 +10065,19 @@
    },
    "join": {
     "index": null,
-    "ok": false,
-    "reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)"
+    "ok": true,
+    "reason": ""
    },
    "joinX": {
     "index": null,
-    "ok": false,
-    "reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)"
+    "ok": true,
+    "reason": ""
    },
    "kernel": "k_s_andn",
-   "level1": false,
-   "level1_reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)",
-   "level2": false,
-   "level2_reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
    "source": {
     "index": null,
     "obligations": 0,
@@ -10099,7 +10099,7 @@
     "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
    },
    "target": {
-    "expr": "(.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3))))",
+    "expr": "(.ac .mul (.buf 1) (.ac .xor (.ac .and (.const 1000) (.arg 3)) (.const 1000)))",
     "index": null,
     "ok": true,
     "out": 0,
@@ -10116,19 +10116,19 @@
    },
    "join": {
     "index": null,
-    "ok": false,
-    "reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)"
+    "ok": true,
+    "reason": ""
    },
    "joinX": {
     "index": null,
-    "ok": false,
-    "reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)"
+    "ok": true,
+    "reason": ""
    },
    "kernel": "k_s_andn",
-   "level1": false,
-   "level1_reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)",
-   "level2": false,
-   "level2_reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
    "source": {
     "index": null,
     "obligations": 0,
@@ -10150,7 +10150,7 @@
     "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
    },
    "target": {
-    "expr": "(.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3))))",
+    "expr": "(.ac .mul (.buf 1) (.ac .xor (.ac .and (.const 1000) (.arg 3)) (.const 1000)))",
     "index": null,
     "ok": true,
     "out": 0,
@@ -22159,8 +22159,8 @@
   }
  ],
  "summary": {
-  "accepted_seq": 330,
-  "accepted_tv3": 250,
+  "accepted_seq": 333,
+  "accepted_tv3": 253,
   "by_class": {
    "controlFlow": {
     "level1": 8,
@@ -22178,8 +22178,8 @@
     "n": 84
    },
    "straight": {
-    "level1": 250,
-    "level2": 241,
+    "level1": 253,
+    "level2": 244,
     "n": 260
    }
   },
@@ -22195,33 +22195,14 @@
     "k_clamp",
     "O3-gisel",
     "UNKNOWN (openObligation: the machine computes (.ac .smax (.ac .smin (.ac .smax (.buf 1) (.const 4294967196)) (.const 100)) (.ac .smin (.buf 1) (.const 4294967196))), the source (.ac .smin (.ac .smax ("
-   ],
-   [
-    "k_s_andn",
-    "O0-gisel",
-    "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), a"
-   ],
-   [
-    "k_s_andn",
-    "O3-gisel",
-    "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), a"
-   ],
-   [
-    "k_s_andn",
-    "O3-sdag",
-    "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), a"
    ]
   ],
   "kernels": 109,
-  "level1": 338,
+  "level1": 341,
   "level1_causes": [
    [
     "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
     9
-   ],
-   [
-    "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (",
-    3
    ],
    [
     "UNKNOWN (openObligation: the machine computes (.ac .smax (.ac .smin (.ac .smax (.buf 1) (.const 4294967196)) (.const 100",
@@ -22240,11 +22221,11 @@
     1
    ]
   ],
-  "level2": 321,
+  "level2": 324,
   "levels_per_config": {
    "O0-gisel": {
-    "level1": 85,
-    "level2": 80,
+    "level1": 86,
+    "level2": 81,
     "n": 109
    },
    "O0-sdag": {
@@ -22253,21 +22234,21 @@
     "n": 109
    },
    "O3-gisel": {
-    "level1": 83,
-    "level2": 79,
+    "level1": 84,
+    "level2": 80,
     "n": 109
    },
    "O3-sdag": {
-    "level1": 83,
-    "level2": 80,
+    "level1": 84,
+    "level2": 81,
     "n": 109
    }
   },
   "per_config": {
    "O0-gisel": {
     "n": 109,
-    "seq": 82,
-    "tv3": 62
+    "seq": 83,
+    "tv3": 63
    },
    "O0-sdag": {
     "n": 109,
@@ -22276,13 +22257,13 @@
    },
    "O3-gisel": {
     "n": 109,
-    "seq": 82,
-    "tv3": 62
+    "seq": 83,
+    "tv3": 63
    },
    "O3-sdag": {
     "n": 109,
-    "seq": 82,
-    "tv3": 62
+    "seq": 83,
+    "tv3": 63
    }
   },
   "records": 436,
