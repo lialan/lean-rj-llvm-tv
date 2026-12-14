@@ -50,9 +50,9 @@ theorem no_other_model {src : Source} {B : ByteArray} {e : String} {c : Contract
   revert this
   decide +kernel
 
-/-- The claim version of this checkout (`RjLLVM.Strict.claimVersion`): 2, the claim with the
-full module `ewFull`, the module check `ModuleEnv` and the access log. -/
-theorem claim_version : ModelVersion.current.claim = 2 := rfl
+/-- The claim version of this checkout (`RjLLVM.Strict.claimVersion`): 3 (version 2 and the
+assembly path with `ModuleEnv` and `ewFullAt`). -/
+theorem claim_version : ModelVersion.current.claim = 3 := rfl
 
 /-- A certificate type of the claim of PR 07 (version 1, with the hypothesis `fidelity`) has no
 proof. -/

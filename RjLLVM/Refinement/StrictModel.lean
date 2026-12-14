@@ -76,15 +76,19 @@ def depPins : List (String × String) :=
 def envAssumptions : List String :=
   ["NoExternalReleases", "single-wave", "contract", "no-concurrent-writer"]
 
-/-- The version of the claim of `RjLLVM.Strict.StrictTV3` (`RjLLVM.Strict.Claim`). A change of
+/-- The version of the claim of `RjLLVM.Strict.StrictTV3` (`RjLLVM.Strict.Claim`) and of
+`RjLLVM.Strict.StrictAsm` (`RjLLVM.Strict.AsmClaim`). A change of
 the certificate type increments it, so a certificate of an older claim does not check.
 
 * 1: PR 07; the full-module part of `checkedSync` and `checkedAsync` under the hypothesis
   `fidelity : SourceFidelity …`.
 * 2: the full module `ewFull` and its `SourceFidelity` are proved (`ewFull_fidelity`); the
   module's tables are checked in the kernel (`ModuleEnv`); `layout_exists`; the access log
-  (`SyncEvidence.accessLog`). -/
-def claimVersion : Nat := 2
+  (`SyncEvidence.accessLog`).
+* 3: the assembly path `RjLLVM.Strict.StrictAsm` has the same closure: `ModuleEnv`, and the
+  full module at the entry states `ewFullAt` with its proved `SourceFidelity`
+  (`ewFullAt_fidelity`; no hypothesis `fidelity`), `layout_exists`. -/
+def claimVersion : Nat := 3
 
 /-- The model a certificate is about. -/
 structure ModelVersion where

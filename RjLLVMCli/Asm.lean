@@ -269,7 +269,7 @@ import RjLLVM.Refinement.StrictAsm
 
 `strict`: `RjLLVM.Strict.StrictAsm` for the source `src`, the instruction words `Code.code`, the
 entry, the canonical contract descriptor of the source and the model of the library, from
-`RjLLVM.Strict.StrictAsm.{asmCtor p}`.
+`RjLLVM.Strict.StrictAsm.{asmCtor p}`. `top` is the parsed module of `src` (`ll_top_of%`).
 -/
 
 namespace {genPrefix}
@@ -281,12 +281,14 @@ set_option maxRecDepth 100000
 -- `Code.params` and `spec.params` are the same literal.
 theorem tgt' : tgtAnalyze spec.params Code.body = some result := tgt
 
+def top : LeanNanoLlvm.AST.TopLevel := ll_top_of% src
+
 set_option maxHeartbeats 0 in
-theorem strict : StrictAsm ⟨src, defn, dl⟩ Code.code {kernel.quote}
+theorem strict : StrictAsm ⟨src, defn, dl, top⟩ Code.code {kernel.quote}
     {ContractDesc.toLean c}
     {p.leanCtor} ModelVersion.current :=
-  StrictAsm.{asmCtor p} src_ok (by decide +kernel) rfl code_eq code_size karg_size tgt' facts
-    join out_eq wf karg_read loads len{extra}
+  StrictAsm.{asmCtor p} src_ok (by decide +kernel) rfl{strictModule p} code_eq code_size
+    karg_size tgt' facts join out_eq wf karg_read loads len{extra}
 
 end {genPrefix}
 "
@@ -352,20 +354,27 @@ def asmTheoremType (kernel : String) (c : RjLLVM.Strict.ContractDesc) (p : Profi
 def Profile.asmClaim : Profile → String
   | .legacySync => "StrictAsm ... .legacySync: EWTV3E at every machine state that meets the \
 entry assumption RjLLVM.Gen.AbiEntry."
-  | .checkedSync => "StrictAsm ... .checkedSync: for every input of the contract and every \
-machine state that meets the trusted entry assumption RjLLVM.Gen.AbiEntry for the instruction \
-words: EWCheckedSyncAt (source defined, a target run exists, every target run completes, Refines \
-over the common observation, access permissions of every instruction, NoExternalReleases) and \
-the permitted access log, against the projected source; the per-work-item theorems of PR 03; and \
-the same against every full-module behaviour that satisfies the named hypothesis `fidelity`. \
+  | .checkedSync => "StrictAsm ... .checkedSync: ModuleEnv (initModuleExec of the parsed module \
+gives tables that pass envOk, the entry's definition in them is the source definition, no \
+inaccessible object); for every input of the contract and every machine state that meets the \
+trusted entry assumption RjLLVM.Gen.AbiEntry for the instruction words: EWCheckedSyncAt (source \
+defined, a target run exists, every target run completes, Refines over the common observation, \
+access permissions of every instruction, NoExternalReleases) and the permitted access log, \
+against the projected source and against the full module ewFullAt for every module table that \
+envOk accepts and every family of well-formed layouts (SourceFidelity of ewFullAt proved: \
+ewFullAt_fidelity; no hypothesis); the per-work-item theorems of PR 03. \
+StrictAsm.checkedSync_module: the same against ewFullAt of the module's own tables and layout. \
 The entry assumption is satisfiable on every input of the contract (EntrySat). Synchronous \
 memory model only."
   | .checkedAsync => "StrictAsm ... .checkedAsync: the checked-sync claim and EWCheckedAsyncAt \
-against the projected source and under `fidelity`, at every machine state that meets the entry \
-assumption RjLLVM.Gen.AbiEntry: every reachable state of the asynchronous wave machine issues \
-safely, every halted run has the final state and the observation of the synchronous run, a \
-halting run exists, and every Fair run halts; under the named model assumptions A-ASYNC, \
-A-CAPTURE, A-WAIT0, A-STORE-VIS, A-PREFETCH, A-END."
+against the projected source and against the full module ewFullAt \
+(StrictAsm.checkedAsync_module), at every machine state that meets the entry assumption \
+RjLLVM.Gen.AbiEntry: every reachable state of the asynchronous wave machine issues safely, every \
+halted run has the final state and the observation of the synchronous run, a halting run exists, \
+and every Fair run halts. A-ASYNC, A-WAIT0 and A-END are theorems about the async mode of \
+lean-rj-isa (RjIsa.Machine.AsyncMode; EWCheckedAsyncAt.isaProject, isaCovered); the named model \
+assumptions A-CAPTURE, A-STORE-VIS, A-PREFETCH stay (isaAssumptions; the mode's R-CAPTURE, \
+R-DATA)."
 
 /-- The trusted components of the assembly path, in addition to `trustedComponents`. -/
 def asmTrustedEntry : String :=

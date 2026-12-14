@@ -38,6 +38,11 @@ alternatives and joins the two results as `ite c r₁ r₂` (`joinRes`, with `CE
   block (a loop) runs out of fuel and the analysis gives `none`.
 * The two results of a join must store to the same parameter.
 
+A straight-line instruction must not need a definedness obligation (`oblOf Γ s = []`): the
+analysis with control flow rejects the flags `nuw`, `nsw`, `exact`, `disjoint`, a shift by a
+register, and `llvm.abs` with `is_int_min_poison`. It accepts the other shapes of `srcAnalyze`,
+`llvm.{s,u}{min,max}.i32` and `llvm.abs.i32` with `i1 false` included.
+
 A register that the analysis defines must not be bound in the other context (`freshIn`, and
 `look Γ dst = none` for an `icmp`), so a binding in `Γ` never hides a binding in `Δ` or the
 reverse.
@@ -126,7 +131,7 @@ def joinRes (c : BExpr) : PRes → PRes → PRes
 
 /-- The register a straight-line shape defines. -/
 def sdst : SInstr → Option RawId
-  | .wid d .. | .ext d .. | .gep d .. | .load d .. | .bin d .. => some d
+  | .wid d .. | .ext d .. | .gep d .. | .load d .. | .bin d .. | .mm d .. | .abs d .. => some d
   | .store .. => none
 
 /-- The register is not an `i1` register. -/
@@ -152,7 +157,7 @@ def runCode (J : Jump) (cur : BlockId) (term : Terminator) :
     List CInstr → Ctx → Conds → Stored → PRes
   | [], Γ, Δ, st => runTerm J cur term Γ Δ st
   | .base s :: cs, Γ, Δ, st =>
-    if freshIn Δ (sdst s) then
+    if freshIn Δ (sdst s) && (oblOf Γ s).isEmpty then
       match absStep Γ st s with
       | some (Γ', st') => runCode J cur term cs Γ' Δ st'
       | none => none

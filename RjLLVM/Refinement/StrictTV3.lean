@@ -21,7 +21,7 @@ bytes, so the claim is fixed by the type, not by a theorem name:
 ```
 theorem cert : StrictTV3 (ll_source% userSource "fill_i32") userTarget "fill_i32"
     { kernel := "fill_i32", args := [...] } .checkedSync
-    { claim := 2, timingTable := "...", ... } := ...
+    { claim := 3, timingTable := "...", ... } := ...
 ```
 
 ## The indices
@@ -94,15 +94,19 @@ the canonical descriptor of `sp` and the source accesses.
   length `k0`: against the projected source (`projected`) and against `ewFull fns decls … Lf`
   for every `fns decls` with `envOk` and every `Lf` with `LayoutsWf` (`full`;
   `StrictTV3.checkedAsync_module` for the module's own tables and layout). `EWCheckedAsync`
-  names its model assumptions (A-ASYNC, A-CAPTURE, A-WAIT0, A-STORE-VIS, A-PREFETCH, A-END;
-  `Fair` for completion) and the environment model `NoExternalReleases`. The asynchronous
-  machine is defined in this repository over the decoded instructions (`RjLLVM.Timing.Async`);
-  it is not derived from lean-rj-isa.
+  names its model assumptions and the environment model `NoExternalReleases`. The machine
+  `RjLLVM.Timing.Async` is related to the asynchronous mode of lean-rj-isa
+  (`RjIsa.Machine.AsyncMode`): every reachable state of the mode projects onto a reachable
+  state of the machine (`EWCheckedAsync.isaProject`), so A-ASYNC, A-WAIT0 and A-END are
+  theorems about the mode (`isaCovered`). A-CAPTURE, A-STORE-VIS and A-PREFETCH stay model
+  assumptions (`isaAssumptions`; the mode's own assumptions R-CAPTURE, R-DATA); `Fair` is the
+  hypothesis of completion only.
 
 The boundaries that stay: the parser (`ll_source%`, `RjLLVM.LLVM.Text.parse`: the text to
 `src.defn`, `src.dl`, `src.top`); the LLVM semantics of lean-nano-llvm (`initModuleExec`,
 `Step`) and the ISA model of lean-rj-isa as the meaning of the two programs; the environment
-assumptions of `ModelVersion.environment`; for `checkedAsync`, the model assumptions above.
+assumptions of `ModelVersion.environment`; for `checkedAsync`, the model assumptions
+A-CAPTURE, A-STORE-VIS, A-PREFETCH and `Fair` (completion).
 
 ## Constructors
 

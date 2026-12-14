@@ -195,6 +195,10 @@ theorem absStep_dst {Γ : Ctx} {st : Stored} {s : SInstr} {Γ' : Ctx} {st' : Sto
     simp only [absStep] at h; split at h
     · cases h; exact Or.inl ⟨rfl, rfl⟩
     · cases h
+  | mm | abs =>
+    simp only [absStep] at h; split at h
+    · cases h; exact Or.inr ⟨_, _, rfl, rfl⟩
+    · cases h
 
 /-- **A straight-line instruction**, the cases of `run_detHalts` with a continuation. -/
 theorem base_step {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : Nat → BitVec 64}
@@ -204,7 +208,7 @@ theorem base_step {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : Nat 
     {s : SInstr} {cs : List CInstr} {Γ Γ' : Ctx} {Δ : Conds} {stored stored' : Stored}
     {st : MachineState} {fr : CallFrame} {cur : BlockId} {term : Terminator}
     (hs : absStep Γ stored s = some (Γ', stored'))
-    (hfresh : freshIn Δ (sdst s) = true)
+    (hfresh : freshIn Δ (sdst s) = true) (hobl : oblOf Γ s = [])
     (hout : ∀ k e, stored' = some (k, e) → k = sp.out)
     (hS : CSt D dl l.val st fr cur term (.base s :: cs) (memAt sp bases bufs args w l stored))
     (hΓ : CtxOk sp.params (laneEnv bufs args l) bases l.val Γ fr.registers)
@@ -310,7 +314,8 @@ theorem base_step {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : Nat 
         have hiff := Step.intBinaryOp_leaf_iff hS.frames hc (absOpnd_leaf hΓ ha)
           (absOpnd_leaf hΓ hb)
         have hbin := bin_ok op ea eb e b (laneEnv bufs args l) he
-          (shift_eval hb (laneEnv bufs args l))
+          (shift_eval hb (laneEnv bufs args l)) (fun hn => by
+            simp [oblOf, ha, hb, hn] at hobl)
         have hlift : liftBinaryPure (LlvmType.int 32).scalarType
             (.bv 32 (.value (ea.eval (laneEnv bufs args l))))
             (.bv 32 (.value (eb.eval (laneEnv bufs args l)))) (evalIntBinaryScalarPure op) =
@@ -345,6 +350,37 @@ theorem base_step {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : Nat 
       by_cases hj : j = sp.out
       · subst hj; simp only [ite_true, outAt]; exact wr_bufOf w l _
       · simp only [hj, ite_false]
+    · cases hs
+  | mm dst k fmf a b nr site =>
+    simp only [absStep] at hs
+    split at hs
+    · rename_i ea eb ha hb
+      simp only [Option.some.injEq, Prod.mk.injEq] at hs
+      obtain ⟨rfl, rfl⟩ := hs
+      refine detHalts_exec (ncf_mm hS.frames hc hphi') (fun o => by
+        rw [exec_mm o hS.frames hc hS.allocas hS.fns hS.decls
+          (fun _ _ _ => absOpnd_leaf hΓ ha) (fun _ _ _ => absOpnd_leaf hΓ hb)]
+        exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
+      exact K _ _ (hS.step _ hS.mem)
+        (by rw [advance_regs]; exact hΓ.cons dst (.val (.ac k.op ea eb)) trivial)
+        (by rw [advance_regs]; exact hΔ.insert (hfr dst rfl) _) hwf'
+    · cases hs
+  | abs dst fmf a p nr site =>
+    simp only [absStep] at hs
+    split at hs
+    · rename_i ea ha
+      simp only [Option.some.injEq, Prod.mk.injEq] at hs
+      obtain ⟨rfl, rfl⟩ := hs
+      have hx : p = true → ea.eval (laneEnv bufs args l) ≠ BitVec.intMin 32 := by
+        intro hp
+        simp [oblOf, ha, hp] at hobl
+      refine detHalts_exec (ncf_abs hS.frames hc hphi') (fun o => by
+        rw [exec_abs o hS.frames hc hS.allocas hS.fns hS.decls
+          (fun _ _ _ => absOpnd_leaf hΓ ha) hx]
+        exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
+      exact K _ _ (hS.step _ hS.mem)
+        (by rw [advance_regs]; exact hΓ.cons dst (.val (absE ea)) trivial)
+        (by rw [advance_regs]; exact hΔ.insert (hfr dst rfl) _) hwf'
     · cases hs
 
 /-! ## `icmp` and `select` -/

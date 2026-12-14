@@ -344,8 +344,10 @@ EOF2
     --contract contracts/add3_32.json --out "$tmp/i2" --profile checked-async
   grep -q '"library_theorem": "RjLLVM.Strict.AsmExamples.Add3I32O0.async"' "$tmp/i2/result.json" ||
     { echo "FAIL i_checked_async: not the -O0 async theorem"; fails=$((fails + 1)); }
-  grep -q 'not derived from lean-rj-isa' "$tmp/i2/result.json" ||
-    { echo "FAIL i_checked_async: the report lacks the async boundary"; fails=$((fails + 1)); }
+  # The timing report: A-ASYNC, A-WAIT0, A-END are theorems about the lean-rj-isa async mode;
+  # A-CAPTURE, A-STORE-VIS, A-PREFETCH and Fair stay model assumptions.
+  python3 -c 'import json,sys; t=json.load(open(sys.argv[1]))["timing_model"]; sys.exit(0 if t["model_assumptions"] == ["A-CAPTURE", "A-STORE-VIS", "A-PREFETCH", "Fair (completion only)"] and t["theorems_in_lean_rj_isa_mode"] == ["A-ASYNC", "A-WAIT0", "A-END"] else 1)' "$tmp/i2/result.json" ||
+    { echo "FAIL i_checked_async: the report lacks the split of the async assumptions"; fails=$((fails + 1)); }
 
   # (f) prove on the real fill fixture: VERIFIED tv3. The case also checks that
   # contracts/fill32.json is the canonical contract of the registry (else: unsupportedSource).

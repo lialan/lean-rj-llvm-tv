@@ -13,7 +13,8 @@ instruction words. The source texts are `RjLLVM.Gen.Source.Examples.*_src` (the 
 `input.ll`, byte for byte). The instruction words `*.code` are the words of the kernel symbol of
 the fixture (`kernel.s` assembled by the pinned `llvm-mc`, or the `.text` of `kernel.hsaco`): the
 common prologue, the body `RjLLVM.Gen.Target.Examples.*.body` and `s_endpgm`. No ELF file is in
-the proof.
+the proof. The `checkedSync` and `checkedAsync` theorems check the module (`moduleOkB` by
+evaluation, `moduleDef` by `kernel_rfl`) on the parsed module `*_top` (`ll_top_of%`).
 
 The ELF theorems of the same kernels (`RjLLVM.Refinement.StrictExamples`, `StrictTV3`) are in
 the frozen library `RjLLVMElf`.
@@ -24,6 +25,13 @@ set_option maxRecDepth 100000
 namespace RjLLVM.Strict.AsmExamples
 
 open RjLLVM.Gen RjLLVM.Gen.Target RjLLVM.Gen.Source RjLLVM.Gen.Source.Examples
+
+/-- The parsed module of `fill_i32_src` (the field `top` of
+`ll_source% fill_i32_src "fill_i32"`). -/
+def fill_i32_top : LeanNanoLlvm.AST.TopLevel := ll_top_of% fill_i32_src
+
+/-- The parsed module of `add3_i32_src`. -/
+def add3_i32_top : LeanNanoLlvm.AST.TopLevel := ll_top_of% add3_i32_src
 
 /-! ## `fill_i32` -/
 
@@ -45,16 +53,18 @@ theorem tgt : tgtAnalyze fill_i32_spec.params Target.Examples.FillI32.body =
     some Target.Examples.FillI32.result := Target.Examples.FillI32.tgt
 
 /-- **`fill_i32`, profile `checked-sync`, assembly path.** -/
-theorem sync : StrictAsm ⟨fill_i32_src, fill_i32_def, fill_i32_dl⟩ code "fill_i32" contract
-    .checkedSync ModelVersion.current :=
-  StrictAsm.sync_of_checks src_ok (by decide +kernel) rfl (by decide +kernel) (by decide +kernel)
+theorem sync : StrictAsm ⟨fill_i32_src, fill_i32_def, fill_i32_dl, fill_i32_top⟩
+    code "fill_i32" contract .checkedSync ModelVersion.current :=
+  StrictAsm.sync_of_checks src_ok (by decide +kernel) rfl (by decide +kernel)
+    (by kernel_rfl) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) tgt Target.Examples.FillI32.facts (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
 /-- **`fill_i32`, profile `checked-async`, assembly path.** -/
-theorem async : StrictAsm ⟨fill_i32_src, fill_i32_def, fill_i32_dl⟩ code "fill_i32" contract
-    .checkedAsync ModelVersion.current :=
-  StrictAsm.async_of_checks src_ok (by decide +kernel) rfl (by decide +kernel) (by decide +kernel)
+theorem async : StrictAsm ⟨fill_i32_src, fill_i32_def, fill_i32_dl, fill_i32_top⟩
+    code "fill_i32" contract .checkedAsync ModelVersion.current :=
+  StrictAsm.async_of_checks src_ok (by decide +kernel) rfl (by decide +kernel)
+    (by kernel_rfl) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) tgt Target.Examples.FillI32.facts (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (k0 := 4)
     (by decide +kernel)
@@ -84,17 +94,19 @@ theorem tgt : tgtAnalyze add3_i32_spec.params Target.Examples.Add3I32.body =
     some Target.Examples.Add3I32.result := Target.Examples.Add3I32.tgt
 
 /-- **`add3_i32` (`-O3`), profile `checked-sync`, assembly path.** -/
-theorem sync : StrictAsm ⟨add3_i32_src, add3_i32_def, add3_i32_dl⟩ code "add3_i32" add3Contract
-    .checkedSync ModelVersion.current :=
+theorem sync : StrictAsm ⟨add3_i32_src, add3_i32_def, add3_i32_dl, add3_i32_top⟩
+    code "add3_i32" add3Contract .checkedSync ModelVersion.current :=
   StrictAsm.sync_of_checks add3_src_ok (by decide +kernel) rfl (by decide +kernel)
+    (by kernel_rfl) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) tgt Target.Examples.Add3I32.facts (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
 
 /-- **`add3_i32` (`-O3`), profile `checked-async`, assembly path.** -/
-theorem async : StrictAsm ⟨add3_i32_src, add3_i32_def, add3_i32_dl⟩ code "add3_i32" add3Contract
-    .checkedAsync ModelVersion.current :=
+theorem async : StrictAsm ⟨add3_i32_src, add3_i32_def, add3_i32_dl, add3_i32_top⟩
+    code "add3_i32" add3Contract .checkedAsync ModelVersion.current :=
   StrictAsm.async_of_checks add3_src_ok (by decide +kernel) rfl (by decide +kernel)
+    (by kernel_rfl) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) tgt Target.Examples.Add3I32.facts (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (k0 := 4) (by decide +kernel)
@@ -120,17 +132,19 @@ theorem tgt : tgtAnalyze add3_i32_spec.params Target.Examples.Add3I32O0.body =
     some Target.Examples.Add3I32O0.result := Target.Examples.Add3I32O0.tgt
 
 /-- **`add3_i32` (`-O0`), profile `checked-sync`, assembly path.** -/
-theorem sync : StrictAsm ⟨add3_i32_src, add3_i32_def, add3_i32_dl⟩ code "add3_i32" add3Contract
-    .checkedSync ModelVersion.current :=
+theorem sync : StrictAsm ⟨add3_i32_src, add3_i32_def, add3_i32_dl, add3_i32_top⟩
+    code "add3_i32" add3Contract .checkedSync ModelVersion.current :=
   StrictAsm.sync_of_checks add3_src_ok (by decide +kernel) rfl (by decide +kernel)
+    (by kernel_rfl) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) tgt Target.Examples.Add3I32O0.facts
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel)
 
 /-- **`add3_i32` (`-O0`), profile `checked-async`, assembly path.** -/
-theorem async : StrictAsm ⟨add3_i32_src, add3_i32_def, add3_i32_dl⟩ code "add3_i32" add3Contract
-    .checkedAsync ModelVersion.current :=
+theorem async : StrictAsm ⟨add3_i32_src, add3_i32_def, add3_i32_dl, add3_i32_top⟩
+    code "add3_i32" add3Contract .checkedAsync ModelVersion.current :=
   StrictAsm.async_of_checks add3_src_ok (by decide +kernel) rfl (by decide +kernel)
+    (by kernel_rfl) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) tgt Target.Examples.Add3I32O0.facts
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (k0 := 4) (by decide +kernel)

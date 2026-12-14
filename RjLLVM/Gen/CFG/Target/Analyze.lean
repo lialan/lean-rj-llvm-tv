@@ -12,8 +12,8 @@ the environment of lane `l`:
 
 * `g`: the condition of the lane's EXEC bit (`BExpr`; `tt` at the entry);
 * `sg`: the scalar SGPR values of the straight-line analysis (`SV`: the kernarg pointer, kernarg
-  dwords); `sm`: SGPRs that hold a lane mask, as the condition of the lane's bit; `vcc`: the
-  same for VCC_LO;
+  dwords, the uniform value of a SALU operation `TI.vbin (.s _)`); `sm`: SGPRs that hold a
+  lane mask, as the condition of the lane's bit; `vcc`: the same for VCC_LO;
 * `vg`: each VGPR's lane value as a `CExpr` (`unk` where no instruction wrote it). A VALU write
   or a per-lane load into `v[D]` under the condition `g` gives `ite g new old`
   (`CState.setV`), since the lanes outside EXEC keep their values;
@@ -22,9 +22,10 @@ the environment of lane `l`:
 
 `s_cbranch_execz` (`CI.brz`) does not change the state: the analysis checks that its target is
 the start of a later item and that every item it skips is *inert* (`CI.inert`: waits, VALU
-operations, per-lane loads, CMPX). When the branch is taken EXEC is empty, so every lane's
-condition `g` is false and the inert items, which write only the lanes of EXEC, leave every
-lane as it is: the state after them describes the wave at the target
+operations, per-lane loads, CMPX; not a SALU operation, which writes an SGPR whatever EXEC
+is). When the branch is taken EXEC is empty, so every lane's condition `g` is false and the
+inert items, which write only the lanes of EXEC, leave every lane as it is: the state after
+them describes the wave at the target
 (`RjLLVM.Gen.CFG.Target.Sound`).
 
 A compare (`CI.vcmp`) sets its mask cell to `g ∧ compare`; `v_cndmask_b32` (`CI.cnd`) writes
@@ -37,7 +38,7 @@ structurally recursive, so the kernel evaluates `cfTgtAnalyze ps body = some r`.
 namespace RjLLVM.Gen.CFG.Target
 
 open RjIsa RjIsa.Exec RjIsa.Logic.Cdna5.Auto
-open RjLLVM.Gen.Target (TI SV srcOf classify paramAt smemCnt)
+open RjLLVM.Gen.Target (TI SV VOp srcOf classify paramAt smemCnt sgExpr)
 
 attribute [local instance high] RjLLVM.ISA.fillRegs
 
@@ -208,14 +209,15 @@ def CState.init : CState where
 /-- A VALU source as a selected value. -/
 def srcC (ps : List Param) (A : CState) : SrcK → Option CExpr
   | .vgpr r => some (A.vg r)
-  | .sgpr j =>
-    if j ≤ 101 then
-      match A.sg j with
-      | .karg o => (paramAt ps .i32 o).map fun i => .leaf (.arg i)
-      | _ => none
-    else none
+  | .sgpr j => if j ≤ 101 then (sgExpr ps (A.sg j)).map .leaf else none
   | .const v => some (.leaf (.const v.toNat))
   | .execLo => none
+
+/-- A SALU source: the value of an SGPR `s0`-`s101` or a constant, the same on every lane. -/
+def ssrcC (ps : List Param) (A : CState) : SrcK → Option LExpr
+  | .sgpr j => if j ≤ 101 then sgExpr ps (A.sg j) else none
+  | .const v => some (.const v.toNat)
+  | _ => none
 
 /-- A VALU source that is one `LExpr` on every lane. -/
 def srcL (ps : List Param) (A : CState) (a : SrcK) : Option LExpr :=
@@ -282,10 +284,24 @@ def CState.stepTI (ps : List Param) (A : CState) : TI → Option CState
     else none
   | .vmov _ D a =>
     if D < 1024 then (srcC ps A a).map (A.setV D) else none
-  | .vbin op _ D a c =>
+  | .vbin (.bin op) _ D a c =>
     if D < 1024 then
       match srcC ps A a, srcC ps A c with
       | some ea, some ec => (CExpr.map2 op.expr ea ec).map (A.setV D)
+      | _, _ => none
+    else none
+  | .vbin (.un op) _ D a _ =>
+    if D < 1024 then
+      match srcC ps A a with
+      | some ea => (ea.map1 fun e => some (op.expr e)).map (A.setV D)
+      | none => none
+    else none
+  | .vbin (.s op) _ D a c =>
+    if D ≤ 101 then
+      match ssrcC ps A a, ssrcC ps A c with
+      | some ea, some ec =>
+        some { A with sg := fun j => if j = D then .val (op.expr ea ec) else A.sg j,
+                      sm := fun j => if j = D then none else A.sm j }
       | _, _ => none
     else none
   | .vtern op _ D a c e =>
@@ -311,8 +327,8 @@ def CState.stepTI (ps : List Param) (A : CState) : TI → Option CState
 
 /-- The items a taken branch may skip: they write only the lanes of EXEC. -/
 def CI.inert : CI → Bool
-  | .ti (.wait ..) | .ti (.nop ..) | .ti (.vmov ..) | .ti (.vbin ..) | .ti (.vtern ..)
-  | .ti (.lload ..) => true
+  | .ti (.wait ..) | .ti (.nop ..) | .ti (.vmov ..) | .ti (.vbin (.bin _) ..)
+  | .ti (.vbin (.un _) ..) | .ti (.vtern ..) | .ti (.lload ..) => true
   | .xe _ (.cmpx ..) => true
   | .cnd .. => true
   | _ => false

@@ -127,23 +127,26 @@ structure AsmSync (D dl sp body eb init Full) : Prop where
 structure AsmSyncEvidence (D dl sp body eb init) : Prop where
   projected : AsmSync D dl sp body eb init (ewSrcAt D dl sp init).beh
   lane : LaneFidelity D dl sp
-  full : ∀ Full, (fidelity : SourceFidelity (ewC sp) (ewSrcAt D dl sp init).beh Full) →
-    AsmSync D dl sp body eb init Full
+  fidelity : ∀ fns decls, (envOk : envOk fns decls = true) → ∀ Lf, (layoutsWf : LayoutsWf sp Lf) →
+    SourceFidelity (ewC sp) (ewSrcAt D dl sp init).beh (ewFullAt fns decls D dl sp init Lf)
+  full : ∀ fns decls, (envOk : envOk fns decls = true) → ∀ Lf, (layoutsWf : LayoutsWf sp Lf) →
+    AsmSync D dl sp body eb init (ewFullAt fns decls D dl sp init Lf)
+  layout_exists : ∃ Lf, LayoutsWf sp Lf
 
 structure AsmAsyncEvidence (D dl sp body eb init) : Prop where
   projected : ∃ P k0, Async.EWCheckedAsyncAt D dl sp body eb init (ewSrcAt D dl sp init).beh P k0
-  full : ∀ Full, (fidelity : SourceFidelity (ewC sp) (ewSrcAt D dl sp init).beh Full) →
-    ∃ P k0, Async.EWCheckedAsyncAt D dl sp body eb init Full P k0
+  full : ∀ fns decls, (envOk : envOk fns decls = true) → ∀ Lf, (layoutsWf : LayoutsWf sp Lf) →
+    ∃ P k0, Async.EWCheckedAsyncAt D dl sp body eb init (ewFullAt fns decls D dl sp init Lf) P k0
 
 def AsmClaim (src : Source) (code : Array (BitVec 32)) (entry : String) (c : ContractDesc) :
     Profile → Prop
   | .legacySync => ∃ sp, Bound src entry c sp ∧ ∃ body, code = ewText body ∧
       EntrySat code sp ∧ EWTV3E src.defn src.dl sp body
-  | .checkedSync => ∃ sp, Bound src entry c sp ∧ ∃ body, code = ewText body ∧
-      EntrySat code sp ∧ ∀ eb init, EntryOn code sp eb init →
+  | .checkedSync => ∃ sp, Bound src entry c sp ∧ ModuleEnv src entry ∧
+      ∃ body, code = ewText body ∧ EntrySat code sp ∧ ∀ eb init, EntryOn code sp eb init →
         AsmSyncEvidence src.defn src.dl sp body eb init
-  | .checkedAsync => ∃ sp, Bound src entry c sp ∧ ∃ body, code = ewText body ∧
-      EntrySat code sp ∧ ∀ eb init, EntryOn code sp eb init →
+  | .checkedAsync => ∃ sp, Bound src entry c sp ∧ ModuleEnv src entry ∧
+      ∃ body, code = ewText body ∧ EntrySat code sp ∧ ∀ eb init, EntryOn code sp eb init →
         AsmSyncEvidence src.defn src.dl sp body eb init ∧
           AsmAsyncEvidence src.defn src.dl sp body eb init
 
@@ -153,42 +156,91 @@ structure StrictAsm (src : Source) (code : Array (BitVec 32)) (entry : String)
   claim : AsmClaim src code entry contract profile
 ```
 
-So the claim of `checked-sync` is: for every input of the contract and every machine state that
-meets the entry assumption for the words (a family `init` of states, one per input, with code
-addresses `eb`):
+### The full module
 
-* `EWCheckedSyncAt` (`RjLLVM.Refinement.CheckedSync`): the contract is satisfiable, `Strict`
-  (the source is defined, a target run exists, every target run completes, `Refines` over the
-  common observation), the access permissions of every instruction, and the environment model
-  `NoExternalReleases`; against the projected source (`projected`) and against every full-module
-  behaviour `Full` under the named hypothesis `fidelity` (`full`);
-* the access log (`log`, `TV3At.log_permitted`): every entry the machine logs from the entry to
-  the halt is `EntryPermitted` and the faults do not change;
-* the per-work-item theorems of PR 03 (`lane : LaneFidelity`, with the named hypotheses `envOk`
-  and `layoutsWf`).
+`ModuleEnv src entry` (checked-sync and checked-async) is the full module of the source, checked
+by the kernel (`ModuleTables`; `ModuleEnv.of_checks` from `moduleOkB top dl = true` by
+`decide +kernel` and `moduleDef top dl entry = some defn` by `kernel_rfl`, both well under a
+second): `initModuleExec` of the parsed module `src.top` (configuration `.modern`, DataLayout
+`src.dl`, the module that `rjdiff` loads) gives a memory `mem` and the tables `fns`, `decls`;
+`envOk fns decls = true`; the definition of the entry in `fns` is `src.defn`; no object of `mem`
+is inaccessible.
 
-`checked-async` adds `EWCheckedAsyncAt` (`RjLLVM.Refinement.Async`, PR 06) against the projected
-source and under `fidelity`. Every profile also states `Bound` (the source analysis gives `sp`
-and the contract is its canonical descriptor), `code = ewText body` (the words are the common
-prologue, a body and `s_endpgm`) and `EntrySat`.
+`ewFullAt fns decls D dl sp init Lf` (`RjLLVM/Refinement/FullModule.lean`) is the kernel-level
+behaviour of the full module at the entry states `init`. It has the structure of the projected
+source `ewSrcAt D dl sp init`: the 32 work-items in every order (any permutation of
+`List.range 32`), one after another on one shared memory, each the call
+`callE fns decls (Lf bases) …` with the module's tables and the layout `Lf bases` of the module's
+memory (buffer `k` at the allocation `ι k + 1`), and the observation of `ewSrcAt` read through
+the layout (`srcObsL`; `srcObsL_memL`: it agrees with `srcObs` of `memD`), with the bytes of
+`init i` outside the buffers. (`ewFull … F Lf` of the ELF path is the same with the launch image
+of a code object.) `ewFullAt_fidelity` proves
+`SourceFidelity (ewC sp) (ewSrcAt D dl sp init).beh (ewFullAt …)` from
+`srcAnalyze D dl = some sp`, `envOk fns decls = true` and `LayoutsWf sp Lf` (with
+`full_source_defined` and `seqRunE_detPath`); `ewFullAt_equiv`: the two behaviours are equal on
+the contract.
+
+### The claim of each profile
+
+So the claim of `checked-sync` is `ModuleEnv src entry` and, for every input of the contract and
+every machine state that meets the entry assumption for the words (a family `init` of states,
+one per input, with code addresses `eb`), `AsmSyncEvidence` with five parts:
+
+* `projected`: `AsmSync` against the projected source `ewSrcAt D dl sp init`. `AsmSync` is
+  `EWCheckedSyncAt` (`RjLLVM.Refinement.CheckedSync`: the contract is satisfiable, `Strict` (the
+  source is defined, a target run exists, every target run completes, `Refines` over the common
+  observation), the access permissions of every instruction, and the environment model
+  `NoExternalReleases`) and the access log (`log`, `TV3At.log_permitted`: every entry the
+  machine logs from the entry to the halt is `EntryPermitted` and the faults do not change).
+* `lane : LaneFidelity`: the theorems of PR 03 for this source, per work-item:
+  `projection_refines_full` and `full_source_defined`, for every module table with
+  `envOk fns decls = true` and every family of layouts `Lf` with `layoutsWf : LayoutsWf sp Lf`.
+* `fidelity`: `SourceFidelity` of `ewFullAt fns decls … Lf` for the same tables and layouts
+  (`ewFullAt_fidelity`).
+* `full`: `AsmSync` against `ewFullAt fns decls src.defn src.dl sp init Lf`, for every
+  `fns decls` with `envOk` and every `Lf` with `LayoutsWf`. No hypothesis is left open: there is
+  no `SourceFidelity` hypothesis in the claim.
+* `layout_exists : ∃ Lf, LayoutsWf sp Lf`: the quantifier over layouts is not empty
+  (`moduleLayout`, the layout of `rjdiff` with `rjdiffIds`, over the memory with no object).
+
+`StrictAsm.checkedSync_module` puts `ModuleEnv` and `full` together: the module's own tables, the
+layout of the module's own memory (`moduleLayout mem …`, well-formed by
+`ModuleTables.layoutsWf`), and, for every family of entry states that meets the entry
+assumption, `AsmSync` against `ewFullAt` of them.
+
+`checked-async` adds `AsmAsyncEvidence`: `EWCheckedAsyncAt` (`RjLLVM.Refinement.Async`, PR 06)
+against the projected source and against `ewFullAt fns decls … Lf` for every `fns decls` with
+`envOk` and every `Lf` with `LayoutsWf` (`StrictAsm.checkedAsync_module` for the module's own
+tables and layout). `EWCheckedAsyncAt` relates the asynchronous machine `RjLLVM.Timing.Async` to
+the asynchronous mode of lean-rj-isa (`RjIsa.Machine.AsyncMode`): every reachable state of the
+mode projects onto a reachable state of the machine (`isaProject`). So A-ASYNC, A-WAIT0 and A-END
+are theorems about the mode (`isaCovered`); A-CAPTURE, A-STORE-VIS and A-PREFETCH stay model
+assumptions (`isaAssumptions`; the mode's own assumptions are R-CAPTURE and R-DATA); `Fair` is
+the hypothesis of completion only.
+
+Every profile also states `Bound` (the source analysis gives `sp` and the contract is its
+canonical descriptor), `code = ewText body` (the words are the common prologue, a body and
+`s_endpgm`) and `EntrySat`.
 
 The indices:
 
 | Index | Content |
 |---|---|
-| `src` | `ll_source% userSource "K"`: the user's text, and the definition and DataLayout that the parser of lean-nano-llvm gives for it. `ll_source%` runs the source gate (`RjLLVM.SourceGate`) and the checked module (`RjLLVM.CheckedModule.check`) at elaboration time and stops with an error if either rejects the text. |
+| `src` | `ll_source% userSource "K"`: the user's text, and the definition, the DataLayout and the parsed module (`TopLevel`) that the parser of lean-nano-llvm gives for it. `ll_source%` runs the source gate (`RjLLVM.SourceGate`) and the checked module (`RjLLVM.CheckedModule.check`) at elaboration time and stops with an error if either rejects the text. |
 | `code` | the instruction words (`userCode`), word for word the words of `kernel.s` (assembled) or of the kernel symbol of `kernel.hsaco`. |
 | `entry` | the kernel symbol. |
 | `contract` | `ContractDesc`: the kernel name and, for each parameter, its kind and access permission, read from the user's contract JSON. `Bound` requires it to be the canonical descriptor of the source. The fixed part of the contract (gfx1250, mi455x, one wave32, 128-byte buffers, no overlap) is `EWLaunchContract`. |
 | `profile` | `.checkedSync` or `.checkedAsync` (next section). `.legacySync` exists in the type; `rjtv prove` does not issue it. |
-| `model` | `ModelVersion`: the timing table version, the ids of its assumptions, the environment assumptions, the Lean toolchain and the dependency pins. It must be `ModelVersion.current`. |
+| `model` | `ModelVersion`: the version of the claim (`claim`, `RjLLVM.Strict.claimVersion`; 3 since `StrictAsm` has `ModuleEnv` and the full module `ewFullAt`), the timing table version, the ids of its assumptions, the environment assumptions, the Lean toolchain and the dependency pins. It must be `ModelVersion.current`, so a certificate of another model or of an older claim does not check. |
 
 The constructors `StrictAsm.legacy_of_checks`, `sync_of_checks` and `async_of_checks` take the
 per-kernel checks (the source analysis, the body analysis and its per-instruction facts, the
 join), the contract and model equations, `code = ewText body` and the size bounds of
-`abiEntry_sat`. They are the theorems of the ELF path without the launch step: `ew_tv3_entry`
+`abiEntry_sat`; `sync_of_checks` and `async_of_checks` also take the two module checks
+(`moduleOkB`, `moduleDef`), as `StrictTV3.sync_of_checks` does. They are the theorems of the ELF path without the launch step: `ew_tv3_entry`
 (`ew_tv3` from the entry assumption), `EWCheckedSyncAt.of_tv3At` (`ew_checked_sync`),
-`ew_checked_async_at` (`ew_checked_async`), `TV3At.log_permitted` (`EWTV3.log_permitted`). The
+`ew_checked_async_at` (`ew_checked_async`), `TV3At.log_permitted` (`EWTV3.log_permitted`),
+`ewFullAt_fidelity` (`ewFull_fidelity`). The
 ELF-path theorems are now corollaries of these at the launched states. The registry theorems
 (`RjLLVM.Refinement.AsmExamples`) and the generated certificates use the constructors.
 
@@ -196,8 +248,8 @@ ELF-path theorems are now corollaries of these at the launched states. The regis
 
 | Profile | Shown as | Claim |
 |---|---|---|
-| `checked-sync` | `SYNC_MODEL` | `AsmSyncEvidence`: `EWCheckedSyncAt` and the access log, PR 03 per work-item, and the full module under `fidelity`. Synchronous memory model only. |
-| `checked-async` (default) | `ASYNC_MODEL` | `AsmSyncEvidence` and `AsmAsyncEvidence` (`EWCheckedAsyncAt`): the asynchronous wave machine of PR 06 under the model assumptions A-ASYNC, A-CAPTURE, A-WAIT0, A-STORE-VIS, A-PREFETCH, A-END; completion for `Fair` runs. |
+| `checked-sync` | `SYNC_MODEL` | `ModuleEnv` and `AsmSyncEvidence`: `EWCheckedSyncAt` and the access log against the projected source and against the full module `ewFullAt`, PR 03 per work-item, `ewFullAt_fidelity`, `layout_exists`. Synchronous memory model only. |
+| `checked-async` (default) | `ASYNC_MODEL` | `ModuleEnv`, `AsmSyncEvidence` and `AsmAsyncEvidence` (`EWCheckedAsyncAt` against the projected source and `ewFullAt`): the asynchronous wave machine of PR 06; A-ASYNC, A-WAIT0, A-END are theorems about the lean-rj-isa async mode (`isaProject`, `isaCovered`); the model assumptions A-CAPTURE, A-STORE-VIS, A-PREFETCH stay (`isaAssumptions`); completion for `Fair` runs. |
 | `legacy-sync` | `MODEL_ONLY` | `EWTV3E`. `rjtv prove` refuses it (INVALID INPUT); `replay` and `revalidate` accept it for old certificates. |
 
 `rjtv prove --profile P` issues exactly profile `P`, or gives UNKNOWN (`openObligation`) and
@@ -236,7 +288,7 @@ writes and builds these modules under `--out`. There is no ELF module (no `Hsaco
 | `gen/RjTV/Gen/Code.lean` | `rjtv` (`RjLLVMCli.codeText`, `RjLLVMCli/Asm.lean`) | the words `code`, the body `body`, the parameters |
 | `gen/RjTV/Gen/Tgt.lean` | `rjtv` (`tgtAsmText`) | `tgtAnalyze params body = some result`, one fact per instruction |
 | `gen/RjTV/Gen/Join.lean` | `rjtv` (`joinText`) | the join checks, `code = ewText body`, the size bounds of `abiEntry_sat`; `tv3 : EWTV3E ...` from `ew_tv3_entry` |
-| `gen/RjTV/Gen/Strict.lean` | `rjtv` (`strictAsmText`) | `strict : StrictAsm ⟨src, defn, dl⟩ Code.code "K" <descriptor> <profile> ModelVersion.current` |
+| `gen/RjTV/Gen/Strict.lean` | `rjtv` (`strictAsmText`) | `top` (`ll_top_of% src`); `strict : StrictAsm ⟨src, defn, dl, top⟩ Code.code "K" <descriptor> <profile> ModelVersion.current`, with the module checks `moduleOkB` (`decide +kernel`) and `moduleDef` (`kernel_rfl`) |
 | `Cert.lean` | `rjtv` (`certTextAsm`) | the user's source and words equal the constants; `cert : StrictAsm …`; `#print axioms` |
 
 The `.olean` files go to `--out/build`. The order of the steps:
@@ -357,11 +409,14 @@ The type of `cert` depends only on the inputs, the profile and the model of the 
 * `axioms`, `allowed_axioms`;
 * `replay`: the strict replay command; `lean_wall_ms`, `lean_exit_code`; `source_gate`;
 * the report (`RjLLVMCli.Report`), for every verdict:
-  * `source_fidelity`: the level `parser-trusted` and the PR 03 boundaries (`fidelity`, `envOk`,
-    `layoutsWf`, the parser);
+  * `source_fidelity`: the level `parser-trusted` and the boundaries of the source side
+    (`RjLLVMCli.Profile.fidelityBoundaries`: the parser, the LLVM semantics); the full-module
+    fidelity, `envOk` and the layouts are proved;
   * `timing_model`: synchronous, the table version and the A-* assumptions; for
-    `checked-async` the asynchronous machine, its model assumptions, `Fair` and its boundary
-    (defined over the decoded instructions, not derived from lean-rj-isa);
+    `checked-async` the asynchronous machine, `model_assumptions` (A-CAPTURE, A-STORE-VIS,
+    A-PREFETCH, `Fair (completion only)`), `theorems_in_lean_rj_isa_mode` (A-ASYNC, A-WAIT0,
+    A-END: theorems about the async mode of lean-rj-isa, `isaProject`, `isaCovered`) and its
+    boundary;
   * `environment_assumptions`: `NoExternalReleases`, `single-wave`, `contract`,
     `no-concurrent-writer`;
   * `trusted`: **the entry assumption `RjLLVM.Gen.AbiEntry`** (the ELF encoding, the loader and

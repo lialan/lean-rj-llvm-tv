@@ -26,7 +26,9 @@ same initial states, the same final states):
   other byte from the launch image, as `srcObs` does.
 
 `ewFull fns decls D dl sp F Lf` is its behaviour with the launch image of `F`, the same image as
-`ewSrc D dl sp F`.
+`ewSrc D dl sp F`. `ewFullAt fns decls D dl sp init Lf` is its behaviour with the bytes of the
+entry states `init` outside the buffers, the same image as `ewSrcAt D dl sp init` (the
+assembly path, `RjLLVM.Strict.StrictAsm`).
 
 ## Results
 
@@ -41,6 +43,7 @@ same initial states, the same final states):
 * `ewFull_equiv`: the two behaviours are equal on the contract.
 * `ewFull_fidelity`: `SourceFidelity (ewC sp) (ewSrc D dl sp F).beh (ewFull …)`, from
   `srcAnalyze D dl = some sp`, `envOk fns decls = true` and well-formed layouts.
+  `ewFullAt_fidelity`: the same for `ewSrcAt D dl sp init` and `ewFullAt …`.
 * `moduleLayout base …`: the layout of `rjdiff` (`rjdiffLayout`, buffers at `rjdiffIds`) over a
   module memory `base`; `moduleLayout_wf`: its memories are well-formed when `base` is
   well-formed and has no inaccessible object. `layout_exists`: such a family of layouts exists
@@ -275,6 +278,98 @@ theorem ewFull_fidelity (hsrc : srcAnalyze D dl = some sp) (henv : envOk fns dec
       fun r hr => ⟨_, (ewFull_beh_iff hsrc henv hL hi r).1 hr⟩⟩
 
 end Beh
+
+/-! ## The entry form (`ewFullAt`) -/
+
+section At
+
+open RjIsa RjIsa.Machine
+
+set_option warn.classDefReducibility false
+attribute [local instance high] RjLLVM.ISA.fillRegs
+
+set_option hygiene false in
+local notation "cfg" => @WaveConfig.gfx1250R RjLLVM.ISA.fillRegs
+
+/-- **The kernel-level behaviour of the full module at the entry states** `init`: `ewFull` with
+the bytes of `init i` outside the buffers, the image of `ewSrcAt D dl sp init` (no code
+object). -/
+def ewFullAt (fns : AssocMap FunctionId Definition) (decls : AssocMap FunctionId Declaration)
+    (D : Definition) (dl : DataLayout) (sp : EWSpec) (init : EWIn → Isa.cdna5.State cfg)
+    (Lf : (bases : Nat → BitVec 64) → Layout sp bases) : Beh EWIn (Result Obs) :=
+  (fullSys fns decls D dl sp Lf (fun i => (init i).cu.mem.vm.mem.get)).beh
+
+variable {fns : AssocMap FunctionId Definition} {decls : AssocMap FunctionId Declaration}
+  {D : Definition} {dl : DataLayout} {sp : EWSpec}
+  {Lf : (bases : Nat → BitVec 64) → Layout sp bases} {init : EWIn → Isa.cdna5.State cfg}
+
+/-- `ewFull_beh_iff` at the entry states. -/
+theorem ewFullAt_beh_iff (hsrc : srcAnalyze D dl = some sp) (henv : envOk fns decls = true)
+    (hL : ∀ bases, SrcBases sp bases → ∀ bytes, ((Lf bases).M bytes).WellFormed)
+    {i : EWIn} (hi : ewC sp i) (r : Result Obs) :
+    ewFullAt fns decls D dl sp init Lf i r ↔ r = .done (ewObsAt sp init i) := by
+  have hout := out_ptr_of_analyze hsrc
+  have hB := RjLLVM.Gen.srcBases_of hi
+  have hseq := (full_source_defined hsrc henv Lf hL).2.2.2 i.ptrs hB i.bufs i.args
+  have hobs : fullObsOf sp Lf (fun i => (init i).cu.mem.vm.mem.get)
+      (i, .between [] (bufOf (outWords sp i.bufs i.args))) = ewObsAt sp init i :=
+    srcObsL_memL _ _ _ _ _
+  have hpath : ∀ order, order.Perm (List.range 32) →
+      ∃ K, DetPath (fullSys fns decls D dl sp Lf (fun i => (init i).cu.mem.vm.mem.get)).step
+        (fullSys fns decls D dl sp Lf (fun i => (init i).cu.mem.vm.mem.get)).final
+        (i, .between [] (bufOf (outWords sp i.bufs i.args))) K
+        (i, .between order (bufOf (i.bufs sp.out))) := fun order hp => by
+    obtain ⟨K, hK⟩ := seqRunE_detPath hout i (hseq order hp)
+    exact ⟨K, detPath_fib (final := fun _ s => srcFinal s) hK⟩
+  constructor
+  · rintro ⟨s, ⟨order, hp, rfl⟩, hr⟩
+    obtain ⟨K, hK⟩ := hpath order hp
+    rw [hK.runResult_iff] at hr
+    rw [hr]
+    exact congrArg _ hobs
+  · rintro rfl
+    obtain ⟨K, hK⟩ := hpath (List.range 32) (List.Perm.refl _)
+    exact ⟨_, ⟨List.range 32, List.Perm.refl _, rfl⟩,
+      (hK.runResult_iff _).2 (congrArg _ hobs.symm)⟩
+
+/-- `ewSrc_beh_iff` at the entry states. -/
+theorem ewSrcAt_beh_iff (hsrc : srcAnalyze D dl = some sp) {i : EWIn} (hi : ewC sp i)
+    (r : Result Obs) : (ewSrcAt D dl sp init).beh i r ↔ r = .done (ewObsAt sp init i) := by
+  have hout := out_ptr_of_analyze hsrc
+  have hB := RjLLVM.Gen.srcBases_of hi
+  have hpath : ∀ order, order.Perm (List.range 32) →
+      ∃ K, DetPath (ewSrcAt D dl sp init).step (ewSrcAt D dl sp init).final
+        (i, .between [] (bufOf (outWords sp i.bufs i.args))) K
+        (i, .between order (bufOf (i.bufs sp.out))) := fun order hp => by
+    obtain ⟨K, hK⟩ := seqRun_detPath hout i (ew_kernel_source hsrc hB i.bufs i.args order hp)
+    exact ⟨K, detPath_fib (final := fun _ s => srcFinal s) hK⟩
+  constructor
+  · rintro ⟨s, ⟨order, hp, rfl⟩, hr⟩
+    obtain ⟨K, hK⟩ := hpath order hp
+    rw [hK.runResult_iff] at hr
+    exact hr
+  · rintro rfl
+    obtain ⟨K, hK⟩ := hpath (List.range 32) (List.Perm.refl _)
+    exact ⟨_, ⟨List.range 32, List.Perm.refl _, rfl⟩, (hK.runResult_iff _).2 rfl⟩
+
+/-- `ewFull_equiv` at the entry states. -/
+theorem ewFullAt_equiv (hsrc : srcAnalyze D dl = some sp) (henv : envOk fns decls = true)
+    (hL : ∀ bases, SrcBases sp bases → ∀ bytes, ((Lf bases).M bytes).WellFormed) :
+    Equiv (ewC sp) (ewFullAt fns decls D dl sp init Lf) (ewSrcAt D dl sp init).beh :=
+  ⟨fun _ hi r hr => (ewFullAt_beh_iff hsrc henv hL hi r).2 ((ewSrcAt_beh_iff hsrc hi r).1 hr),
+    fun _ hi r hr => (ewSrcAt_beh_iff hsrc hi r).2 ((ewFullAt_beh_iff hsrc henv hL hi r).1 hr)⟩
+
+/-- **Source fidelity of the full module at the entry states** (`ewFull_fidelity` without a
+code object). -/
+theorem ewFullAt_fidelity (hsrc : srcAnalyze D dl = some sp) (henv : envOk fns decls = true)
+    (hL : ∀ bases, SrcBases sp bases → ∀ bytes, ((Lf bases).M bytes).WellFormed) :
+    SourceFidelity (ewC sp) (ewSrcAt D dl sp init).beh (ewFullAt fns decls D dl sp init Lf) where
+  projection_refines_full := (ewFullAt_equiv hsrc henv hL).1
+  full_source_defined _ hi :=
+    ⟨⟨_, (ewFullAt_beh_iff hsrc henv hL hi _).2 rfl⟩,
+      fun r hr => ⟨_, (ewFullAt_beh_iff hsrc henv hL hi r).1 hr⟩⟩
+
+end At
 
 /-! ## The layout of a module memory -/
 

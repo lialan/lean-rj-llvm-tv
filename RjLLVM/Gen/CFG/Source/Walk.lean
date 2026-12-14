@@ -307,10 +307,11 @@ theorem code_ok (hphi : D.phisChoiceFree = true) (hnr : D.prototype.isNoReturn =
   | .base s :: cs, Γ, Δ, stored, st, fr, v, h, hS, hΓ, hΔ, hwf => by
     simp only [runCode] at h
     split at h
-    · rename_i hfr
+    · rename_i hfo
+      simp only [Bool.and_eq_true, List.isEmpty_iff] at hfo
       split at h
       · rename_i Γ' st' hs
-        refine base_step hphi hdl hB hw hs hfr (fun k e he => ?_) hS hΓ hΔ hwf
+        refine base_step hphi hdl hB hw hs hfo.1 hfo.2 (fun k e he => ?_) hS hΓ hΔ hwf
           (fun st'' fr'' hS' hΓ' hΔ' hwf' =>
             code_ok hphi hnr hret hdl hB hw hJ hJk cs Γ' Δ st' st'' fr'' v h hS' hΓ' hΔ' hwf')
         subst he

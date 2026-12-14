@@ -74,8 +74,9 @@ the faults do not change). Synchronous memory model only."
 table with envOk and every layout with LayoutsWf (StrictTV3.checkedAsync_module): every \
 reachable state of the asynchronous wave machine issues safely, every halted run has the final \
 state and the observation of the synchronous run, a halting run exists, and every Fair run \
-halts; under the named model assumptions A-ASYNC, A-CAPTURE, A-WAIT0, A-STORE-VIS, A-PREFETCH, \
-A-END."
+halts. A-ASYNC, A-WAIT0 and A-END are theorems about the async mode of lean-rj-isa \
+(RjIsa.Machine.AsyncMode; EWCheckedAsync.isaProject, isaCovered); the named model assumptions \
+A-CAPTURE, A-STORE-VIS, A-PREFETCH stay (isaAssumptions; the mode's R-CAPTURE, R-DATA)."
 
 /-- The Lean constructor of `RjLLVM.Strict.Profile`. -/
 def leanCtor : Profile → String
@@ -90,12 +91,13 @@ checked-async claims it"
 
 /-- The model assumptions and the boundary of a `checked-async` result (PR 06). -/
 def asyncBoundaries : List String := [
-    "model assumptions of the asynchronous machine: A-ASYNC, A-CAPTURE, A-WAIT0, A-STORE-VIS, \
-A-PREFETCH, A-END (EWCheckedAsync.assumptions, RjLLVM.Timing.assumptions)",
-    "Fair: completion (EWCheckedAsync.asyncComplete) is proved for fair runs only; an unfair \
-scheduler that never completes a request is not covered",
-    "the asynchronous machine (RjLLVM.Timing.Async) is defined in this repository over the decoded \
-instructions; it is not derived from lean-rj-isa"]
+    "model assumptions of the asynchronous machine: A-CAPTURE, A-STORE-VIS, A-PREFETCH \
+(RjLLVM.Timing.isaAssumptions; the async mode's R-CAPTURE, R-DATA, RjIsa.Machine.AsyncMode.assumed). \
+A-ASYNC, A-WAIT0, A-END are theorems about the async mode of lean-rj-isa \
+(RjLLVM.Timing.isaCovered; EWCheckedAsync.isaProject: every reachable state of the mode projects \
+onto a reachable state of RjLLVM.Timing.Async)",
+    "Fair: completion (EWCheckedAsync.asyncComplete, isaComplete) is proved for fair runs only; \
+an unfair scheduler that never completes a request is not covered"]
 
 /-- The boundaries of the source side that a `checked-sync` theorem keeps (`RjLLVM.Strict.Source`,
 `RjLLVM.Strict.ModuleEnv`). The full-module fidelity (`SyncEvidence.fidelity`, `ewFull_fidelity`),

@@ -14,8 +14,9 @@ verdict:
   theorem keeps (`RjLLVMCli.Profile.fidelityBoundaries`);
 * `timing_model`: the memory timing model of the claim: synchronous for `legacy-sync` and
   `checked-sync`; for `checked-async` the asynchronous machine of PR 06 with its model
-  assumptions (A-*, and `Fair` for completion) and its boundary (defined over the decoded
-  instructions, not derived from lean-rj-isa); the timing table version;
+  assumptions (A-CAPTURE, A-STORE-VIS, A-PREFETCH, and `Fair` for completion), the assumptions
+  that are theorems about the async mode of lean-rj-isa (A-ASYNC, A-WAIT0, A-END), and the
+  timing table version;
 * `environment_assumptions`: `NoExternalReleases`, single wave, the contract, no concurrent
   writer (`RjLLVM.Strict.envAssumptions`);
 * `trusted`: the trusted components;
@@ -54,10 +55,14 @@ def timingModelJson (p : Profile) : Json :=
       ("synchronous", Json.str syncModel),
       ("table", Json.str RjLLVM.Timing.tableVersion),
       ("assumptions", asm),
-      ("model_assumptions", toJson ["A-ASYNC", "A-CAPTURE", "A-WAIT0", "A-STORE-VIS",
-        "A-PREFETCH", "A-END", "Fair (completion only)"]),
-      ("boundary", Json.str "the asynchronous machine is defined in this repository over the \
-decoded instructions; it is not derived from lean-rj-isa")]
+      -- `RjLLVM.Timing.isaAssumptions` and `RjLLVM.Timing.isaCovered`.
+      ("model_assumptions", toJson ["A-CAPTURE", "A-STORE-VIS", "A-PREFETCH",
+        "Fair (completion only)"]),
+      ("theorems_in_lean_rj_isa_mode", toJson ["A-ASYNC", "A-WAIT0", "A-END"]),
+      ("boundary", Json.str "A-ASYNC, A-WAIT0 and A-END are theorems about the async mode of \
+lean-rj-isa (RjIsa.Machine.AsyncMode; EWCheckedAsync.isaProject, isaCovered): every reachable \
+state of the mode projects onto a reachable state of the machine RjLLVM.Timing.Async. A-CAPTURE, \
+A-STORE-VIS, A-PREFETCH stay assumptions (isaAssumptions; the mode's R-CAPTURE, R-DATA)")]
   | _ => Json.mkObj [("model", Json.str syncModel),
       ("table", Json.str RjLLVM.Timing.tableVersion),
       ("assumptions", asm),
@@ -108,13 +113,13 @@ def reportLines (p : Profile) (v : Verdict) : List String :=
     | .legacySync => "parser-trusted, projected environment"
     | _ => "parser-trusted; boundaries: the parser, the LLVM semantics (full-module fidelity, \
 envOk and the layouts are proved)"
-  let asm := "A-ASYNC, A-CAPTURE, A-WAIT0, A-STORE-VIS, A-PREFETCH, A-END"
+  let asm := "A-CAPTURE, A-STORE-VIS, A-PREFETCH"
   let obl := openObligations p v
   [s!"  source fidelity: {level}",
    (match p with
-    | .checkedAsync => s!"  timing model: asynchronous (RjLLVM.Timing.Async, defined in this \
-repository over the decoded instructions, not derived from lean-rj-isa); table \
-{RjLLVM.Timing.tableVersion}; model assumptions {asm}, Fair (completion only)"
+    | .checkedAsync => s!"  timing model: asynchronous (RjLLVM.Timing.Async; A-ASYNC, A-WAIT0, \
+A-END are theorems about the async mode of lean-rj-isa); table {RjLLVM.Timing.tableVersion}; \
+model assumptions {asm}, Fair (completion only)"
     | _ => s!"  timing model: synchronous (accesses complete at issue); table \
 {RjLLVM.Timing.tableVersion}; asynchronous timing not claimed by this profile"),
    s!"  environment assumptions: {", ".intercalate RjLLVM.Strict.envAssumptions}",
