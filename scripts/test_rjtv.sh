@@ -95,22 +95,99 @@ if ! grep -q 'amdgpu-no-workitem-id-x' "$tmp/h1/result.json"; then
   echo "FAIL h_gate_registry: result.json has no source_gate finding"; fails=$((fails + 1))
 fi
 
-# (i) Profiles (RjLLVMCli.Profile): a strong profile needs evidence that no certificate has yet,
-# so the verdict is UNKNOWN (openObligation) with the open obligations; never a downgrade.
-expect i_checked_sync 2 openObligation "$tmp/i1" prove \
-  --source "$fill/input.ll" --target "$fill/kernel.hsaco" --kernel fill_i32 \
-  --contract contracts/fill32.json --out "$tmp/i1" --profile checked-sync
-expect i_checked_async 2 openObligation "$tmp/i2" prove \
-  --source fixtures/xorsub_i32/input.ll --target fixtures/xorsub_i32/kernel.hsaco \
-  --kernel xorsub_i32 --contract "$tmp/xorsub.json" --out "$tmp/i2" --profile checked-async
+# (i) Profiles (RjLLVMCli.Profile): an unknown profile is a usage error. A request for a profile is
+# issued exactly or gives UNKNOWN; the source gate runs for every profile.
 expect i_bad_profile 3 - - prove \
   --source "$fill/input.ll" --target "$fill/kernel.hsaco" --kernel fill_i32 \
   --contract contracts/fill32.json --out "$tmp/i3" --profile strict
-if ! grep -q '"profile": "checked-sync"' "$tmp/i1/result.json" \
-    || ! grep -q 'full_source_defined' "$tmp/i1/result.json"; then
-  echo "FAIL i_checked_sync: result.json lacks the profile or the open obligations"
+expect i_gate_checked_sync 2 sourceUndefined "$tmp/i4" prove \
+  --source "$fill/input.raw.ll" --target "$fill/kernel.hsaco" --kernel fill_i32 \
+  --contract contracts/fill32.json --out "$tmp/i4" --profile checked-sync
+expect i_gate_checked_async 2 sourceUndefined "$tmp/i5" prove \
+  --source fixtures/xorsub_i32/input.raw.ll --target fixtures/xorsub_i32/kernel.hsaco \
+  --kernel xorsub_i32 --contract "$tmp/xorsub.json" --out "$tmp/i5" --profile checked-async
+
+# (k) Strict replay (docs/certificates.md, "replay --strict"). The certificate is the
+# COUNTEREXAMPLE of a fill_i32 mutant that stores 4 bytes after the buffer (scripts/mutate.py
+# store_off4): no Lean run is needed. Every check of `replay --strict` runs before Lean.
+python3 scripts/mutate.py "$fill" "$tmp/m" >/dev/null || { echo "FAIL: mutate.py"; fails=$((fails + 1)); }
+cx=(--source "$fill/input.ll" --target "$tmp/m/store_off4.hsaco")
+expect k_cex_prove 1 counterexample "$tmp/k" prove "${cx[@]}" --kernel fill_i32 \
+  --contract contracts/fill32.json --out "$tmp/k" --profile checked-sync
+if ! grep -q '"witness_sha256"' "$tmp/k/result.json" || [ ! -f "$tmp/k/rjdiff/input.json" ]; then
+  echo "FAIL k_cex_prove: the counterexample has no witness"; fails=$((fails + 1))
+fi
+if ! grep -q '"theorem_type": "StrictTV3 (ll_source% userSource' "$tmp/k/result.json"; then
+  echo "FAIL k_cex_prove: result.json has no theorem type"; fails=$((fails + 1))
+fi
+expect k_strict_same 1 - - replay --strict --certificate "$tmp/k" "${cx[@]}"
+grep -q "matches the recorded verdict" "$tmp/k_strict_same.log" ||
+  { echo "FAIL k_strict_same: the verdict does not match"; fails=$((fails + 1)); }
+# A changed code object: the given file differs from the copy, and a changed copy differs from
+# its recorded sha256. Both are INVALID INPUT.
+cp "$tmp/m/store_off4.hsaco" "$tmp/k_changed.hsaco"
+printf '\x01' | dd of="$tmp/k_changed.hsaco" bs=1 seek=100 conv=notrunc 2>/dev/null
+expect k_changed_target 3 - - replay --strict --certificate "$tmp/k" --source "$fill/input.ll" \
+  --target "$tmp/k_changed.hsaco"
+cp -r "$tmp/k" "$tmp/k2"
+cp "$tmp/k_changed.hsaco" "$tmp/k2/kernel.hsaco"
+expect k_changed_copy 3 - - replay --strict --certificate "$tmp/k2" --source "$fill/input.ll" \
+  --target "$tmp/k_changed.hsaco"
+grep -q "sha256 of the target" "$tmp/k_changed_copy.log" ||
+  { echo "FAIL k_changed_copy: the reason is not the sha256"; fails=$((fails + 1)); }
+# A weakened theorem type: the recorded type and profile say legacy-sync (MODEL_ONLY) instead of
+# checked-sync; or only the type is weakened.
+kedit() { # kedit <dir> <python statement on r>
+  python3 - "$1/result.json" "$2" <<'EOF2'
+import json, sys
+p = sys.argv[1]
+r = json.load(open(p))
+exec(sys.argv[2])
+json.dump(r, open(p, "w"), indent=2)
+EOF2
+}
+cp -r "$tmp/k" "$tmp/k3"
+kedit "$tmp/k3" 'r["theorem_type"] = r["theorem_type"].replace(".checkedSync", ".legacySync")'
+expect k_weak_type 3 certificateMismatch - replay --strict --certificate "$tmp/k3" "${cx[@]}"
+grep -q "theorem type" "$tmp/k_weak_type.log" ||
+  { echo "FAIL k_weak_type: the reason is not the theorem type"; fails=$((fails + 1)); }
+cp -r "$tmp/k" "$tmp/k4"
+kedit "$tmp/k4" 'r["profile"] = "legacy-sync"'
+expect k_weak_profile 3 - - replay --strict --certificate "$tmp/k4" "${cx[@]}"
+# A dependency revision that differs from this checkout: replay --strict rejects it; revalidate
+# checks the certificate in this environment and records both environments.
+cp -r "$tmp/k" "$tmp/k5"
+kedit "$tmp/k5" 'r["environment"]["dependencies"] = [dict(d, rev="0" * 40) if d["name"] == "lean-rj-isa" else d for d in r["environment"]["dependencies"]]'
+expect k_dep_strict 3 - - replay --strict --certificate "$tmp/k5" "${cx[@]}"
+grep -q "lean-rj-isa" "$tmp/k_dep_strict.log" ||
+  { echo "FAIL k_dep_strict: the reason does not name lean-rj-isa"; fails=$((fails + 1)); }
+expect k_dep_replay 1 - - replay --certificate "$tmp/k5" "${cx[@]}"
+expect k_dep_revalidate 1 - - revalidate --certificate "$tmp/k5" "${cx[@]}" --out "$tmp/k5r"
+if ! grep -q '"0000000000000000000000000000000000000000"' "$tmp/k5r/revalidation.json" \
+    || ! grep -q '"c57c53c33c92498c799eb99f051c5e0f87016736"' "$tmp/k5r/revalidation.json" \
+    || ! grep -q '"profile": "checked-sync"' "$tmp/k5r/revalidation.json"; then
+  echo "FAIL k_dep_revalidate: revalidation.json lacks an environment or the profile"
   fails=$((fails + 1))
 fi
+# A tampered witness: its sha256 differs; with the sha256 updated, the witness does not show the
+# recorded difference (UNKNOWN). Neither is a counterexample.
+cp -r "$tmp/k" "$tmp/k6"
+python3 - "$tmp/k6/rjdiff/input.json" <<'EOF2'
+import json, sys
+p = sys.argv[1]
+j = json.load(open(p))
+j["scalars"][0]["value"] = "0x5"
+json.dump(j, open(p, "w"))
+EOF2
+expect k_witness_hash 3 - - replay --strict --certificate "$tmp/k6" "${cx[@]}"
+kedit "$tmp/k6" 'import hashlib; r["counterexample"]["witness_sha256"] = hashlib.sha256(open(sys.argv[1].replace("result.json", "rjdiff/input.json"), "rb").read()).hexdigest()'
+expect k_witness_replay 2 - - replay --strict --certificate "$tmp/k6" "${cx[@]}"
+grep -q "does not show the recorded difference" "$tmp/k_witness_replay.log" ||
+  { echo "FAIL k_witness_replay: the reason is not the witness replay"; fails=$((fails + 1)); }
+# A certificate of format 1 (no StrictTV3 type): replay --strict gives UNKNOWN.
+cp -r "$tmp/k" "$tmp/k7"
+kedit "$tmp/k7" 'del r["format"]'
+expect k_format1 2 - - replay --strict --certificate "$tmp/k7" "${cx[@]}"
 
 # (j) The checked module (RjLLVM.CheckedModule, RjLLVM.AttrPolicy): mutations of fill_i32's
 # input.ll through `rjtv contract`. Each one is outside the supported class (UNKNOWN), has
@@ -161,6 +238,38 @@ fi
 # (`lake build`, 40 to 63 GB, docs/support.md), the generated one needs about 25 GB.
 # RJTV_TEST_NO_PROOF=1 skips them (the GitHub-hosted CI job).
 if [ "${RJTV_TEST_NO_PROOF:-0}" != 1 ]; then
+  # (i) checked-sync and checked-async on the registry: VERIFIED, StrictTV3 of the profile.
+  expect i_checked_sync 0 - "$tmp/i1" prove \
+    --source "$fill/input.ll" --target "$fill/kernel.hsaco" --kernel fill_i32 \
+    --contract contracts/fill32.json --out "$tmp/i1" --profile checked-sync
+  if ! grep -q '"profile": "checked-sync"' "$tmp/i1/result.json" \
+      || ! grep -q '"guarantee": "SYNC_MODEL"' "$tmp/i1/result.json" \
+      || ! grep -q 'full_source_defined\|fidelity' "$tmp/i1/result.json" \
+      || ! grep -q '"library_theorem": "RjLLVM.Strict.Examples.FillI32.sync"' "$tmp/i1/result.json"; then
+    echo "FAIL i_checked_sync: result.json lacks the profile, the theorem or the open obligations"
+    fails=$((fails + 1))
+  fi
+  grep -q '^    .checkedSync$' "$tmp/i1/Cert.lean" ||
+    { echo "FAIL i_checked_sync: Cert.lean does not state .checkedSync"; fails=$((fails + 1)); }
+  expect i_checked_sync_strict 0 - - replay --strict --certificate "$tmp/i1" \
+    --source "$fill/input.ll" --target "$fill/kernel.hsaco"
+  # A weakened type in Cert.lean (and the matching sha256): the text differs from the one rjtv
+  # writes for these inputs and this profile.
+  cp -r "$tmp/i1" "$tmp/i1w"
+  sed -i 's/^    .checkedSync$/    .legacySync/' "$tmp/i1w/Cert.lean"
+  kedit "$tmp/i1w" 'import hashlib; r["inputs"]["certificate"]["sha256"] = hashlib.sha256(open(sys.argv[1].replace("result.json", "Cert.lean"), "rb").read()).hexdigest()'
+  expect i_weak_cert 3 certificateMismatch - replay --strict --certificate "$tmp/i1w" \
+    --source "$fill/input.ll" --target "$fill/kernel.hsaco"
+  grep -q "Cert.lean differs" "$tmp/i_weak_cert.log" ||
+    { echo "FAIL i_weak_cert: the reason is not Cert.lean"; fails=$((fails + 1)); }
+  expect i_checked_async 0 - "$tmp/i2" prove \
+    --source "$add3o0/input.ll" --target "$add3o0/kernel.hsaco" --kernel add3_i32 \
+    --contract contracts/add3_32.json --out "$tmp/i2" --profile checked-async
+  grep -q '"library_theorem": "RjLLVM.Strict.Examples.Add3I32O0.async"' "$tmp/i2/result.json" ||
+    { echo "FAIL i_checked_async: not the -O0 async theorem"; fails=$((fails + 1)); }
+  grep -q 'not derived from lean-rj-isa' "$tmp/i2/result.json" ||
+    { echo "FAIL i_checked_async: the report lacks the async boundary"; fails=$((fails + 1)); }
+
   # (f) prove on the real fill fixture: VERIFIED tv3. The case also checks that
   # contracts/fill32.json is the canonical contract of the registry (else: unsupportedSource).
   expect f_prove_fill 0 - "$tmp/f" prove \
@@ -194,7 +303,7 @@ if [ "${RJTV_TEST_NO_PROOF:-0}" != 1 ]; then
     echo "FAIL f_prove_add3_O0: result.json does not record level tv3"
     fails=$((fails + 1))
   fi
-  if ! grep -q '"theorem": "RjLLVM.Certificates.Add3KernelO0.add3_i32_O0_translation_valid"' \
+  if ! grep -q '"library_theorem": "RjLLVM.Strict.Examples.Add3I32O0.legacy"' \
       "$tmp/f30/result.json"; then
     echo "FAIL f_prove_add3_O0: result.json does not name the -O0 theorem"
     fails=$((fails + 1))
@@ -222,14 +331,17 @@ if [ "${RJTV_TEST_NO_PROOF:-0}" != 1 ]; then
     fails=$((fails + 1))
   fi
 
-  # (g) A kernel with no hand-written certificate: rjtv generates the certificate
-  # (`RjLLVMCli.Gen`) and the kernel checks it; then replay. About 25 GB and a few minutes.
+  # (g) A kernel with no hand-written certificate: rjtv generates the checked-sync certificate
+  # (`RjLLVMCli.Gen`) and the kernel checks it; then the strict replay. About 25 GB and a few
+  # minutes for each of the two runs.
   xs=fixtures/xorsub_i32
   "$rjtv" contract --source "$xs/input.ll" --kernel xorsub_i32 >"$tmp/xorsub.json"
   expect g_prove_generated 0 - "$tmp/g" prove \
     --source "$xs/input.ll" --target "$xs/kernel.hsaco" --kernel xorsub_i32 \
-    --contract "$tmp/xorsub.json" --out "$tmp/g"
-  expect g_replay_generated 0 - - replay \
+    --contract "$tmp/xorsub.json" --out "$tmp/g" --profile checked-sync
+  grep -q '"library_theorem": "RjTV.Gen.strict"' "$tmp/g/result.json" ||
+    { echo "FAIL g_prove_generated: not the generated StrictTV3 theorem"; fails=$((fails + 1)); }
+  expect g_replay_generated 0 - - replay --strict \
     --certificate "$tmp/g" --source "$xs/input.ll" --target "$xs/kernel.hsaco"
   if ! grep -q "matches the recorded verdict" "$tmp/g_replay_generated.log"; then
     echo "FAIL g_replay_generated: the verdict does not match the recorded verdict"

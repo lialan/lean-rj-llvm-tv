@@ -6,12 +6,13 @@ name: CI
 #   least 64 GB of memory, as a JSON string or array (now `["self-hosted", "rjtv-64g"]`: the
 #   runner `nod-rjtv`, user `ghrunner`). The kernel checks of the code object parses need 25 to
 #   63 GB (docs/support.md, "Memory needed to check the proofs"). It runs the upstream checks,
-#   builds everything, runs every test with the proofs, tvlint, and records build/metrics.json.
+#   builds everything, runs every test with the proofs, tvlint, records build/metrics.json, and
+#   runs the regression matrix (scripts/matrix.sh: build/matrix.md, build/matrix.json).
 #   The workspace and its .lake stay between runs, so a push rebuilds only what changed.
 # * `light` is the fallback when RJTV_FULL_RUNNER is empty. It runs on a GitHub-hosted runner
 #   (16 GB): the dependency pins, the upstream checks, the tools (`rjtv`, `rjdiff`), the unit
-#   tests, and the rjtv and regression tests without a Lean proof run (RJTV_TEST_NO_PROOF,
-#   RJTV_REGRESS_NO_PROOF).
+#   tests, and the rjtv and regression tests and the matrix without a Lean proof run
+#   (RJTV_TEST_NO_PROOF, RJTV_REGRESS_NO_PROOF, RJTV_MATRIX_NO_PROOF).
 
 on:
   push:
@@ -77,6 +78,8 @@ jobs:
         run: RJTV_TEST_NO_PROOF=1 bash scripts/test_rjtv.sh
       - name: Regression tests without the Lean proof runs
         run: RJTV_REGRESS_NO_PROOF=1 bash scripts/test_regress.sh
+      - name: Regression matrix without the Lean proof runs (input.raw.ll rows; input.ll rows skipped)
+        run: RJTV_MATRIX_NO_PROOF=1 bash scripts/matrix.sh --out build/matrix.md
 
   full:
     if: ${{ vars.RJTV_FULL_RUNNER != '' }}
@@ -123,10 +126,15 @@ jobs:
         run: python3 scripts/metrics.py --out build/metrics.json
       - name: tvlint (axioms, sorry, unsafe and FFI rules)
         run: lake exe tvlint
+      - name: Regression matrix (six fixtures x three profiles, prove and replay --strict, one run at a time)
+        run: bash scripts/matrix.sh --out build/matrix.md
       - name: Upload metrics
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: metrics
-          path: build/metrics.json
+          path: |
+            build/metrics.json
+            build/matrix.md
+            build/matrix.json
           if-no-files-found: warn

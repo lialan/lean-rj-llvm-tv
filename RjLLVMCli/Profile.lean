@@ -17,9 +17,11 @@ theorem guarantees about that code (docs/certificates.md, "Profiles"):
 * `checked-async`: also safety, progress and refinement for every run of the asynchronous
   memory model. Only this profile meets a strict verification request.
 
-The default is `legacy-sync`. A request for a stronger profile is never downgraded: if a piece
-of evidence is missing, the verdict is UNKNOWN (`openObligation`) and `result.json` lists the
-open obligations.
+The default is `legacy-sync`. Every profile issues a theorem of the one type
+`RjLLVM.Strict.StrictTV3` with the profile as an index. A request for a profile is never
+downgraded: if no theorem of that profile exists for the kernel (for example the timing check
+of a generated `checked-async` certificate fails), the verdict is UNKNOWN (`openObligation`) and `result.json` lists the open
+obligations.
 -/
 
 namespace RjLLVMCli
@@ -51,17 +53,56 @@ def guarantee : Profile → String
 
 /-- What a VERIFIED result of the profile may claim. -/
 def claim : Profile → String
-  | .legacySync => "The theorem holds for the parsed IR without its function attributes, the \
-projected source environment, and the ISA model in which memory accesses complete at issue. It \
-does not prove that the full LLVM module is defined, that every target run terminates, or \
-anything about other memory timings."
-  | .checkedSync => "The target refines the full source module for every input of the contract, \
-in the synchronous memory model."
-  | .checkedAsync => "The target refines the full source module for every input of the contract, \
-for every run of the asynchronous memory model."
+  | .legacySync => "StrictTV3 ... .legacySync: EWTV3 for the parsed IR without its function \
+attributes, the projected source environment, and the ISA model in which memory accesses complete \
+at issue. It does not prove that the full LLVM module is defined, that every target run \
+terminates, or anything about other memory timings."
+  | .checkedSync => "StrictTV3 ... .checkedSync: EWCheckedSync (source defined, a target run \
+exists, every target run completes, Refines over the common observation, access permissions, \
+NoExternalReleases) against the projected source; the per-work-item theorems of PR 03; and \
+EWCheckedSync against every full-module behaviour that satisfies the named hypothesis \
+`fidelity`. Synchronous memory model only."
+  | .checkedAsync => "StrictTV3 ... .checkedAsync: the checked-sync claim and EWCheckedAsync \
+(PR 06) against the projected source and under `fidelity`: every reachable state of the \
+asynchronous wave machine issues safely, every halted run has the final state and the \
+observation of the synchronous run, a halting run exists, and every Fair run halts; under the \
+named model assumptions A-ASYNC, A-CAPTURE, A-WAIT0, A-STORE-VIS, A-PREFETCH, A-END."
 
-/-- The evidence `checked-sync` needs (plan(1).md §1, §2, §3). -/
-def syncObligations : List String := [
+/-- The Lean constructor of `RjLLVM.Strict.Profile`. -/
+def leanCtor : Profile → String
+  | .legacySync => ".legacySync"
+  | .checkedSync => ".checkedSync"
+  | .checkedAsync => ".checkedAsync"
+
+/-- What a `legacy-sync` or `checked-sync` result does not claim about memory timing. -/
+def asyncObligation : String :=
+  "asynchronous timing (PR 06, EWCheckedAsync): not claimed by this profile; the profile \
+checked-async claims it"
+
+/-- The model assumptions and the boundary of a `checked-async` result (PR 06). -/
+def asyncBoundaries : List String := [
+    "model assumptions of the asynchronous machine: A-ASYNC, A-CAPTURE, A-WAIT0, A-STORE-VIS, \
+A-PREFETCH, A-END (EWCheckedAsync.assumptions, RjLLVM.Timing.assumptions)",
+    "Fair: completion (EWCheckedAsync.asyncComplete) is proved for fair runs only; an unfair \
+scheduler that never completes a request is not covered",
+    "the asynchronous machine (RjLLVM.Timing.Async) is defined in this repository over the decoded \
+instructions; it is not derived from lean-rj-isa"]
+
+/-- The boundaries of PR 03 that a `checked-sync` theorem keeps as named hypotheses or trusted
+checks (`RjLLVM.Strict.SyncEvidence`). -/
+def fidelityBoundaries : List String := [
+    "fidelity (StrictTV3.claim, SyncEvidence.full): SourceFidelity of the kernel-level full-module \
+behaviour Full over EWIn is a hypothesis; PR 03 proves the per-work-item theorems \
+(SyncEvidence.lane), not their lift to the 32 work-items",
+    "envOk (SyncEvidence.lane): the module's function and declaration tables pass envOk; rjtv and \
+ll_source% check this on the text (RjLLVM.CheckedModule.check), the kernel does not",
+    "layoutsWf (SyncEvidence.lane): the layouts Lf of the full module's buffers have well-formed \
+memories; a hypothesis",
+    "parser-trusted: the definition and the DataLayout come from the text through the parser of \
+lean-nano-llvm at elaboration time (ll_source%); the kernel does not check the parse"]
+
+/-- What a `legacy-sync` result does not prove (plan(1).md §1, §2, §3). -/
+def legacyGaps : List String := [
     "source fidelity: the checked module keeps every semantic attribute, declaration and \
 metadata, and the projected environment refines the full module (projection_refines_full)",
     "full_source_defined: the full source module is defined for every input of the contract",
@@ -71,23 +112,11 @@ equality of the outputs of one run",
     "access permissions: every source and target access is within the permission of its \
 buffer (read, write, read_write, unused)"]
 
-/-- The evidence `checked-async` needs in addition (plan(1).md §4). -/
-def asyncObligations : List String := [
-    "timing model: a versioned per-opcode table of issue, completion, counters and wait rules \
-for gfx1250",
-    "decode_effects_sound: the decoded effects cover every register and memory access",
-    "scoreboard: no read of a pending register, no overwrite of a pending destination, no \
-reuse of an uncaptured store source",
-    "simulation: every asynchronous run refines the synchronous run (AsyncRefinesSync)",
-    "completion: every fair asynchronous run completes and its writes are visible at the \
-observation point"]
-
-/-- The evidence each strong profile needs. No registry entry and no generated certificate
-supplies it yet, so every request for these profiles is UNKNOWN. -/
+/-- The open obligations of a result of the profile. -/
 def obligations : Profile → List String
-  | .legacySync => []
-  | .checkedSync => syncObligations
-  | .checkedAsync => syncObligations ++ asyncObligations
+  | .legacySync => legacyGaps ++ [asyncObligation]
+  | .checkedSync => fidelityBoundaries ++ [asyncObligation]
+  | .checkedAsync => fidelityBoundaries ++ asyncBoundaries
 
 end Profile
 

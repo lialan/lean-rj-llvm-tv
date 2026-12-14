@@ -100,6 +100,9 @@ import RjLLVM.Refinement.TgtAccess
 import RjLLVM.Refinement.TgtTrace
 import RjLLVM.Refinement.CheckedSync
 import RjLLVM.Refinement.Examples
+import RjLLVM.Refinement.StrictModel
+import RjLLVM.Refinement.StrictTV3
+import RjLLVM.Refinement.StrictExamples
 import RjLLVM.Refinement.Async
 import RjLLVM.Refinement.AsyncExamples
 import RjLLVM.Tactic
