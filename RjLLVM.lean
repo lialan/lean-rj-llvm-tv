@@ -98,6 +98,7 @@ import RjLLVM.Refinement.Refines
 import RjLLVM.Refinement.TV3
 import RjLLVM.Refinement.TgtAccess
 import RjLLVM.Refinement.TgtTrace
+import RjLLVM.Refinement.TgtLog
 import RjLLVM.Refinement.CheckedSync
 import RjLLVM.Refinement.Examples
 import RjLLVM.Refinement.Async

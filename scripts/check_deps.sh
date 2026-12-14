@@ -8,7 +8,7 @@ python3 - <<'PY'
 import json, sys
 m = json.load(open("lake-manifest.json"))
 pins = {
-    "lean-rj-isa": "c57c53c33c92498c799eb99f051c5e0f87016736",
+    "lean-rj-isa": "f82c3897cc0efde22da40a5a279e39cb6dc64242",
     "lean-rj-arith": "afb4a5be4ae515041daaa4c82c920bd57910aabb",
 }
 names = [p["name"].strip("«»") for p in m["packages"]]
