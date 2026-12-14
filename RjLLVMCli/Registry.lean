@@ -16,6 +16,12 @@ object. `rjtv` selects the entry whose fixture target is byte for byte equal to 
 (`RjLLVMCli.selectEntry`); if no entry matches, it uses the first entry of the kernel, and the
 target check gives `certificateMismatch`.
 
+Each entry names its `StrictAsm` theorem for each profile (`asmTheorems`,
+`RjLLVM.Refinement.AsmExamples`; the assembly path, which `rjtv prove` uses) and the constant of
+its instruction words (`asmCodeConst`); an entry is selected by the source text and the words
+(`RjLLVMCli.selectAsmEntry`). The `StrictTV3` fields below belong to the frozen ELF path (library
+`RjLLVMElf`): only `rjtv replay` of a certificate of format 2 uses them.
+
 Each entry names its `StrictTV3` theorem for each profile (`strictTheorems`,
 `RjLLVM.Refinement.StrictExamples`) and the source and target constants those theorems are about.
 A profile without a theorem gives UNKNOWN with an open obligation; every entry has the three
@@ -59,6 +65,12 @@ structure Entry where
   strictSourceConst : String := ""
   /-- The `ByteArray` constant of the code object of the `StrictTV3` theorems. -/
   strictTargetConst : String := ""
+  /-- The module of the `StrictAsm` theorems (the assembly path). -/
+  asmModule : String := "RjLLVM.Refinement.AsmExamples"
+  /-- The `StrictAsm` theorem of each profile that has one. -/
+  asmTheorems : List (Profile × String) := []
+  /-- The `Array (BitVec 32)` constant of the instruction words of the `StrictAsm` theorems. -/
+  asmCodeConst : String := ""
 
 def fillContract : String := r#"{
   "kernel": "fill_i32",
@@ -115,7 +127,10 @@ def registry : List Entry := [
       (.checkedSync, "RjLLVM.Strict.Examples.FillI32.sync"),
       (.checkedAsync, "RjLLVM.Strict.Examples.FillI32.async")]
     strictSourceConst := "RjLLVM.Gen.Source.Examples.fill_i32_src"
-    strictTargetConst := "RjLLVM.Gen.Kernels.FillI32.hsaco" },
+    strictTargetConst := "RjLLVM.Gen.Kernels.FillI32.hsaco"
+    asmTheorems := [(.checkedSync, "RjLLVM.Strict.AsmExamples.FillI32.sync"),
+      (.checkedAsync, "RjLLVM.Strict.AsmExamples.FillI32.async")]
+    asmCodeConst := "RjLLVM.Strict.AsmExamples.FillI32.code" },
   { kernel := "add3_i32"
     certModule := "RjLLVM.Certificates.Add3Kernel"
     theoremName := "RjLLVM.Certificates.Add3Kernel.add3_i32_translation_valid"
@@ -130,7 +145,10 @@ def registry : List Entry := [
       (.checkedSync, "RjLLVM.Strict.Examples.Add3I32.sync"),
       (.checkedAsync, "RjLLVM.Strict.Examples.Add3I32.async")]
     strictSourceConst := "RjLLVM.Gen.Source.Examples.add3_i32_src"
-    strictTargetConst := "RjLLVM.Gen.Kernels.Add3I32.hsaco" },
+    strictTargetConst := "RjLLVM.Gen.Kernels.Add3I32.hsaco"
+    asmTheorems := [(.checkedSync, "RjLLVM.Strict.AsmExamples.Add3I32.sync"),
+      (.checkedAsync, "RjLLVM.Strict.AsmExamples.Add3I32.async")]
+    asmCodeConst := "RjLLVM.Strict.AsmExamples.Add3I32.code" },
   -- The same kernel compiled with `llc -O0`: the same source text and contract.
   { kernel := "add3_i32"
     certModule := "RjLLVM.Certificates.Add3KernelO0"
@@ -146,12 +164,19 @@ def registry : List Entry := [
       (.checkedSync, "RjLLVM.Strict.Examples.Add3I32O0.sync"),
       (.checkedAsync, "RjLLVM.Strict.Examples.Add3I32O0.async")]
     strictSourceConst := "RjLLVM.Gen.Source.Examples.add3_i32_src"
-    strictTargetConst := "RjLLVM.Gen.Kernels.Add3I32O0.hsaco" }
+    strictTargetConst := "RjLLVM.Gen.Kernels.Add3I32O0.hsaco"
+    asmTheorems := [(.checkedSync, "RjLLVM.Strict.AsmExamples.Add3I32O0.sync"),
+      (.checkedAsync, "RjLLVM.Strict.AsmExamples.Add3I32O0.async")]
+    asmCodeConst := "RjLLVM.Strict.AsmExamples.Add3I32O0.code" }
 ]
 
 /-- The `StrictTV3` theorem of the entry for profile `p`. -/
 def Entry.strictTheorem? (e : Entry) (p : Profile) : Option String :=
   (e.strictTheorems.find? (·.1 == p)).map (·.2)
+
+/-- The `StrictAsm` theorem of the entry for profile `p`. -/
+def Entry.asmTheorem? (e : Entry) (p : Profile) : Option String :=
+  (e.asmTheorems.find? (·.1 == p)).map (·.2)
 
 /-- The first entry of the kernel. -/
 def lookup? (kernel : String) : Option Entry :=

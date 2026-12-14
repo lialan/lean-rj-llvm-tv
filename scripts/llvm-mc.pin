@@ -1,0 +1,5 @@
+# The pinned assembler of `rjtv prove --asm` (scripts/asm_words.py): the LLVM revision that the
+# llvm-mc binary is built from (its build tree's include/llvm/Support/VCSRevision.h). It is the
+# revision of the fixtures' llc (fixtures/*/build.txt). asm_words.py stops if the llvm-mc it
+# finds is built from another revision.
+4991ea572754f3b9411c6ec4afc8ccf506369633

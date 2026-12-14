@@ -231,49 +231,48 @@ theorem permitted_of_accessOk {ps : List Param} {bases : Nat → Nat} {out : Nat
 
 /-! ## The elementwise kernels -/
 
-section EW
+section Entry
 
-variable {B : ByteArray} {name : String} {sp : EWSpec} {body : Array (BitVec 32)}
+variable {sp : EWSpec} {body : Array (BitVec 32)}
 
-/-- The wave and bytes at the entry of the body: the prologue's exit wave from the launched
-wave, and the launched bytes. -/
-abbrev bodyEntry (F : ObjFacts B name sp.params body) (bases : Nat → Nat)
-    (bufs : Nat → Fin 32 → BitVec 32) (args : Nat → BitVec 32) (inp : Inputs) :
-    WaveState cfg × Bytes :=
-  (RjLLVM.Fill.prologueWave (s0R F bases bufs args inp), memR F bases bufs args)
+/-- The wave and bytes at the entry of the body: the prologue's exit wave from the entry wave of
+`st`, and the bytes of `st`. -/
+abbrev bodyEntryE (st : Isa.cdna5.State cfg) (inp : Inputs) : WaveState cfg × Bytes :=
+  (RjLLVM.Fill.prologueWave (s0E st inp), st.cu.mem.vm.mem.get)
 
-/-- **The target's accesses are permitted.** For a body that the target analysis accepts (`r`),
-with the output of the source (`hout`) and loads only from pointer parameters other than the
-output (`hloads`): for every input of the contract and every machine environment, every data
-access of the body run (`progAccesses`, every instruction, every lane) is `Permitted`: reads only
-from the kernarg segment and the read buffers, writes only to the output buffer. -/
-theorem ew_tgt_access (F : ObjFacts B name sp.params body) {r : TgtResult}
+/-- **The target's accesses are permitted** (at the entry). For a body that the target analysis
+accepts (`r`), with the output of the source (`hout`) and loads only from pointer parameters other
+than the output (`hloads`): for every input of the contract, every machine state that meets the
+entry assumption and every machine environment, every data access of the body run
+(`progAccesses`, every instruction, every lane) is `Permitted`: reads only from the kernarg
+segment and the read buffers, writes only to the output buffer. -/
+theorem ew_tgt_access_entry {r : TgtResult}
     (htgt : tgtAnalyze sp.params body = some r) (hkr : r.kargRead ≤ 4096)
     (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out) (hout : r.out = sp.out)
     (hptr : isPtrAt sp.params sp.out = true) {bases : Nat → Nat}
-    (hc : EWLaunchContract sp.params bases) (bufs : Nat → Fin 32 → BitVec 32)
-    (args : Nat → BitVec 32) (inp : Inputs) :
-    ∀ a ∈ progAccesses r.prog (bodyEntry F bases bufs args inp),
+    (hc : EWLaunchContract sp.params bases) {bufs : Nat → Fin 32 → BitVec 32}
+    {args : Nat → BitVec 32} {b : Nat} {st : Isa.cdna5.State cfg}
+    (hE : AbiEntry (ewText body) sp.params bases bufs args b st) (inp : Inputs) :
+    ∀ a ∈ progAccesses r.prog (bodyEntryE st inp),
       Permitted sp.params bases sp.out a := by
-  obtain ⟨-, -, -, -, -, -, -, hv0, -⟩ := ew_launch F hc bufs args
   obtain ⟨-, A, hA, hAout, hkm, hld⟩ := tgtAnalyze_spec htgt
-  let s := RjLLVM.Fill.prologueWave (s0R F bases bufs args inp)
-  let M := memR F bases bufs args
+  let s := RjLLVM.Fill.prologueWave (s0E st inp)
+  let M := st.cu.mem.vm.mem.get
   have hk : RjLLVM.Fill.kernAddr s = BitVec.ofNat 64 ewKargAddr := by
     show RjLLVM.Fill.kernAddr (RjLLVM.Fill.prologueWave _) = _
-    rw [RjLLVM.Fill.kernAddr_prologueWave, s0R_kernAddr hc bufs args inp]
+    rw [RjLLVM.Fill.kernAddr_prologueWave, s0E_kernAddr hE inp]
   have hP : ∀ k, isPtrAt sp.params k = true → argPtr sp.params M s k = BitVec.ofNat 64 (bases k) :=
     fun k hk => by
       show argPtr _ _ (RjLLVM.Fill.prologueWave _) _ = _
-      rw [argPtr_prologueWave, s0R_argPtr hc bufs args inp hk]
+      rw [argPtr_prologueWave, s0E_argPtr hc hE inp hk]
   have hex : ∀ l < 32, (execOf s).getLsbD l = true := fun l hl => by
     show (execOf (RjLLVM.Fill.prologueWave _)).getLsbD l = true
-    rw [RjLLVM.Fill.execOf_prologueWave, s0R_exec F bases bufs args inp]
+    rw [RjLLVM.Fill.execOf_prologueWave, s0E_exec hE inp]
     revert l; decide
   have hv : ∀ l < 32, s.readCell (.vgpr 0 l) = BitVec.ofNat 32 l := fun l hl => by
     show (RjLLVM.Fill.prologueWave _).readCell _ = _
-    rw [RjLLVM.Fill.prologueWave_vgpr0, s0R_readCell]
-    exact hv0 l hl
+    rw [RjLLVM.Fill.prologueWave_vgpr0, s0E_readCell]
+    exact hE.v0 l hl
   -- the windows are disjoint from the output window
   have hnoK : ∀ x, ewKargAddr ≤ x → x < ewKargAddr + 4096 → ¬ WriteOk bases sp.out x := by
     intro x h1 h2 ⟨h3, h4⟩
@@ -316,6 +315,29 @@ theorem ew_tgt_access (F : ObjFacts B name sp.params body) {r : TgtResult}
     (rel_init sp.params M hv) hB
   intro a ha
   exact permitted_of_accessOk (accessOk_of_tpre r.prog (s, M) hT a ha)
+
+end Entry
+
+section EW
+
+variable {B : ByteArray} {name : String} {sp : EWSpec} {body : Array (BitVec 32)}
+
+/-- The wave and bytes at the entry of the body of the launched state. -/
+abbrev bodyEntry (F : ObjFacts B name sp.params body) (bases : Nat → Nat)
+    (bufs : Nat → Fin 32 → BitVec 32) (args : Nat → BitVec 32) (inp : Inputs) :
+    WaveState cfg × Bytes :=
+  bodyEntryE (stR F bases bufs args) inp
+
+/-- **The target's accesses are permitted** at the launched state (`ew_tgt_access_entry`). -/
+theorem ew_tgt_access (F : ObjFacts B name sp.params body) {r : TgtResult}
+    (htgt : tgtAnalyze sp.params body = some r) (hkr : r.kargRead ≤ 4096)
+    (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out) (hout : r.out = sp.out)
+    (hptr : isPtrAt sp.params sp.out = true) {bases : Nat → Nat}
+    (hc : EWLaunchContract sp.params bases) (bufs : Nat → Fin 32 → BitVec 32)
+    (args : Nat → BitVec 32) (inp : Inputs) :
+    ∀ a ∈ progAccesses r.prog (bodyEntry F bases bufs args inp),
+      Permitted sp.params bases sp.out a :=
+  ew_tgt_access_entry htgt hkr hloads hout hptr hc (ew_launch_abiEntry F bufs args hc) inp
 
 end EW
 

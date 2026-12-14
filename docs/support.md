@@ -11,7 +11,35 @@ outside the tables is `UNKNOWN`.
 | TV1 (function against region, register map) | ADD3 corpus, both code sequences, real `llc` output |
 | TV2 (region with memory) | `fill_i32` and `add3_i32` bodies (`fill_kernel_ids`, `add3_kernel_ids`, inside the TV3 proofs) |
 | TV3 (code object, launch to completion) | `fill_i32` (`RjLLVM.Certificates.Fill.fill_i32_translation_valid`), `add3_i32` at `llc -O3` (`RjLLVM.Certificates.Add3Kernel.add3_i32_translation_valid`) and `-O0` (`RjLLVM.Certificates.Add3KernelO0.add3_i32_O0_translation_valid`); every kernel of the elementwise class through a generated certificate (`RjLLVM.Gen.ew_tv3`, below) |
-| `StrictTV3` (the certificate type, plan §5.1) | every TV3 result above is issued by `rjtv` as one theorem of type `RjLLVM.Strict.StrictTV3` with a profile: `legacy-sync`, `checked-sync`, `checked-async` (`RjLLVM.Strict.Examples.*` for the registry, `RjTV.Gen.strict` for generated certificates; `docs/certificates.md`, `docs/matrix.md`) |
+| `StrictAsm` (the certificate type of `rjtv prove`) | LLVM IR to the instruction words: every kernel of the elementwise class, from the machine state of the trusted entry assumption `RjLLVM.Gen.AbiEntry` to the halt, as one theorem of type `RjLLVM.Strict.StrictAsm` with a profile `checked-sync` or `checked-async` (`RjLLVM.Strict.AsmExamples.*` for `fill_i32`, `add3_i32` and `add3_i32_O0`, `RjTV.Gen.strict` for generated certificates; `docs/certificates.md`, `docs/matrix.md`) |
+| `StrictTV3` (frozen ELF path) | the TV3 results above through the code object (ELF parse, metadata note, launch) as theorems of type `RjLLVM.Strict.StrictTV3` (`RjLLVM.Strict.Examples.*`). Frozen: library `RjLLVMElf`, not built by default or by CI; `rjtv prove` does not use it |
+
+## The trust boundary: LLVM IR to assembly
+
+The proof covers LLVM IR to the instruction sequence (the instruction words of the kernel).
+The ELF encoding, the loader and the kernel descriptor are **assumed correct**. These are the
+trusted components between the words and the machine:
+
+* **The entry assumption** `RjLLVM.Gen.AbiEntry code ps bases bufs args b st`
+  (`RjLLVM/Gen/Entry.lean`): the state `st` at the kernel entry that the AMDGPU ABI and the
+  loader promise for the words `code` at address `b` (the PC at the code, the code words in
+  memory, `s[0:1]` the kernarg address, the kernarg bytes the encoding of the arguments,
+  `v0[l] = l`, EXEC all ones, MODE `0xF0`, empty wait counters, `ReadyOn`, `Idle`, `Scripted`,
+  the buffer bytes, `DataOk` of the kernarg page and the buffers). The address layout of the
+  buffers is the contract `EWLaunchContract`. A `StrictAsm` claim holds for every state that
+  meets `AbiEntry`. Two theorems keep the assumption honest: it is satisfiable for every input
+  of the contract (`RjLLVM.Gen.abiEntry_sat`, in the claim as `EntrySat`), and the launch of
+  every code object with `ObjFacts` meets it (`RjLLVM.Gen.abiEntry_of_launched`,
+  `RjLLVM.Gen.ew_launch_abiEntry`): the frozen ELF path is a special case.
+* **The words**: with `rjtv prove --asm kernel.s`, the pinned `llvm-mc` (LLVM revision in
+  `scripts/llvm-mc.pin`) assembles the file; `result.json` records its path, version, revision
+  and sha256. With `--target kernel.hsaco`, `scripts/asm_words.py` reads the bytes of the kernel
+  symbol from its section without proof (trusted extraction).
+
+The frozen ELF path (`RjLLVMElf`: `RjLLVM/Gen/Kernels/*`, `RjLLVM/Fill/{Hsaco,Parse,Object,
+Launch,...}`, `RjLLVM/Add3Kernel*/`, `RjLLVM/Certificates/*`, `RjLLVM.Refinement.{Examples,
+StrictExamples,AsyncExamples}`) stays in the repository. `lake build RjLLVMElf` (or
+`RJTV_ELF=1 scripts/build_tiered.sh`) builds it: 25 to 63 GB per ELF parse check.
 
 ## Source (LLVM IR)
 
@@ -79,9 +107,10 @@ analyses accept it. Outside the class the verdict is UNKNOWN (or COUNTEREXAMPLE,
 * Rejected: `nsw`/`nuw`/`exact`/`disjoint`, division and remainder, shifts by a register,
   `icmp`/`select`/`freeze`/phi, other calls, more than one store, a load after the store.
 
-**Target** (`RjLLVM.Gen.Target.tgtAnalyze`, after `gen_ew_launch.py`):
+**Target** (`RjLLVM.Gen.Target.tgtAnalyze`, on the words of `scripts/asm_words.py`):
 
-* One kernel; the text is the common prologue, the body, `s_endpgm`.
+* The words of the kernel symbol are the common prologue, the body, `s_endpgm`
+  (`RjLLVM.Gen.ewText body`), at most 16352 words.
 * `s_load_b32`..`b256` from the kernarg pointer (also after `s_mov_b64`), `s_wait_kmcnt`,
   `s_wait_loadcnt`, `s_clause`, `s_delay_alu`, `s_wait_xcnt`, `s_mov_b64`.
 * `v_mov_b32`, `v_xor_b32`, `v_subrev_nc_u32`, `v_add3_u32`, `v_lshl_or_b32`, `v_mad_u32`; sources
@@ -128,6 +157,13 @@ Fixtures of the class: `fill_i32`, `add3_i32`, `add3_i32_O0`, `xorsub_i32`, `shl
 `-global-isel`, `-O1` and `+cumode` give the same `add3_i32` code as `-O3` at the pinned LLVM.
 
 ## Memory needed to check the proofs
+
+On the assembly path (the default build and `rjtv prove`) there is no ELF parse check. The
+largest default modules are the body facts (`RjLLVM/Gen/Target/Examples.lean`, up to about
+25 GB). A generated `StrictAsm` certificate (`xorsub_i32`, checked-sync) takes about one minute
+and 6 GB.
+
+The frozen ELF library (`RjLLVMElf`, not built by default):
 
 `RjLLVM/Fill/Parse.lean` checks the parse of the 3,304-byte code object in the kernel: about
 2 minutes and 40 GB of memory with Lean v4.36.0. `RjLLVM/Add3Kernel/Parse.lean` (3,560 bytes):

@@ -361,10 +361,67 @@ theorem isa_detPath_halt {σ : Type} {step : σ → Logic.Step σ} {s u : σ}
 
 /-! ## The elementwise kernels -/
 
+section At
+
+/-- The projected source of `D`, with the bytes of the entry states `init` outside the
+buffers. -/
+abbrev ewSrcAt (D : Definition) (dl : DataLayout) (sp : EWSpec)
+    (init : EWIn → Isa.cdna5.State cfg) : Sys EWIn (EWIn × SrcSt) Obs :=
+  srcSys D dl sp (fun i => (init i).cu.mem.vm.mem.get)
+
+/-- The synchronous target from the entry states `init`, in the environment model
+`NoExternalReleases`. -/
+abbrev ewTgtAt (init : EWIn → Isa.cdna5.State cfg) : Sys EWIn (Inputs × Isa.cdna5.State cfg) Obs :=
+  tgtSys init NoExternalReleases
+
+/-- The contract of the parameters of `sp`. -/
+abbrev ewC (sp : EWSpec) : EWIn → Prop := fun i => EWLaunchContract sp.params i.bases
+
+/-- The observation the source allows on input `i`, with the entry states `init`. -/
+def ewObsAt (sp : EWSpec) (init : EWIn → Isa.cdna5.State cfg) (i : EWIn) : Obs :=
+  srcObs sp.params i.bases (init i).cu.mem.vm.mem.get
+    (memD sp i.ptrs i.bufs (bufOf (outWords sp i.bufs i.args)))
+
+/-- **The TV3 content over a family of entry states** `init` (no code object): the contract is
+satisfiable, and on every input of the contract the source runs (`EWTV3`'s source part), the
+source buffers are the bytes of `init i`, and the machine from `init i` halts with the output
+bytes and the frame of `EWTV3`. -/
+def TV3At (D : Definition) (dl : DataLayout) (sp : EWSpec) (init : EWIn → Isa.cdna5.State cfg) :
+    Prop :=
+  (∃ bases, EWLaunchContract sp.params bases) ∧
+  ∀ i : EWIn, ewC sp i →
+    (∀ order : List Nat, order.Perm (List.range 32) →
+      SeqRun D dl sp i.ptrs i.bufs i.args order (bufOf (i.bufs sp.out))
+        (bufOf (outWords sp i.bufs i.args))) ∧
+    (∀ k, isPtrAt sp.params k = true → ∀ n < 128,
+      (bufOf (i.bufs k))[n]? = some (ofBits ((init i).cu.mem.vm.mem.get (i.bases k + n)))) ∧
+    ∀ inp : Inputs, (∀ k, inp.releases k = []) →
+      ∃ v, Reach (mstep cfg Table.forms5 inp) noExit (init i) (.halt v) ∧
+        (∀ o, Reach (mstep cfg Table.forms5 inp) noExit (init i) o → o.Done → o = .halt v) ∧
+        (∀ n < 128, (bufOf (outWords sp i.bufs i.args))[n]? =
+          some (ofBits (v.cu.mem.vm.mem.get (i.bases sp.out + n)))) ∧
+        (∀ x, x < i.bases sp.out ∨ i.bases sp.out + 128 ≤ x →
+          v.cu.mem.vm.mem.get x = (init i).cu.mem.vm.mem.get x)
+
+/-- The family form of the statement at the entry: for every family of entry states `init`
+that meet the entry assumption at the addresses `b` on the inputs of the contract. -/
+theorem _root_.RjLLVM.Gen.EWTV3E.toAt {D : Definition} {dl : DataLayout} {sp : EWSpec}
+    {body : Array (BitVec 32)} (h : EWTV3E D dl sp body) {b : EWIn → Nat}
+    {init : EWIn → Isa.cdna5.State cfg}
+    (hE : ∀ i, ewC sp i → AbiEntry (ewText body) sp.params i.bases i.bufs i.args (b i) (init i)) :
+    TV3At D dl sp init :=
+  ⟨h.1, fun i hi => h.2 i.bases i.bufs i.args (b i) (init i) hi (hE i hi)⟩
+
+end At
+
 section EW
 
 variable {D : Definition} {dl : DataLayout} {B : ByteArray} {name : String} {sp : EWSpec}
   {body : Array (BitVec 32)} {F : ObjFacts B name sp.params body}
+
+/-- The launched states of `F`. -/
+abbrev stF (F : ObjFacts B name sp.params body) (i : EWIn) : Isa.cdna5.State cfg :=
+  stR F i.bases i.bufs i.args
 
 /-- The launch image of input `i`: the bytes the source does not own. -/
 abbrev envOf (F : ObjFacts B name sp.params body) (i : EWIn) : Nat → BitVec 8 :=
@@ -373,25 +430,31 @@ abbrev envOf (F : ObjFacts B name sp.params body) (i : EWIn) : Nat → BitVec 8 
 /-- The projected source of `D`, with the launch image of `F` outside the buffers. -/
 abbrev ewSrc (D : Definition) (dl : DataLayout) (sp : EWSpec)
     (F : ObjFacts B name sp.params body) : Sys EWIn (EWIn × SrcSt) Obs :=
-  srcSys D dl sp (envOf F)
+  ewSrcAt D dl sp (stF F)
 
 /-- The synchronous target launched by `F`, in the environment model `NoExternalReleases`. -/
 abbrev ewTgt (F : ObjFacts B name sp.params body) :
     Sys EWIn (Inputs × Isa.cdna5.State cfg) Obs :=
-  tgtSys (fun i => stR F i.bases i.bufs i.args) NoExternalReleases
-
-/-- The contract of `F`'s parameters. -/
-abbrev ewC (sp : EWSpec) : EWIn → Prop := fun i => EWLaunchContract sp.params i.bases
+  ewTgtAt (stF F)
 
 /-- The observation the source allows on input `i`. -/
-def ewObs (sp : EWSpec) (F : ObjFacts B name sp.params body) (i : EWIn) : Obs :=
-  srcObs sp.params i.bases (envOf F i) (memD sp i.ptrs i.bufs (bufOf (outWords sp i.bufs i.args)))
+abbrev ewObs (sp : EWSpec) (F : ObjFacts B name sp.params body) (i : EWIn) : Obs :=
+  ewObsAt sp (stF F) i
+
+/-- The launched states meet the entry assumption on the contract. -/
+theorem stF_abiEntry (F : ObjFacts B name sp.params body) {i : EWIn} (hi : ewC sp i) :
+    AbiEntry (ewText body) sp.params i.bases i.bufs i.args (ewCodeBase + F.entryVaddr) (stF F i) :=
+  ew_launch_abiEntry F i.bufs i.args hi
+
+/-- The TV3 content of an `EWTV3` instance over the launched states. -/
+theorem _root_.RjLLVM.Gen.EWTV3.toAt (h : EWTV3 D dl B name sp F) : TV3At D dl sp (stF F) :=
+  ⟨h.1, fun i hi => let ⟨hs, hin, _, ht⟩ := h.2 i.bases i.bufs i.args hi; ⟨hs, hin, ht⟩⟩
 
 end EW
 
 end RjLLVM.Refinement.TV3
 
-namespace RjLLVM.Gen.EWTV3
+namespace RjLLVM.Refinement.TV3.TV3At
 
 open LeanNanoLlvm.AST (Definition DataLayout)
 open LeanNanoLlvm.Semantics (MemByte MemoryState Config RegisterValue)
@@ -407,19 +470,18 @@ attribute [local instance high] RjLLVM.ISA.fillRegs
 set_option hygiene false in
 local notation "cfg" => @WaveConfig.gfx1250R RjLLVM.ISA.fillRegs
 
-variable {D : Definition} {dl : DataLayout} {B : ByteArray} {name : String} {sp : EWSpec}
-  {body : Array (BitVec 32)} {F : ObjFacts B name sp.params body}
-  (h : EWTV3 D dl B name sp F) (hout : isPtrAt sp.params sp.out = true)
+variable {D : Definition} {dl : DataLayout} {sp : EWSpec} {init : EWIn → Isa.cdna5.State cfg}
+  (h : TV3At D dl sp init) (hout : isPtrAt sp.params sp.out = true)
 include h hout
 
 /-- **The source behaviour is a singleton.** On every input of the contract, the projected
-source allows exactly `done (ewObs sp F i)`: every order of the work-items is a `DetPath` to the
+source allows exactly `done (ewObsAt sp init i)`: every order of the work-items is a `DetPath` to the
 end with the output `bufOf (outWords …)`. -/
 theorem src_beh_iff {i : EWIn} (hi : ewC sp i) (r : Refinement.Result TV3.Obs) :
-    (ewSrc D dl sp F).beh i r ↔ r = .done (ewObs sp F i) := by
-  have hseq := (h.2 i.bases i.bufs i.args hi).1
+    (ewSrcAt D dl sp init).beh i r ↔ r = .done (ewObsAt sp init i) := by
+  have hseq := (h.2 i hi).1
   have hpath : ∀ order, order.Perm (List.range 32) →
-      ∃ K, DetPath (ewSrc D dl sp F).step (ewSrc D dl sp F).final
+      ∃ K, DetPath (ewSrcAt D dl sp init).step (ewSrcAt D dl sp init).final
         (i, .between [] (bufOf (outWords sp i.bufs i.args))) K
         (i, .between order (bufOf (i.bufs sp.out))) := fun order hp => by
     obtain ⟨K, hK⟩ := seqRun_detPath hout i (hseq order hp)
@@ -434,30 +496,30 @@ theorem src_beh_iff {i : EWIn} (hi : ewC sp i) (r : Refinement.Result TV3.Obs) :
     exact ⟨_, ⟨List.range 32, List.Perm.refl _, rfl⟩, (hK.runResult_iff _).2 rfl⟩
 
 /-- **The source is defined** on the contract: one behaviour, a normal completion. -/
-theorem src_defined : SourceDefined (ewC sp) (ewSrc D dl sp F).beh := fun _ hi =>
+theorem src_defined : SourceDefined (ewC sp) (ewSrcAt D dl sp init).beh := fun _ hi =>
   ⟨⟨_, (src_beh_iff h hout hi _).2 rfl⟩, fun r hr => ⟨_, (src_beh_iff h hout hi r).1 hr⟩⟩
 
 /-- **The launched machine halts on a `DetPath`** in every environment of the model, and the
-observation of the halt is `ewObs sp F i` (`obs_eq`, from the output bytes, the frame and the
+observation of the halt is `ewObsAt sp init i` (`obs_eq`, from the output bytes, the frame and the
 input bytes of `EWTV3`). -/
 theorem tgt_detPath {i : EWIn} (hi : ewC sp i) {inp : Inputs} (hrel : NoExternalReleases inp) :
     ∃ f n v, DetPath (nextRel (mstep cfg Table.forms5 inp))
-        (fun t => ∃ u, mstep cfg Table.forms5 inp t = .halt u) f n (stR F i.bases i.bufs i.args) ∧
+        (fun t => ∃ u, mstep cfg Table.forms5 inp t = .halt u) f n (init i) ∧
       mstep cfg Table.forms5 inp f = .halt v ∧
-      tgtObs v.cu.mem.vm.mem.get = ewObs sp F i := by
-  obtain ⟨-, hin, -, htgt⟩ := h.2 i.bases i.bufs i.args hi
+      tgtObs v.cu.mem.vm.mem.get = ewObsAt sp init i := by
+  obtain ⟨-, hin, htgt⟩ := h.2 i hi
   obtain ⟨v, hrun, -, hbytes, hframe⟩ := htgt inp hrel
   obtain ⟨f, n, hp, hf⟩ := isa_detPath_halt hrun
   exact ⟨f, n, v, hp, hf, obs_eq hout hi hin hbytes hframe⟩
 
 /-- **The target behaviour is a singleton.** On every input of the contract, every run of the
 synchronous target from the launched state, in every environment of the model, completes with
-the observation `ewObs sp F i`; there is a run. -/
+the observation `ewObsAt sp init i`; there is a run. -/
 theorem tgt_beh_iff {i : EWIn} (hi : ewC sp i) (r : Refinement.Result TV3.Obs) :
-    (ewTgt F).beh i r ↔ r = .done (ewObs sp F i) := by
+    (ewTgtAt init).beh i r ↔ r = .done (ewObsAt sp init i) := by
   have hpath : ∀ inp, NoExternalReleases inp → ∃ f n,
-      DetPath (ewTgt F).step (ewTgt F).final (inp, f) n (inp, stR F i.bases i.bufs i.args) ∧
-        (ewTgt F).obs (inp, f) = ewObs sp F i := fun inp hrel => by
+      DetPath (ewTgtAt init).step (ewTgtAt init).final (inp, f) n (inp, init i) ∧
+        (ewTgtAt init).obs (inp, f) = ewObsAt sp init i := fun inp hrel => by
     obtain ⟨f, n, v, hp, hf, he⟩ := tgt_detPath h hout hi hrel
     refine ⟨f, n, detPath_fib (step := fun inp s t => mstep cfg Table.forms5 inp s = .next t)
       (final := fun inp t => ∃ u, mstep cfg Table.forms5 inp t = .halt u) hp, ?_⟩
@@ -478,9 +540,9 @@ theorem tgt_beh_iff {i : EWIn} (hi : ewC sp i) (r : Refinement.Result TV3.Obs) :
 /-- **`EWTV3.sync_refines_projected`.** The synchronous target refines the projected source over
 the common observation, on the inputs of the contract. Both behaviours are the singleton of
 `ewObs` (`src_beh_iff`, `tgt_beh_iff`); the inclusion is `singleton_refines_of_eq`. -/
-theorem sync_refines_projected : Refines (ewC sp) (ewSrc D dl sp F).beh (ewTgt F).beh := by
-  have hsing : Refines (ewC sp) (Beh.singleton fun i => Refinement.Result.done (ewObs sp F i))
-      (Beh.singleton fun i => Refinement.Result.done (ewObs sp F i)) :=
+theorem sync_refines_projected : Refines (ewC sp) (ewSrcAt D dl sp init).beh (ewTgtAt init).beh := by
+  have hsing : Refines (ewC sp) (Beh.singleton fun i => Refinement.Result.done (ewObsAt sp init i))
+      (Beh.singleton fun i => Refinement.Result.done (ewObsAt sp init i)) :=
     singleton_refines_of_eq fun _ _ => rfl
   intro i hi r hr
   exact (src_beh_iff h hout hi r).2 (hsing i hi r ((tgt_beh_iff h hout hi r).1 hr))
@@ -488,18 +550,18 @@ theorem sync_refines_projected : Refines (ewC sp) (ewSrc D dl sp F).beh (ewTgt F
 /-- **Termination of the target.** In every environment of the model, from the launched state:
 no infinite run; no reachable stuck state (no stall, fault, error, model gap, or halt with a
 state other than `v`); every maximal run ends, after exactly `n` steps, in the state `f` whose
-step is `.halt v`; and the observation of `v` is `ewObs sp F i`. -/
+step is `.halt v`; and the observation of `v` is `ewObsAt sp init i`. -/
 theorem tgt_terminates {i : EWIn} (hi : ewC sp i) {inp : Inputs} (hrel : NoExternalReleases inp) :
     ∃ f n v, mstep cfg Table.forms5 inp f = .halt v ∧
-      ¬ InfiniteRun (nextRel (mstep cfg Table.forms5 inp)) (stR F i.bases i.bufs i.args) ∧
-      (∀ u, Reachable (nextRel (mstep cfg Table.forms5 inp)) (stR F i.bases i.bufs i.args) u →
+      ¬ InfiniteRun (nextRel (mstep cfg Table.forms5 inp)) (init i) ∧
+      (∀ u, Reachable (nextRel (mstep cfg Table.forms5 inp)) (init i) u →
         ¬ Stuck (nextRel (mstep cfg Table.forms5 inp)) (haltsTo (mstep cfg Table.forms5 inp) v) u) ∧
-      (∀ k u, MaximalRun (nextRel (mstep cfg Table.forms5 inp)) (stR F i.bases i.bufs i.args) k u →
+      (∀ k u, MaximalRun (nextRel (mstep cfg Table.forms5 inp)) (init i) k u →
         u = f ∧ k = n) ∧
       AllRunsComplete (nextRel (mstep cfg Table.forms5 inp)) (haltsTo (mstep cfg Table.forms5 inp) v)
-        (stR F i.bases i.bufs i.args) ∧
-      tgtObs v.cu.mem.vm.mem.get = ewObs sp F i := by
-  obtain ⟨-, hin, -, htgt⟩ := h.2 i.bases i.bufs i.args hi
+        (init i) ∧
+      tgtObs v.cu.mem.vm.mem.get = ewObsAt sp init i := by
+  obtain ⟨-, hin, htgt⟩ := h.2 i hi
   obtain ⟨v, hrun, -, hbytes, hframe⟩ := htgt inp hrel
   obtain ⟨f, n, hp⟩ := isa_detPath_of_reach_halt hrun
   exact ⟨f, n, v, hp.final_f, hp.not_infiniteRun, fun u hu => hp.not_stuck hu,
@@ -511,15 +573,15 @@ other return value, no other memory), and every run ends in the end of the order
 output `bufOf (outWords …)`. Each work-item's call is a `DetPath` of `llvmRel`
 (`llvm_detPath_of_detHalts`). -/
 theorem src_terminates {i : EWIn} (hi : ewC sp i) {s : EWIn × SrcSt}
-    (hs : (ewSrc D dl sp F).init i s) :
-    ¬ InfiniteRun (ewSrc D dl sp F).step s ∧
-    (∀ u, Reachable (ewSrc D dl sp F).step s u → ¬ Stuck (ewSrc D dl sp F).step
-      (ewSrc D dl sp F).final u) ∧
-    AllRunsComplete (ewSrc D dl sp F).step (ewSrc D dl sp F).final s ∧
-    (∀ u, Reachable (ewSrc D dl sp F).step s u → (ewSrc D dl sp F).final u →
+    (hs : (ewSrcAt D dl sp init).init i s) :
+    ¬ InfiniteRun (ewSrcAt D dl sp init).step s ∧
+    (∀ u, Reachable (ewSrcAt D dl sp init).step s u → ¬ Stuck (ewSrcAt D dl sp init).step
+      (ewSrcAt D dl sp init).final u) ∧
+    AllRunsComplete (ewSrcAt D dl sp init).step (ewSrcAt D dl sp init).final s ∧
+    (∀ u, Reachable (ewSrcAt D dl sp init).step s u → (ewSrcAt D dl sp init).final u →
       u = (i, .between [] (bufOf (outWords sp i.bufs i.args)))) := by
   obtain ⟨order, hp, rfl⟩ := hs
-  obtain ⟨K, hK⟩ := seqRun_detPath hout i ((h.2 i.bases i.bufs i.args hi).1 order hp)
+  obtain ⟨K, hK⟩ := seqRun_detPath hout i ((h.2 i hi).1 order hp)
   have hK' := detPath_fib (final := fun _ s => srcFinal s) hK
   exact ⟨hK'.not_infiniteRun, fun u hu => hK'.not_stuck hu, hK'.allRunsComplete,
     fun u hu hf => hK'.reachable_final_eq hu hf⟩
@@ -527,8 +589,8 @@ theorem src_terminates {i : EWIn} (hi : ewC sp i) {s : EWIn × SrcSt}
 /-- **`Strict` against the projected source**: source defined, target non-empty, all target runs
 complete, refinement; on the contract of `EWTV3`. -/
 theorem strict_projected :
-    Strict (ewContract sp.params h.1) (ewSrc D dl sp F).beh (ewTgt F) := by
-  refine Strict.of_detPath (src_defined h hout) (fun i _ => ⟨({}, stR F i.bases i.bufs i.args),
+    Strict (ewContract sp.params h.1) (ewSrcAt D dl sp init).beh (ewTgtAt init) := by
+  refine Strict.of_detPath (src_defined h hout) (fun i _ => ⟨({}, init i),
     fun _ => rfl, rfl⟩) ?_
   rintro i hi ⟨inp, s⟩ ⟨hrel, hs⟩
   simp only at hs
@@ -542,8 +604,83 @@ theorem strict_projected :
 
 /-- **`Strict` against the full source module**, from the hypothesis bundle of PR 03. -/
 theorem strict_full {Full : Beh EWIn (Refinement.Result TV3.Obs)}
+    (hF : SourceFidelity (ewC sp) (ewSrcAt D dl sp init).beh Full) :
+    Strict (ewContract sp.params h.1) Full (ewTgtAt init) :=
+  (strict_projected h hout).toFull hF
+
+end RjLLVM.Refinement.TV3.TV3At
+
+namespace RjLLVM.Gen.EWTV3
+
+open LeanNanoLlvm.AST (Definition DataLayout)
+open RjIsa RjIsa.Launch RjIsa.Machine RjIsa.Exec RjIsa.Mem RjIsa.Logic RjIsa.Logic.Cdna5
+open RjIsa.Logic.Cdna5.Lift (mstep noExit)
+open RjLLVM.Gen RjLLVM.Gen.Source RjLLVM.Refinement RjLLVM.Refinement.TV3
+open RjLLVM.LLVM.Add3K (bufOf)
+
+set_option warn.classDefReducibility false
+attribute [local instance high] RjLLVM.ISA.fillRegs
+
+set_option hygiene false in
+local notation "cfg" => @WaveConfig.gfx1250R RjLLVM.ISA.fillRegs
+
+/-! The theorems of `TV3At` at the launched states of an `EWTV3` instance. -/
+
+variable {D : Definition} {dl : DataLayout} {B : ByteArray} {name : String} {sp : EWSpec}
+  {body : Array (BitVec 32)} {F : ObjFacts B name sp.params body}
+  (h : EWTV3 D dl B name sp F) (hout : isPtrAt sp.params sp.out = true)
+include h hout
+
+theorem src_beh_iff {i : EWIn} (hi : ewC sp i) (r : Refinement.Result TV3.Obs) :
+    (ewSrc D dl sp F).beh i r ↔ r = .done (ewObs sp F i) :=
+  h.toAt.src_beh_iff hout hi r
+
+theorem src_defined : SourceDefined (ewC sp) (ewSrc D dl sp F).beh :=
+  h.toAt.src_defined hout
+
+theorem tgt_detPath {i : EWIn} (hi : ewC sp i) {inp : Inputs} (hrel : NoExternalReleases inp) :
+    ∃ f n v, DetPath (nextRel (mstep cfg Table.forms5 inp))
+        (fun t => ∃ u, mstep cfg Table.forms5 inp t = .halt u) f n (stR F i.bases i.bufs i.args) ∧
+      mstep cfg Table.forms5 inp f = .halt v ∧
+      tgtObs v.cu.mem.vm.mem.get = ewObs sp F i :=
+  h.toAt.tgt_detPath hout hi hrel
+
+theorem tgt_beh_iff {i : EWIn} (hi : ewC sp i) (r : Refinement.Result TV3.Obs) :
+    (ewTgt F).beh i r ↔ r = .done (ewObs sp F i) :=
+  h.toAt.tgt_beh_iff hout hi r
+
+theorem sync_refines_projected : Refines (ewC sp) (ewSrc D dl sp F).beh (ewTgt F).beh :=
+  h.toAt.sync_refines_projected hout
+
+theorem tgt_terminates {i : EWIn} (hi : ewC sp i) {inp : Inputs} (hrel : NoExternalReleases inp) :
+    ∃ f n v, mstep cfg Table.forms5 inp f = .halt v ∧
+      ¬ InfiniteRun (nextRel (mstep cfg Table.forms5 inp)) (stR F i.bases i.bufs i.args) ∧
+      (∀ u, Reachable (nextRel (mstep cfg Table.forms5 inp)) (stR F i.bases i.bufs i.args) u →
+        ¬ Stuck (nextRel (mstep cfg Table.forms5 inp)) (haltsTo (mstep cfg Table.forms5 inp) v) u) ∧
+      (∀ k u, MaximalRun (nextRel (mstep cfg Table.forms5 inp)) (stR F i.bases i.bufs i.args) k u →
+        u = f ∧ k = n) ∧
+      AllRunsComplete (nextRel (mstep cfg Table.forms5 inp)) (haltsTo (mstep cfg Table.forms5 inp) v)
+        (stR F i.bases i.bufs i.args) ∧
+      tgtObs v.cu.mem.vm.mem.get = ewObs sp F i :=
+  h.toAt.tgt_terminates hout hi hrel
+
+theorem src_terminates {i : EWIn} (hi : ewC sp i) {s : EWIn × SrcSt}
+    (hs : (ewSrc D dl sp F).init i s) :
+    ¬ InfiniteRun (ewSrc D dl sp F).step s ∧
+    (∀ u, Reachable (ewSrc D dl sp F).step s u → ¬ Stuck (ewSrc D dl sp F).step
+      (ewSrc D dl sp F).final u) ∧
+    AllRunsComplete (ewSrc D dl sp F).step (ewSrc D dl sp F).final s ∧
+    (∀ u, Reachable (ewSrc D dl sp F).step s u → (ewSrc D dl sp F).final u →
+      u = (i, .between [] (bufOf (outWords sp i.bufs i.args)))) :=
+  h.toAt.src_terminates hout hi hs
+
+theorem strict_projected :
+    Strict (ewContract sp.params h.1) (ewSrc D dl sp F).beh (ewTgt F) :=
+  h.toAt.strict_projected hout
+
+theorem strict_full {Full : Beh EWIn (Refinement.Result TV3.Obs)}
     (hF : SourceFidelity (ewC sp) (ewSrc D dl sp F).beh Full) :
     Strict (ewContract sp.params h.1) Full (ewTgt F) :=
-  (strict_projected h hout).toFull hF
+  h.toAt.strict_full hout hF
 
 end RjLLVM.Gen.EWTV3

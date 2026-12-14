@@ -1,10 +1,8 @@
 import RjLLVMTest.Add3
 import RjLLVMTest.Add3Flags
-import RjLLVMTest.Async
 import RjLLVMTest.CheckedModule
-import RjLLVMTest.CheckedSync
 import RjLLVMTest.JointImport
 import RjLLVMTest.Poison
 import RjLLVMTest.Refinement
-import RjLLVMTest.StrictTV3
+import RjLLVMTest.StrictAsm
 import RjLLVMTest.Timing
