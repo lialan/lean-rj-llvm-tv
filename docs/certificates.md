@@ -233,7 +233,7 @@ writes and builds these modules under `--out`. There is no ELF module (no `Hsaco
 | Module | Written by | What the kernel checks |
 |---|---|---|
 | `gen/RjTV/Gen/Src.lean` | `rjtv` (`RjLLVMCli.Gen.srcText`) | `srcAnalyze defn dl = some spec` |
-| `gen/RjTV/Gen/Code.lean` | `rjtv` (`RjLLVMCli.Asm.codeText`) | the words `code`, the body `body`, the parameters |
+| `gen/RjTV/Gen/Code.lean` | `rjtv` (`RjLLVMCli.codeText`, `RjLLVMCli/Asm.lean`) | the words `code`, the body `body`, the parameters |
 | `gen/RjTV/Gen/Tgt.lean` | `rjtv` (`tgtAsmText`) | `tgtAnalyze params body = some result`, one fact per instruction |
 | `gen/RjTV/Gen/Join.lean` | `rjtv` (`joinText`) | the join checks, `code = ewText body`, the size bounds of `abiEntry_sat`; `tv3 : EWTV3E ...` from `ew_tv3_entry` |
 | `gen/RjTV/Gen/Strict.lean` | `rjtv` (`strictAsmText`) | `strict : StrictAsm ⟨src, defn, dl⟩ Code.code "K" <descriptor> <profile> ModelVersion.current` |

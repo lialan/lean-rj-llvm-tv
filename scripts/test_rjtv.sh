@@ -13,7 +13,8 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 export PATH="$HOME/.elan/bin:$PATH"
 
-lake build rjtv >/dev/null || { echo "FAIL: lake build rjtv"; exit 1; }
+# rjtv runs rjdiff for counterexamples: build both.
+lake build rjtv rjdiff >/dev/null || { echo "FAIL: lake build rjtv rjdiff"; exit 1; }
 rjtv="$root/.lake/build/bin/rjtv"
 
 tmp="$(mktemp -d)"
