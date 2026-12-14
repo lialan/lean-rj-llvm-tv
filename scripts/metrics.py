@@ -78,8 +78,8 @@ def main():
     for kernel, fx, contract, extra in CERTS:
         tag = os.path.basename(fx)
         out = os.path.join(logs, "cert-" + tag)
-        cmd = ["lake", "exe", "rjtv", "prove", "--source", fx + "/input.ll", "--target",
-               fx + "/kernel.hsaco", "--kernel", kernel, "--contract", contract, "--out", out] + extra
+        cmd = ["lake", "exe", "rjtv", "prove", "--source", fx + "/input.ll", "--asm",
+               fx + "/kernel.s", "--kernel", kernel, "--contract", contract, "--out", out] + extra
         rc, wall, peak, _ = run(cmd, os.path.join(logs, "prove-" + tag + ".log"))
         e = {"kernel": kernel, "fixture": fx, "exit": rc, "verdict": VERDICTS.get(rc, "?"),
              "wall_s": round(wall, 1), "peak_kib": peak}

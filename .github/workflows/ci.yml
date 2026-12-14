@@ -4,8 +4,9 @@ name: CI
 #
 # * `full` runs when the repository variable RJTV_FULL_RUNNER names the labels of a runner with at
 #   least 64 GB of memory, as a JSON string or array (now `["self-hosted", "rjtv-64g"]`: the
-#   runner `nod-rjtv`, user `ghrunner`). The kernel checks of the code object parses need 25 to
-#   63 GB (docs/support.md, "Memory needed to check the proofs"). It runs the upstream checks,
+#   runner `nod-rjtv`, user `ghrunner`). The ELF path is frozen (library RjLLVMElf, not built);
+#   the default targets need at most about 25 GB per module (docs/support.md, "Memory needed to
+#   check the proofs"). It runs the upstream checks,
 #   builds everything, runs every test with the proofs, tvlint, records build/metrics.json, and
 #   runs the regression matrix (scripts/matrix.sh: build/matrix.md, build/matrix.json).
 #   The workspace and its .lake stay between runs, so a push rebuilds only what changed.
@@ -91,11 +92,15 @@ jobs:
       # 21 GB at once and exhausted memory. The runner service has MemoryMax 180 GB (systemd
       # drop-in on nod-rjtv); the jobs below use at most RJTV_MEM_GB of it.
       RJTV_MEM_GB: "150"
-      # scripts/build_tiered.sh: ELF-parse modules RJTV_MEM_GB / 64 at a time, body-fact and
-      # instance modules RJTV_MEM_GB / 26 at a time, every other module with RJTV_THREADS.
+      # scripts/build_tiered.sh: body-fact and instance modules RJTV_MEM_GB / 26 at a time, every
+      # other module with RJTV_THREADS. The frozen ELF library RjLLVMElf (the ELF-parse modules)
+      # is not built (RJTV_ELF=1 builds it).
       RJTV_THREADS: "50"
-      # scripts/matrix.sh: one generated certificate needs up to about 50 GB.
-      RJTV_MATRIX_JOBS: "3"
+      # scripts/matrix.sh: one generated certificate needs up to about 6 GB (the assembly path; no
+      # ELF parse).
+      RJTV_MATRIX_JOBS: "12"
+      # `rjtv prove --asm`: the pinned llvm-mc (scripts/llvm-mc.pin) of the fixtures' toolchain.
+      RJTV_LLVM_MC: /home/nod/llvm-project/build/bin/llvm-mc
     steps:
       - uses: actions/checkout@v4
         with:

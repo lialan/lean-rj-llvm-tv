@@ -4,6 +4,10 @@
 #
 # Each case runs `rjtv` and checks the exit code (0 VERIFIED, 1 COUNTEREXAMPLE, 2 UNKNOWN,
 # 3 INVALID INPUT) and, where it matters, the reason kind in result.json.
+#
+# `rjtv prove` takes the machine code as `--asm kernel.s` (assembled by the pinned llvm-mc) or as
+# `--target kernel.hsaco` (the words of the kernel symbol, read without proof). The certificate
+# is a `StrictAsm` theorem about the instruction words (format 3).
 set -u
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
@@ -42,6 +46,14 @@ expect() {
 
 fill=fixtures/fill_i32
 add3=fixtures/add3_i32
+# The pinned llvm-mc (scripts/llvm-mc.pin; RJTV_LLVM_MC or LLVM_BIN). Without it the --asm cases
+# that assemble are skipped, and the proof cases fail.
+if python3 -I scripts/asm_words.py --asm "$fill/kernel.s" --kernel fill_i32 >/dev/null 2>"$tmp/mc.log"; then
+  have_mc=1
+else
+  have_mc=0
+  echo "note: no pinned llvm-mc ($(head -n 1 "$tmp/mc.log")): the --asm cases are skipped"
+fi
 add3o0=fixtures/add3_i32_O0
 
 # (a) A kernel that is not in the registry: the add3_fn code object has the symbol `add3`.
@@ -69,13 +81,46 @@ expect b_corrupt_target 2 unsupportedTarget "$tmp/b" prove \
 # (c) An empty contract.
 echo '{}' >"$tmp/empty.json"
 expect c_empty_contract 3 contractUnsat "$tmp/c" prove \
-  --source "$fill/input.ll" --target "$fill/kernel.hsaco" --kernel fill_i32 \
+  --source "$fill/input.ll" --asm "$fill/kernel.s" --kernel fill_i32 \
   --contract "$tmp/empty.json" --out "$tmp/c"
 
 # (d) A contract for another kernel.
 expect d_wrong_kernel 3 mismatch "$tmp/d" prove \
-  --source "$fill/input.ll" --target "$fill/kernel.hsaco" --kernel fill_i32 \
+  --source "$fill/input.ll" --asm "$fill/kernel.s" --kernel fill_i32 \
   --contract contracts/add3_32.json --out "$tmp/d"
+
+# (l) The machine-code input (RjLLVMCli.Asm). Exactly one of --asm and --target.
+expect l_both_inputs 3 - - prove --source "$fill/input.ll" --asm "$fill/kernel.s" \
+  --target "$fill/kernel.hsaco" --kernel fill_i32 --contract contracts/fill32.json --out "$tmp/l1"
+expect l_no_input 3 - - prove --source "$fill/input.ll" --kernel fill_i32 \
+  --contract contracts/fill32.json --out "$tmp/l2"
+if [ "$have_mc" = 1 ]; then
+# An assembly file without s_endpgm at the end of the kernel: not of the class (the common
+# prologue, a body, s_endpgm). With --asm there is no code object, so rjdiff does not run: UNKNOWN.
+python3 - "$fill/kernel.s" "$tmp/no_endpgm.s" <<'EOF'
+import sys
+s = open(sys.argv[1]).read()
+assert s.count("\ts_endpgm\n") == 1
+open(sys.argv[2], "w").write(s.replace("\ts_endpgm\n", "", 1))
+EOF
+expect l_asm_no_endpgm 2 unsupportedTarget "$tmp/l3" prove \
+  --source "$fill/input.ll" --asm "$tmp/no_endpgm.s" --kernel fill_i32 \
+  --contract contracts/fill32.json --out "$tmp/l3"
+# An assembly file that llvm-mc rejects: UNKNOWN unsupportedTarget, with the assembler's message.
+printf 'fill_i32:\n\tnot_an_instruction v0\n' >"$tmp/bad.s"
+expect l_asm_rejected 2 unsupportedTarget "$tmp/l4" prove \
+  --source "$fill/input.ll" --asm "$tmp/bad.s" --kernel fill_i32 \
+  --contract contracts/fill32.json --out "$tmp/l4"
+# The same kernel in kernel.s (llvm-mc) and in kernel.hsaco (the symbol's bytes): the same words.
+words() { python3 -I scripts/asm_words.py "$@" | python3 -c 'import json,sys; print(json.load(sys.stdin)["words"])'; }
+for fx in fill_i32:fill_i32 add3_i32:add3_i32 add3_i32_O0:add3_i32 xorsub_i32:xorsub_i32; do
+  d="fixtures/${fx%%:*}"
+  a="$(words --asm "$d/kernel.s" --kernel "${fx##*:}")"
+  h="$(words --hsaco "$d/kernel.hsaco" --kernel "${fx##*:}")"
+  if [ -n "$a" ] && [ "$a" = "$h" ]; then echo "ok   l_same_words_${fx%%:*}"
+  else echo "FAIL l_same_words_${fx%%:*}: the words of kernel.s and kernel.hsaco differ"; fails=$((fails + 1)); fi
+done
+fi
 
 # (h) The source gate (RjLLVMCli.Gate, docs/investigations/amdgpu-no-workitem-id-x.md): opt's raw
 # output (input.raw.ll) gives "amdgpu-no-workitem-id-x" to kernels that call
@@ -121,7 +166,8 @@ expect k_cex_prove 1 counterexample "$tmp/k" prove "${cx[@]}" --kernel fill_i32 
 if ! grep -q '"witness_sha256"' "$tmp/k/result.json" || [ ! -f "$tmp/k/rjdiff/input.json" ]; then
   echo "FAIL k_cex_prove: the counterexample has no witness"; fails=$((fails + 1))
 fi
-if ! grep -q '"theorem_type": "StrictTV3 (ll_source% userSource' "$tmp/k/result.json"; then
+if ! grep -q '"theorem_type": "StrictAsm (ll_source% userSource' "$tmp/k/result.json" \
+    || ! grep -q '"format": 3' "$tmp/k/result.json"; then
   echo "FAIL k_cex_prove: result.json has no theorem type"; fails=$((fails + 1))
 fi
 expect k_strict_same 1 - - replay --strict --certificate "$tmp/k" "${cx[@]}"
@@ -139,6 +185,9 @@ expect k_changed_copy 3 - - replay --strict --certificate "$tmp/k2" --source "$f
   --target "$tmp/k_changed.hsaco"
 grep -q "sha256 of the target" "$tmp/k_changed_copy.log" ||
   { echo "FAIL k_changed_copy: the reason is not the sha256"; fails=$((fails + 1)); }
+# The certificate is about --target kernel.hsaco: replay with --asm is INVALID INPUT.
+expect k_wrong_origin 3 - - replay --strict --certificate "$tmp/k" --source "$fill/input.ll" \
+  --asm "$fill/kernel.s"
 # A weakened theorem type: the recorded type and profile say legacy-sync (MODEL_ONLY) instead of
 # checked-sync; or only the type is weakened.
 kedit() { # kedit <dir> <python statement on r>
@@ -239,43 +288,67 @@ if ! cmp -s "$tmp/fill_contract.json" "$tmp/j_extra_decl.log"; then
 fi
 
 # The cases below run Lean on the certificate modules: the registry modules must be built
-# (`lake build`, 40 to 63 GB, docs/support.md), the generated one needs about 25 GB.
+# (`lake build`, the default targets), the generated one needs about 6 GB.
 # RJTV_TEST_NO_PROOF=1 skips them (the GitHub-hosted CI job).
 if [ "${RJTV_TEST_NO_PROOF:-0}" != 1 ]; then
+  if [ "$have_mc" != 1 ]; then echo "FAIL: the proof cases need the pinned llvm-mc"; fails=$((fails + 1)); fi
   # (i) checked-sync and checked-async on the registry: VERIFIED, StrictTV3 of the profile.
   expect i_checked_sync 0 - "$tmp/i1" prove \
-    --source "$fill/input.ll" --target "$fill/kernel.hsaco" --kernel fill_i32 \
+    --source "$fill/input.ll" --asm "$fill/kernel.s" --kernel fill_i32 \
     --contract contracts/fill32.json --out "$tmp/i1" --profile checked-sync
   if ! grep -q '"profile": "checked-sync"' "$tmp/i1/result.json" \
       || ! grep -q '"guarantee": "SYNC_MODEL"' "$tmp/i1/result.json" \
       || ! grep -q 'full_source_defined\|fidelity' "$tmp/i1/result.json" \
-      || ! grep -q '"library_theorem": "RjLLVM.Strict.Examples.FillI32.sync"' "$tmp/i1/result.json"; then
+      || ! grep -q '"library_theorem": "RjLLVM.Strict.AsmExamples.FillI32.sync"' "$tmp/i1/result.json"; then
     echo "FAIL i_checked_sync: result.json lacks the profile, the theorem or the open obligations"
+    fails=$((fails + 1))
+  fi
+  # The trusted components name the entry assumption and the assembler.
+  if ! grep -q 'RjLLVM.Gen.AbiEntry' "$tmp/i1/result.json" \
+      || ! grep -q '"kind": "assembler"' "$tmp/i1/result.json" \
+      || ! grep -q 'the assembler llvm-mc' "$tmp/i1/result.json"; then
+    echo "FAIL i_checked_sync: result.json does not name the entry assumption or the assembler"
     fails=$((fails + 1))
   fi
   grep -q '^    .checkedSync$' "$tmp/i1/Cert.lean" ||
     { echo "FAIL i_checked_sync: Cert.lean does not state .checkedSync"; fails=$((fails + 1)); }
   expect i_checked_sync_strict 0 - - replay --strict --certificate "$tmp/i1" \
-    --source "$fill/input.ll" --target "$fill/kernel.hsaco"
+    --source "$fill/input.ll" --asm "$fill/kernel.s"
+  # Changed words in code.json (and the matching sha256): code.json differs from the words of
+  # kernel.s.
+  cp -r "$tmp/i1" "$tmp/i1c"
+  python3 - "$tmp/i1c/code.json" <<'EOF2'
+import json, sys
+p = sys.argv[1]
+j = json.load(open(p))
+j["words"][-2] ^= 1
+open(p, "w").write(json.dumps(j, separators=(",", ":")) + "\n")
+EOF2
+  kedit "$tmp/i1c" 'import hashlib; r["code"]["sha256"] = hashlib.sha256(open(sys.argv[1].replace("result.json", "code.json"), "rb").read()).hexdigest()'
+  expect i_changed_words 3 certificateMismatch - replay --strict --certificate "$tmp/i1c" \
+    --source "$fill/input.ll" --asm "$fill/kernel.s"
+  grep -q "code.json differs" "$tmp/i_changed_words.log" ||
+    { echo "FAIL i_changed_words: the reason is not code.json"; fails=$((fails + 1)); }
   # A weakened type in Cert.lean (and the matching sha256): the text differs from the one rjtv
   # writes for these inputs and this profile.
   cp -r "$tmp/i1" "$tmp/i1w"
   sed -i 's/^    .checkedSync$/    .legacySync/' "$tmp/i1w/Cert.lean"
   kedit "$tmp/i1w" 'import hashlib; r["inputs"]["certificate"]["sha256"] = hashlib.sha256(open(sys.argv[1].replace("result.json", "Cert.lean"), "rb").read()).hexdigest()'
   expect i_weak_cert 3 certificateMismatch - replay --strict --certificate "$tmp/i1w" \
-    --source "$fill/input.ll" --target "$fill/kernel.hsaco"
+    --source "$fill/input.ll" --asm "$fill/kernel.s"
   grep -q "Cert.lean differs" "$tmp/i_weak_cert.log" ||
     { echo "FAIL i_weak_cert: the reason is not Cert.lean"; fails=$((fails + 1)); }
   expect i_checked_async 0 - "$tmp/i2" prove \
-    --source "$add3o0/input.ll" --target "$add3o0/kernel.hsaco" --kernel add3_i32 \
+    --source "$add3o0/input.ll" --asm "$add3o0/kernel.s" --kernel add3_i32 \
     --contract contracts/add3_32.json --out "$tmp/i2" --profile checked-async
-  grep -q '"library_theorem": "RjLLVM.Strict.Examples.Add3I32O0.async"' "$tmp/i2/result.json" ||
+  grep -q '"library_theorem": "RjLLVM.Strict.AsmExamples.Add3I32O0.async"' "$tmp/i2/result.json" ||
     { echo "FAIL i_checked_async: not the -O0 async theorem"; fails=$((fails + 1)); }
   grep -q 'not derived from lean-rj-isa' "$tmp/i2/result.json" ||
     { echo "FAIL i_checked_async: the report lacks the async boundary"; fails=$((fails + 1)); }
 
   # (f) prove on the real fill fixture: VERIFIED tv3. The case also checks that
   # contracts/fill32.json is the canonical contract of the registry (else: unsupportedSource).
+  # The machine code is the code object: the words of its kernel symbol select the same entry.
   expect f_prove_fill 0 - "$tmp/f" prove \
     --source "$fill/input.ll" --target "$fill/kernel.hsaco" --kernel fill_i32 \
     --contract contracts/fill32.json --out "$tmp/f"
@@ -291,23 +364,23 @@ if [ "${RJTV_TEST_NO_PROOF:-0}" != 1 ]; then
 
   # The same for add3_i32 and contracts/add3_32.json: VERIFIED tv3.
   expect f_prove_add3 0 - "$tmp/f3" prove \
-    --source "$add3/input.ll" --target "$add3/kernel.hsaco" --kernel add3_i32 \
+    --source "$add3/input.ll" --asm "$add3/kernel.s" --kernel add3_i32 \
     --contract contracts/add3_32.json --out "$tmp/f3"
   if ! grep -q '"level": "tv3"' "$tmp/f3/result.json"; then
     echo "FAIL f_prove_add3: result.json does not record level tv3"
     fails=$((fails + 1))
   fi
 
-  # The same for add3_i32 compiled with -O0: the registry entry of the -O0 code object
-  # (RjLLVM.Certificates.Add3KernelO0), selected by the target bytes. VERIFIED tv3.
+  # The same for add3_i32 compiled with -O0: the registry entry of the -O0 words
+  # (RjLLVM.Strict.AsmExamples.Add3I32O0), selected by the instruction words. VERIFIED tv3.
   expect f_prove_add3_O0 0 - "$tmp/f30" prove \
-    --source "$add3o0/input.ll" --target "$add3o0/kernel.hsaco" --kernel add3_i32 \
+    --source "$add3o0/input.ll" --asm "$add3o0/kernel.s" --kernel add3_i32 \
     --contract contracts/add3_32.json --out "$tmp/f30"
   if ! grep -q '"level": "tv3"' "$tmp/f30/result.json"; then
     echo "FAIL f_prove_add3_O0: result.json does not record level tv3"
     fails=$((fails + 1))
   fi
-  if ! grep -q '"library_theorem": "RjLLVM.Strict.Examples.Add3I32O0.legacy"' \
+  if ! grep -q '"library_theorem": "RjLLVM.Strict.AsmExamples.Add3I32O0.async"' \
       "$tmp/f30/result.json"; then
     echo "FAIL f_prove_add3_O0: result.json does not name the -O0 theorem"
     fails=$((fails + 1))
@@ -315,7 +388,7 @@ if [ "${RJTV_TEST_NO_PROOF:-0}" != 1 ]; then
 
   # replay of the -O0 certificate selects the same entry and gives the recorded verdict.
   expect replay_add3_O0 0 - - replay \
-    --certificate "$tmp/f30" --source "$add3o0/input.ll" --target "$add3o0/kernel.hsaco"
+    --certificate "$tmp/f30" --source "$add3o0/input.ll" --asm "$add3o0/kernel.s"
   if ! grep -q "matches the recorded verdict" "$tmp/replay_add3_O0.log"; then
     echo "FAIL replay_add3_O0: the verdict does not match the recorded verdict"
     fails=$((fails + 1))
@@ -336,17 +409,25 @@ if [ "${RJTV_TEST_NO_PROOF:-0}" != 1 ]; then
   fi
 
   # (g) A kernel with no hand-written certificate: rjtv generates the checked-sync certificate
-  # (`RjLLVMCli.Gen`) and the kernel checks it; then the strict replay. About 25 GB and a few
-  # minutes for each of the two runs.
+  # (`RjLLVMCli.Asm`) and the kernel checks it; then the strict replay. About 6 GB and one
+  # minute for each of the two runs.
   xs=fixtures/xorsub_i32
   "$rjtv" contract --source "$xs/input.ll" --kernel xorsub_i32 >"$tmp/xorsub.json"
   expect g_prove_generated 0 - "$tmp/g" prove \
-    --source "$xs/input.ll" --target "$xs/kernel.hsaco" --kernel xorsub_i32 \
+    --source "$xs/input.ll" --asm "$xs/kernel.s" --kernel xorsub_i32 \
     --contract "$tmp/xorsub.json" --out "$tmp/g" --profile checked-sync
   grep -q '"library_theorem": "RjTV.Gen.strict"' "$tmp/g/result.json" ||
-    { echo "FAIL g_prove_generated: not the generated StrictTV3 theorem"; fails=$((fails + 1)); }
+    { echo "FAIL g_prove_generated: not the generated StrictAsm theorem"; fails=$((fails + 1)); }
+  # No ELF module is generated: the source, the words, the body facts, the join, the theorem.
+  for m in Src Code Tgt Join Strict; do
+    [ -f "$tmp/g/gen/RjTV/Gen/$m.lean" ] ||
+      { echo "FAIL g_prove_generated: no gen/RjTV/Gen/$m.lean"; fails=$((fails + 1)); }
+  done
+  if [ -d "$tmp/g/gen/RjTV/Gen/Kernel" ]; then
+    echo "FAIL g_prove_generated: an ELF module was generated"; fails=$((fails + 1))
+  fi
   expect g_replay_generated 0 - - replay --strict \
-    --certificate "$tmp/g" --source "$xs/input.ll" --target "$xs/kernel.hsaco"
+    --certificate "$tmp/g" --source "$xs/input.ll" --asm "$xs/kernel.s"
   if ! grep -q "matches the recorded verdict" "$tmp/g_replay_generated.log"; then
     echo "FAIL g_replay_generated: the verdict does not match the recorded verdict"
     fails=$((fails + 1))

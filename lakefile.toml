@@ -19,7 +19,11 @@ leanOptions = { autoImplicit = false }
 [[lean_lib]]
 name = "RjLLVMTest"
 leanOptions = { autoImplicit = false }
-globs = ["RjLLVMTest", "RjLLVMTest.+"]
+
+# The frozen ELF path (RjLLVMElf.lean): not a default target, not built by CI.
+[[lean_lib]]
+name = "RjLLVMElf"
+leanOptions = { autoImplicit = false }
 
 [[lean_lib]]
 name = "RjLLVMLint"

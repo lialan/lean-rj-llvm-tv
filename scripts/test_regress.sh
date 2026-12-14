@@ -3,8 +3,9 @@
 # Mutation regression suite (docs/regression.md). Run from any directory.
 #
 # It runs `rjdiff` on the fixtures, on mutated code objects (scripts/mutate.py) and on a source
-# with an unsupported intrinsic, and checks the verdicts; it runs `rjtv prove` on every mutant
-# (never VERIFIED); it replays every counterexample with `--input` (the same difference).
+# with an unsupported intrinsic, and checks the verdicts; it runs `rjtv prove --target` on every
+# mutant (never VERIFIED) and `rjtv prove --asm` on mutated assembly files (never VERIFIED); it
+# replays every counterexample with `--input` (the same difference).
 # The mutants are made in a temporary directory and removed at the end.
 set -u
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -107,9 +108,12 @@ replay_case() {
 # <exit> (0 VERIFIED, 1 COUNTEREXAMPLE, 2 UNKNOWN, 3 INVALID INPUT). A mutant that no
 # hand-written certificate binds takes the generated path (`RjLLVMCli.Gen`); a failed analysis or
 # join runs rjdiff, whose counterexample gives exit 1.
+# A <target> that ends in .s is given as --asm (the pinned llvm-mc assembles it).
 prove_case() {
   local name="$1" tgt="$2" src="$3" kernel="$4" con="$5" want="$6"
-  "$rjtv" prove --source "$src" --target "$tgt" --kernel "$kernel" --contract "$con" \
+  local opt=--target
+  case "$tgt" in *.s) opt=--asm ;; esac
+  "$rjtv" prove --source "$src" "$opt" "$tgt" --kernel "$kernel" --contract "$con" \
     --out "$tmp/prove_$name" >"$tmp/prove_$name.log" 2>&1
   local got=$?
   local msg
@@ -237,6 +241,39 @@ done
 prove_case swap_src "$tmp/m/swap_src.hsaco" "$add3/input.ll" add3_i32 "$ac" 1
 if [ "${RJTV_REGRESS_NO_PROOF:-0}" != 1 ]; then
   prove_case swap_ok "$tmp/m/swap_ok.hsaco" "$add3/input.ll" add3_i32 "$ac" 0
+fi
+
+# 6b. rjtv prove --asm on mutated assembly files (one line of kernel.s changed). The certificate
+# is about the words that llvm-mc gives: a wrong mutant is never VERIFIED. There is no code
+# object, so rjdiff does not run: UNKNOWN. The equivalent mutant (the first two operands of
+# v_add3_u32 swapped) is VERIFIED by a generated certificate (about 6 GB and one minute).
+if python3 -I scripts/asm_words.py --asm "$fill/kernel.s" --kernel fill_i32 >/dev/null 2>&1; then
+python3 - "$fill/kernel.s" "$add3/kernel.s" "$tmp/m" <<'EOF'
+import sys
+fill, add3, d = open(sys.argv[1]).read(), open(sys.argv[2]).read(), sys.argv[3]
+def mut(src, name, old, new):
+    assert src.count(old) == 1, (name, old)
+    open(f"{d}/{name}.s", "w").write(src.replace(old, new, 1))
+mut(fill, "asm_store_off4", "global_store_b32 v0, v1, s[0:1] scale_offset",
+    "global_store_b32 v0, v1, s[0:1] offset:4 scale_offset")
+mut(fill, "asm_kernarg_off", "s_load_b96 s[0:2], s[0:1], 0x0 nv", "s_load_b96 s[0:2], s[0:1], 0x4 nv")
+mut(fill, "asm_no_store", "\tglobal_store_b32 v0, v1, s[0:1] scale_offset\n", "")
+mut(fill, "asm_no_endpgm", "\ts_endpgm\n", "")
+mut(fill, "asm_value_reg", "v_mov_b32_e32 v1, s2", "v_mov_b32_e32 v1, s1")
+mut(add3, "asm_swap_src", "v_add3_u32 v1, v2, v1, v3", "v_add3_u32 v1, v2, v2, v3")
+mut(add3, "asm_swap_ok", "v_add3_u32 v1, v2, v1, v3", "v_add3_u32 v1, v1, v2, v3")
+EOF
+for m in asm_store_off4 asm_kernarg_off asm_no_store asm_no_endpgm asm_value_reg; do
+  prove_case "$m" "$tmp/m/$m.s" "$fill/input.ll" fill_i32 "$fc" 2
+done
+prove_case asm_swap_src "$tmp/m/asm_swap_src.s" "$add3/input.ll" add3_i32 "$ac" 2
+if [ "${RJTV_REGRESS_NO_PROOF:-0}" != 1 ]; then
+  prove_case asm_swap_ok "$tmp/m/asm_swap_ok.s" "$add3/input.ll" add3_i32 "$ac" 0
+fi
+elif [ "${RJTV_REGRESS_NO_PROOF:-0}" != 1 ]; then
+  fail asm_mutants "no pinned llvm-mc (scripts/llvm-mc.pin; RJTV_LLVM_MC or LLVM_BIN)"
+else
+  echo "note: no pinned llvm-mc: the --asm mutants are skipped"
 fi
 
 # 7. Replay every counterexample with --input.
