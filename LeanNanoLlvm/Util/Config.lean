@@ -141,6 +141,12 @@ structure SemanticsConfig : Type where
   answer to `llvm.amdgcn.workitem.id.{x,y,z}`. `none` (the default): those intrinsics are not
   executed (a call is a static error, as for any intrinsic without semantics). -/
   workItemId?   : Option (Nat × Nat × Nat) := none
+  /-- Whether the launch environment gives AMDGPU buffer resources their meaning: `true`,
+  `llvm.amdgcn.raw.ptr.buffer.load.i32` and `llvm.amdgcn.raw.ptr.buffer.store.i32` execute with
+  the gfx1250 buffer resource (V#) layout (`Intrinsics/AmdgpuBuffer.lean`). `false` (the
+  default): nothing changes, those intrinsics are not executed (a call is a static error, as for
+  any intrinsic without semantics). -/
+  amdgpuBuffers : Bool := false
 deriving Repr, DecidableEq
 
 namespace SemanticsConfig

@@ -814,6 +814,17 @@ def specLoadOracleCall? (st : MachineState) (m : MemoryState) (fname : String)
     | _ => none
   else none
 
+/-- The AMDGPU buffer intrinsics are not `llvm.speculative.load`. -/
+theorem specLoadOracleCall?_amdgpuBufferLoad (st : MachineState) (m : MemoryState)
+    (argVals : List RegisterValue) :
+    specLoadOracleCall? st m "llvm.amdgcn.raw.ptr.buffer.load.i32" argVals = none := by
+  unfold specLoadOracleCall?; rfl
+
+theorem specLoadOracleCall?_amdgpuBufferStore (st : MachineState) (m : MemoryState)
+    (argVals : List RegisterValue) :
+    specLoadOracleCall? st m "llvm.amdgcn.raw.ptr.buffer.store.i32" argVals = none := by
+  unfold specLoadOracleCall?; rfl
+
 /-- Relational return-value completion (frees frame allocas, applies callee & caller return attrs, pops frame). -/
 inductive StepRet (st : MachineState) (frame : CallFrame) (callers : List CallFrame)
     (retTy : LlvmRetType) (retVal : RegisterValue) (m1 : MemoryState) : Config → Prop where
@@ -882,6 +893,12 @@ def frameDenormalCfg (st : MachineState) (frame : CallFrame) : SemanticsConfig :
   match frame.defn.prototype.vscaleRange? with
   | some r => { cfg with vscaleRange? := some r }
   | none => cfg
+
+/-- The per-function configuration keeps the launch environment's buffer resources. -/
+theorem frameDenormalCfg_amdgpuBuffers (st : MachineState) (frame : CallFrame) :
+    (frameDenormalCfg st frame).amdgpuBuffers = st.config.amdgpuBuffers := by
+  unfold frameDenormalCfg
+  split <;> split <;> split <;> rfl
 
 /--
 Relational small-step execution of a single instruction `instr` (indexed by `Instruction`

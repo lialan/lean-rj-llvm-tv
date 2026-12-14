@@ -7,6 +7,7 @@ import LeanNanoLlvm.Semantics.Intrinsics.Pure
 import LeanNanoLlvm.Semantics.Intrinsics.Libc
 import LeanNanoLlvm.Semantics.Intrinsics.VectorMemory
 import LeanNanoLlvm.Semantics.Intrinsics.Constrained
+import LeanNanoLlvm.Semantics.Intrinsics.AmdgpuBuffer
 
 /-!
 # Intrinsic and libcall dispatch
@@ -90,6 +91,10 @@ def evalNonAllocIntrinsicExec? (dl : DataLayout) (cfg : SemanticsConfig) (mem : 
   else if strHasPrefix name "llvm.experimental.constrained." then
     some ((evalConstrainedIntrinsic dl cfg mem name retTy fmf argVals o).map fun (v, o') => (v, mem, o'))
   else
+    -- AMDGPU buffer intrinsics, only with a launch environment that has buffer resources
+    match evalAmdgpuBuffer? dl cfg mem name retTy argVals o with
+    | some r => some r
+    | none =>
     match evalVecMemRead? dl cfg mem name retTy argVals o argAttrs with
     | some r => some (r.map fun (v, o') => (v, mem, o'))
     | none =>
@@ -170,6 +175,11 @@ theorem evalNonAllocIntrinsicExec?_preserves_wf {dl cfg mem name retTy fmf argVa
               | error e => rw [hc] at h; cases h
               | ok r => rw [hc] at h; cases h; exact hwf
             rw [if_neg hcs] at h
+            cases hab : evalAmdgpuBuffer? dl cfg mem name retTy argVals o with
+            | some r =>
+              rw [hab] at h; cases h; exact evalAmdgpuBuffer?_preserves_wf hwf hab
+            | none =>
+            rw [hab] at h
             cases hvr : evalVecMemRead? dl cfg mem name retTy argVals o argAttrs with
             | some r =>
               rw [hvr] at h
@@ -239,6 +249,11 @@ theorem evalNonAllocIntrinsicExec?_none_indep {dl cfg mem name retTy fmf argVals
   obtain ⟨hc6, h⟩ := ite_some_eq_none h; rw [if_neg hc6]
   obtain ⟨hc7, h⟩ := ite_some_eq_none h; rw [if_neg hc7]
   obtain ⟨hc8, h⟩ := ite_some_eq_none h; rw [if_neg hc8]
+  cases hab : evalAmdgpuBuffer? dl cfg mem name retTy argVals o with
+  | some r => simp [hab] at h
+  | none =>
+  rw [evalAmdgpuBuffer?_none_indep (o' := o') hab]
+  simp only [hab] at h
   cases hvr : evalVecMemRead? dl cfg mem name retTy argVals o argAttrs with
   | some r => simp [hvr] at h
   | none =>
@@ -256,6 +271,41 @@ theorem evalNonAllocIntrinsicExec?_none_indep {dl cfg mem name retTy fmf argVals
         | none =>
           have hp' := evalPureIntrinsicExec?_none_indep (o' := o') hp
           simp [hp']
+
+/-! ### AMDGPU buffer intrinsics
+
+With `cfg.amdgpuBuffers`, a call of `llvm.amdgcn.raw.ptr.buffer.{load,store}.i32` with defined
+operands and `aux = 0` runs `amdgpuBufferLoad` / `amdgpuBufferStore`. Neither name is an
+allocating libcall (`isAllocLibcall_amdgpuBuffer*`) nor `llvm.speculative.load`
+(`specLoadOracleCall?_amdgpuBuffer*` in `Step.lean`), so a `call` reaches this dispatch. -/
+
+theorem isAllocLibcall_amdgpuBufferLoad :
+    isAllocLibcall "llvm.amdgcn.raw.ptr.buffer.load.i32" = false := by decide
+
+theorem isAllocLibcall_amdgpuBufferStore :
+    isAllocLibcall "llvm.amdgcn.raw.ptr.buffer.store.i32" = false := by decide
+
+theorem evalNonAllocIntrinsicExec?_amdgpuBufferLoad (dl : DataLayout) (cfg : SemanticsConfig)
+    (mem : MemoryState) (fmf : FastMathFlags) (p : Pointer) (vo so : BitVec 32)
+    (o : OracleState) (allow : Bool) (attrs : List (List ValueAttr))
+    (hcfg : cfg.amdgpuBuffers = true) :
+    evalNonAllocIntrinsicExec? dl cfg mem "llvm.amdgcn.raw.ptr.buffer.load.i32" (.ret (.int 32)) fmf
+      [.ptr 8 (.value p), .bv 32 (.value vo), .bv 32 (.value so), .bv 32 (.value 0)] o allow attrs =
+      some ((amdgpuBufferLoad dl cfg mem p vo so o).map fun (v, o') => (v, mem, o')) := by
+  unfold evalNonAllocIntrinsicExec?
+  simp (config := { decide := true }) only [ite_false, evalAmdgpuBuffer?_load dl cfg mem o p vo so hcfg]
+
+theorem evalNonAllocIntrinsicExec?_amdgpuBufferStore (dl : DataLayout) (cfg : SemanticsConfig)
+    (mem : MemoryState) (fmf : FastMathFlags) (data : IntW 32) (p : Pointer) (vo so : BitVec 32)
+    (o : OracleState) (allow : Bool) (attrs : List (List ValueAttr))
+    (hcfg : cfg.amdgpuBuffers = true) :
+    evalNonAllocIntrinsicExec? dl cfg mem "llvm.amdgcn.raw.ptr.buffer.store.i32" .void fmf
+      [.bv 32 data, .ptr 8 (.value p), .bv 32 (.value vo), .bv 32 (.value so), .bv 32 (.value 0)]
+      o allow attrs =
+      some ((amdgpuBufferStore dl cfg mem (.bv 32 data) p vo so).map fun m' => (.void, m', o)) := by
+  unfold evalNonAllocIntrinsicExec?
+  simp (config := { decide := true }) only [ite_false,
+    evalAmdgpuBuffer?_store dl cfg mem o data p vo so hcfg]
 
 /-- Check whether an `llvm.assume` operand bundle tag requires evaluating its operand arguments. -/
 def assumeBundleShouldEval (tag : String) : Bool :=

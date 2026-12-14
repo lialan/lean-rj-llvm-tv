@@ -11,6 +11,7 @@ import Tests.Semantics.Extended
 import Tests.Semantics.ExternalCalls
 import Tests.Semantics.KernelEval
 import Tests.Semantics.VScale
+import Tests.Semantics.AmdgpuBuffer
 
 /-!
 # Semantics Tests
