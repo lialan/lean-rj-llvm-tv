@@ -53,6 +53,48 @@ attribute [local instance high] RjLLVM.ISA.fillRegs
 set_option hygiene false in
 local notation "cfg" => @WaveConfig.gfx1250R RjLLVM.ISA.fillRegs
 
+/-- **The checked-sync content at the entry** (no code object): the fields of `EWCheckedSync`
+but `launch`, for the target from the entry states `init` (code addresses `eb`): the contract
+is satisfiable; `Strict` against the projected source and against `Full`; the accesses of the
+body (`InstrAtE`) are permitted; the environment model. -/
+structure EWCheckedSyncAt (D : Definition) (dl : DataLayout) (sp : EWSpec)
+    (body : Array (BitVec 32)) (eb : EWIn → Nat) (init : EWIn → Isa.cdna5.State cfg)
+    (Full : Beh EWIn (Result Obs)) : Prop where
+  contract_sat : ∃ bases, EWLaunchContract sp.params bases
+  projected : Strict (ewContract sp.params contract_sat) (ewSrcAt D dl sp init).beh (ewTgtAt init)
+  full : Strict (ewContract sp.params contract_sat) Full (ewTgtAt init)
+  access : ∃ P : List TI, (∀ b, BodyFacts b body 0 P) ∧
+    (∀ i, ewC sp i → ∀ inp : Inputs,
+      ∀ a ∈ progAccesses P (bodyEntryE (init i) inp), Permitted sp.params i.bases sp.out a) ∧
+    ∀ i, ewC sp i → ∀ inp : Inputs, NoExternalReleases inp →
+      ∀ j (hj : j < P.length), InstrAtE body (eb i) (init i) P sp i.bases inp j hj
+  envModel : ∀ i p, (ewTgtAt init).init i p → NoExternalReleases p.1
+
+section At
+
+variable {D : Definition} {dl : DataLayout} {sp : EWSpec} {body : Array (BitVec 32)}
+  {eb : EWIn → Nat} {init : EWIn → Isa.cdna5.State cfg}
+
+/-- **From `TV3At`** and the entry assumption on the contract: the checked-sync content, for the
+target analysis facts of the body and the hypothesis bundle of PR 03. -/
+theorem EWCheckedSyncAt.of_tv3At (h : TV3At D dl sp init)
+    (hE : ∀ i, ewC sp i → AbiEntry (ewText body) sp.params i.bases i.bufs i.args (eb i) (init i))
+    (hptr : isPtrAt sp.params sp.out = true) {r : TgtResult}
+    (htgt : tgtAnalyze sp.params body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog)
+    (hkr : r.kargRead ≤ 4096) (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out)
+    (hout : r.out = sp.out) {Full : Beh EWIn (Result Obs)}
+    (hF : SourceFidelity (ewC sp) (ewSrcAt D dl sp init).beh Full) :
+    EWCheckedSyncAt D dl sp body eb init Full where
+  contract_sat := h.1
+  projected := h.strict_projected hptr
+  full := h.strict_full hptr hF
+  access := ⟨r.prog, hfacts, fun i hi inp =>
+    ew_tgt_access_entry htgt hkr hloads hout hptr hi (hE i hi) inp, fun i hi _ hrel j hj =>
+    ew_tgt_trace_entry htgt hfacts hkr hloads hout hptr hi (hE i hi) hrel j hj⟩
+  envModel _ _ hp := hp.1
+
+end At
+
 /-- **The checked-sync statement of an elementwise kernel** (module docstring). -/
 structure EWCheckedSync (D : Definition) (dl : DataLayout) (B : ByteArray) (name : String)
     (sp : EWSpec) {body : Array (BitVec 32)} (F : ObjFacts B name sp.params body)
@@ -83,15 +125,21 @@ theorem EWCheckedSync.of_ewtv3 (h : EWTV3 D dl B name sp F)
     (hkr : r.kargRead ≤ 4096) (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out)
     (hout : r.out = sp.out) {Full : Beh EWIn (Result Obs)}
     (hF : SourceFidelity (ewC sp) (ewSrc D dl sp F).beh Full) :
-    EWCheckedSync D dl B name sp F Full where
-  contract_sat := h.1
-  launch i hi := (h.2 i.bases i.bufs i.args hi).2.2.1
-  projected := h.strict_projected hptr
-  full := h.strict_full hptr hF
-  access := ⟨r.prog, hfacts, fun i hi inp =>
-    ew_tgt_access F htgt hkr hloads hout hptr hi i.bufs i.args inp, fun i hi _ hrel j hj =>
-    ew_tgt_trace F htgt hfacts hkr hloads hout hptr hi i.bufs i.args hrel j hj⟩
-  envModel _ _ hp := hp.1
+    EWCheckedSync D dl B name sp F Full :=
+  have hA : EWCheckedSyncAt D dl sp body (fun _ => ewCodeBase + F.entryVaddr) (stF F) Full :=
+    EWCheckedSyncAt.of_tv3At h.toAt (fun _ hi => stF_abiEntry F hi) hptr htgt hfacts hkr hloads
+      hout hF
+  { contract_sat := hA.contract_sat
+    launch := fun i hi => (h.2 i.bases i.bufs i.args hi).2.2.1
+    projected := hA.projected
+    full := hA.full
+    access := hA.access
+    envModel := hA.envModel }
+
+/-- The checked-sync content at the launched states of an `EWCheckedSync` instance. -/
+theorem EWCheckedSync.toAt {Full : Beh EWIn (Result Obs)} (h : EWCheckedSync D dl B name sp F Full) :
+    EWCheckedSyncAt D dl sp body (fun _ => ewCodeBase + F.entryVaddr) (stF F) Full :=
+  ⟨h.contract_sat, h.projected, h.full, h.access, h.envModel⟩
 
 /-- **The checked-sync theorem of the generated class.** The per-kernel checks of `ew_tv3` (each
 decided by evaluation in a certificate), one check of the contract permission (`hloads`: every

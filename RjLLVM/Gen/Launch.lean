@@ -3,6 +3,7 @@ import RjLLVM.Gen.Launch.Kernarg
 import RjLLVM.Gen.Launch.Image
 import RjLLVM.Gen.Launch.Dispatch
 import RjLLVM.Gen.Launch.Segs
+import RjLLVM.Gen.Entry
 import RjLLVM.Fill.Code
 import RjIsa.Logic.Cdna5.MachineLift
 
@@ -58,15 +59,8 @@ def ewInputs (B : ByteArray) (name : String) (ps : List Param) (bases : Nat → 
     codeBase := ewCodeBase, kernargAddress := ewKargAddr, kernarg := .raw (kargBytesOf ps bases args),
     buffers := ptrBufs ps bases bufs, device := DeviceConfig.mi455x }
 
-/-- What the launch theorem assumes about the pointers (module docstring). -/
-structure EWLaunchContract (ps : List Param) (bases : Nat → Nat) : Prop where
-  align : ∀ k, isPtrAt ps k = true → bases k % 4 = 0
-  nonnull : ∀ k, isPtrAt ps k = true → bases k ≠ 0
-  fits : ∀ k, isPtrAt ps k = true → bases k + 128 ≤ 2 ^ 64
-  code : ∀ k, isPtrAt ps k = true → bases k + 128 ≤ ewCodeBase ∨ ewCodeEnd ≤ bases k
-  kernarg : ∀ k, isPtrAt ps k = true → bases k + 128 ≤ ewKargAddr ∨ ewKargAddr + 4096 ≤ bases k
-  sep : ∀ j k, isPtrAt ps j = true → isPtrAt ps k = true → j ≠ k →
-    bases j + 128 ≤ bases k ∨ bases k + 128 ≤ bases j
+-- `EWLaunchContract` (what the launch theorem assumes about the pointers) is in
+-- `RjLLVM.Gen.Entry`.
 
 /-! ## The per-kernel facts -/
 
@@ -303,10 +297,6 @@ section
 variable {B : ByteArray} {name : String} {ps : List Param} {body : Array (BitVec 32)}
 variable (F : ObjFacts B name ps body)
 variable {bases : Nat → Nat} {bufs : Nat → Fin 32 → BitVec 32} {args : Nat → BitVec 32}
-
-theorem ofNat8_mod (x : Nat) : BitVec.ofNat 8 (x % 256) = BitVec.ofNat 8 x := by
-  apply BitVec.eq_of_toNat_eq
-  simp
 
 theorem byteAt_of_size_le {b : ByteArray} {i : Nat} (h : b.size ≤ i) : byteAt b i = 0 := by
   unfold byteAt

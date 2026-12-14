@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT
 import RjLLVM.Fill.Code
+import RjLLVM.Fill.Config
 import RjLLVM.Fill.Parse
 import RjIsa.Machine.Cdna5.Isa
 import RjIsa.Logic.Cdna5.MachineLift
@@ -50,11 +51,7 @@ set_option maxRecDepth 100000
 /-- The end of the code object's mapped range: PT_LOAD 2 ends at `0x12700 + 0x900`. -/
 def codeEnd : Nat := 0x13000
 
-/-- The kernel descriptor at `0x104C0`. -/
-def fillKd : KernelDescriptor :=
-  { groupSegmentFixedSize := 0, privateSegmentFixedSize := 0, kernargSize := 12,
-    entryOffset := 0x1040#64, rsrc3 := 16, rsrc1 := 3222208512, rsrc2 := 132,
-    codeProperties := 1032, kernargPreload := 0 }
+-- `fillKd` (the kernel descriptor at `0x104C0`) is in `RjLLVM.Fill.Config`.
 
 /-- The address of the kernel descriptor (`kernel_object` of the packet). -/
 def kernelObject : Nat := 0x104C0
@@ -75,10 +72,7 @@ def fillEntry : DispatchEntry :=
     clusterSize := ⟨1, 1, 1⟩, clusterCount := ⟨1, 1, 1⟩, gridYzValid := false,
     namedBarriers := 0, scratchWaveLimitPerSe := none }
 
-/-- The wave configuration of the launch. -/
-def fillConfig : WaveConfig :=
-  { arch := .gfx1250, waveSize := .w32, numSgprs := 128, numVgprs := 16, accumOffset := 0,
-    semantics := .compatibility, hostFlags := 0, sgprsPerWf := some 128 }
+-- `fillConfig` (the wave configuration of the launch) is in `RjLLVM.Fill.Config`.
 
 theorem fillEntry_config : fillEntry.config DeviceConfig.mi455x = fillConfig := by decide
 
@@ -311,13 +305,7 @@ theorem fill_launch_ok {A : Nat} {value : BitVec 32} {buf : ByteArray} (h : Cont
 
 /-! ## The wave -/
 
-/-- The fields of `RjIsa.Logic.Examples.Cdna5.Ready` for a wave of any configuration. -/
-structure ReadyOn {c : WaveConfig} (s : WaveState c) : Prop where
-  iss : RjIsa.Step.issuable s = true
-  bank : s.vgprMsbMode = 0
-  wm : ∀ l, ((RjIsa.Operand.execMaskP c).run (RjIsa.Operand.readLoc s)).getLsbD l = true →
-    s.vgprWriteMaskView.getLsbD l = true
-  pend : s.trap.pendingMemoryTrap = .none
+-- `ReadyOn` is in `RjLLVM.Fill.Config`.
 
 theorem fillWave_pc : fillWave.pc = 0x11500#64 := by decide +kernel
 

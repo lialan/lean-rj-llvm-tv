@@ -178,11 +178,160 @@ theorem ewText_end (body : Array (BitVec 32)) (k : Nat) (hk : k < RjLLVM.Fill.en
   rw [Array.getElem_append_right (by simp)]
   simp
 
-/-! ## The launched state as a state of the `cfg` machine -/
+/-! ## The entry state -/
 
 theorem readCell_withClocks' {c : WaveConfig} (inp : Inputs) (k : EnvCursor) (w : WaveState c)
     (x : Cell) : (withClocks inp k w).readCell x = w.readCell x := by
   cases x <;> rfl
+
+/-- The entry wave of the machine state `st` with the inputs' clocks. -/
+abbrev s0E (st : Isa.cdna5.State cfg) (inp : Inputs) : WaveState cfg :=
+  withClocks inp st.cu.cursor st.slot.wave
+
+theorem s0E_readCell (st : Isa.cdna5.State cfg) (inp : Inputs) (x : Cell) :
+    (s0E st inp).readCell x = st.slot.wave.readCell x :=
+  readCell_withClocks' _ _ _ _
+
+/-! ## From the entry assumption to the halt -/
+
+section Entry
+variable {code body : Array (BitVec 32)} {ps : List Param} {bases : Nat → Nat}
+  {bufs : Nat → Fin 32 → BitVec 32} {args : Nat → BitVec 32} {b : Nat}
+  {st : Isa.cdna5.State cfg}
+
+theorem s0E_exec (hE : AbiEntry code ps bases bufs args b st) (inp : Inputs) :
+    execOf (s0E st inp) = 0xFFFFFFFF#64 := by
+  rw [Examples.Cdna5.execOf_eq, s0E_readCell, s0E_readCell]
+  show pack (hi32 st.slot.wave.exec) (lo32 st.slot.wave.exec) &&& _ = _
+  rw [hE.exec]
+  decide +kernel
+
+theorem s0E_kernAddr (hE : AbiEntry code ps bases bufs args b st) (inp : Inputs) :
+    kernAddr (s0E st inp) = BitVec.ofNat 64 ewKargAddr := by
+  rw [kernAddr_eq, s0E_readCell, s0E_readCell, hE.s0, hE.s1]
+  decide
+
+theorem s0E_argPtr (hc : EWLaunchContract ps bases) (hE : AbiEntry code ps bases bufs args b st)
+    (inp : Inputs) {k : Nat} (hk : isPtrAt ps k = true) :
+    argPtr ps st.cu.mem.vm.mem.get (s0E st inp) k = BitVec.ofNat 64 (bases k) := by
+  have hf := hc.fits k hk
+  unfold argPtr
+  rw [s0E_kernAddr hE inp, show (BitVec.ofNat 64 ewKargAddr).toNat = ewKargAddr from rfl]
+  exact ptr_of_bytes (by omega) fun i hi => by
+    rw [Nat.add_assoc]
+    exact hE.kargPtr k _ (ptr_of_isPtrAt hk) (kargOffsets_some (lt_of_isPtrAt hk)) i hi
+
+theorem s0E_buf (hc : EWLaunchContract ps bases) (hE : AbiEntry code ps bases bufs args b st)
+    (inp : Inputs) {k : Nat} (hk : isPtrAt ps k = true) (l : Fin 32) :
+    (tgtEnv ps st.cu.mem.vm.mem.get (s0E st inp) l).buf k = bufs k l := by
+  have hf := hc.fits k hk
+  show wordOf _ ((argPtr ps _ _ k).toNat + 4 * l) = _
+  rw [s0E_argPtr hc hE inp hk, toNat_ofNat_of_fits hf]
+  have := wordOf_of_nat (m := st.cu.mem.vm.mem) (a := bases k + 4 * l)
+    (x := (bufs k l).toNat) fun i hi => by
+      rw [Nat.add_assoc, hE.buf k hk (4 * l + i) (by omega)]
+      congr 3
+      · congr 1; apply Fin.ext; show (4 * l.val + i) / 4 = l.val; omega
+      · omega
+  rw [this, BitVec.ofNat_toNat, BitVec.setWidth_eq]
+
+theorem s0E_arg (hE : AbiEntry code ps bases bufs args b st) (inp : Inputs) {i : Nat}
+    (hi : isI32At ps i = true) (l : Nat) :
+    (tgtEnv ps st.cu.mem.vm.mem.get (s0E st inp) l).arg i = args i := by
+  show wordOf _ ((kernAddr _).toNat + kargOff ps i) = _
+  rw [s0E_kernAddr hE inp, show (BitVec.ofNat 64 ewKargAddr).toNat = ewKargAddr from rfl]
+  have := wordOf_of_nat (m := st.cu.mem.vm.mem) (a := ewKargAddr + kargOff ps i)
+    (x := (args i).toNat) fun j hj => by
+      rw [Nat.add_assoc]
+      exact hE.kargI32 i _ (i32_of_isI32At hi) (kargOffsets_some (lt_of_isI32At hi)) j hj
+  rw [this, BitVec.ofNat_toNat, BitVec.setWidth_eq]
+
+/-- The PC of an entry state as a `BitVec`. -/
+theorem abiEntry_pc (hE : AbiEntry code ps bases bufs args b st) :
+    st.slot.wave.pc = BitVec.ofNat 64 b := hE.pc
+
+/-- The prologue of the text at the entry. -/
+theorem abiEntry_prologue (hE : AbiEntry (ewText body) ps bases bufs args b st) :
+    Loaded (BitVec.ofNat 64 b) RjLLVM.Fill.prologueCode st := by
+  have := loaded_sub hE.loaded 0 (by rw [ewText_size]; omega) (ewText_prologue body)
+  simpa using this
+
+/-- The body of the text at its base. -/
+theorem abiEntry_body (hE : AbiEntry (ewText body) ps bases bufs args b st) :
+    Loaded (Target.ewBodyBase (BitVec.ofNat 64 b)) body st :=
+  loaded_sub hE.loaded _ (by rw [ewText_size]; omega) (ewText_body body)
+
+/-- `s_endpgm` of the text at its base. -/
+theorem abiEntry_end (hE : AbiEntry (ewText body) ps bases bufs args b st) :
+    Loaded (Target.ewEndBase (BitVec.ofNat 64 b) body) RjLLVM.Fill.endCode st := by
+  have := loaded_sub hE.loaded _ (by rw [ewText_size]; exact Nat.le_refl _) (ewText_end body)
+  rw [Nat.mul_add, BitVec.ofNat_add, ← BitVec.add_assoc] at this
+  exact this
+
+/-- The invariant of the prologue region at the entry. -/
+theorem abiEntry_minv (hE : AbiEntry (ewText body) ps bases bufs args b st) (inp : Inputs) :
+    MInv inp (BitVec.ofNat 64 b) RjLLVM.Fill.prologueCode {} st.cu.mem.vm.layout st (s0E st inp)
+      st.cu.mem.vm.mem.get :=
+  ⟨rfl, rfl, ⟨hE.ready.iss, hE.ready.bank, hE.ready.wm, hE.ready.pend⟩, hE.wait, hE.idle,
+    abiEntry_prologue hE, hE.scripted, rfl⟩
+
+/-- A buffer of a pointer parameter may be read and written. -/
+theorem abiEntry_bufAcc (hc : EWLaunchContract ps bases) (hE : AbiEntry code ps bases bufs args b st)
+    {k : Nat} (hk : isPtrAt ps k = true) (kind : AccessKind) (hkind : kind = .read ∨ kind = .write) :
+    AccessOk st.cu.mem.vm.layout ⟨kind, BitVec.ofNat 64 (bases k), 128⟩ := by
+  have hf := hc.fits k hk
+  refine ⟨by simp only [toNat_ofNat_of_fits hf]; omega, fun i hi => ?_⟩
+  simp only [toNat_ofNat_of_fits hf]
+  rcases hkind with rfl | rfl
+  · exact (hE.bufOk k hk i hi).1
+  · exact (hE.bufOk k hk i hi).2
+
+/-- The first `n ≤ 4096` kernarg bytes may be read. -/
+theorem abiEntry_kargAcc (hE : AbiEntry code ps bases bufs args b st) (inp : Inputs) {n : Nat}
+    (hn : n ≤ 4096) :
+    AccessOk st.cu.mem.vm.layout ⟨.read, kernAddr (s0E st inp), n⟩ := by
+  rw [s0E_kernAddr hE inp]
+  exact ⟨by show ewKargAddr + _ ≤ _; simp only [ewKargAddr]; omega,
+    fun i hi => hE.kargOk i (by dsimp only at hi; omega)⟩
+
+set_option maxHeartbeats 1000000 in
+/-- **From the entry to the halt**: from a machine state that meets the entry assumption, the
+machine runs the kernel to a unique halt; the output bytes are those of the machine expression
+`r.expr` in the entry environment, the other bytes are the entry state's. -/
+theorem ew_entry_halt (hc : EWLaunchContract ps bases)
+    (hE : AbiEntry (ewText body) ps bases bufs args b st) {r : TgtResult}
+    (hk : EWKernel ps body r) (hkr : r.kargRead ≤ 4096)
+    (hloads : ∀ k ∈ r.loads, isPtrAt ps k = true) (hout : isPtrAt ps r.out = true)
+    {inp : Inputs} (hrel : ∀ k, inp.releases k = []) :
+    ∃ v, Reach (mstep cfg Table.forms5 inp) noExit st (.halt v) ∧
+      (∀ o, Reach (mstep cfg Table.forms5 inp) noExit st o → o.Done → o = .halt v) ∧
+      (∀ l < 32, ∀ j < 4, v.cu.mem.vm.mem.get (bases r.out + 4 * l + j) =
+        dwordByte (r.expr.eval (tgtEnv ps st.cu.mem.vm.mem.get (s0E st inp) l)) j) ∧
+      (∀ x, x < bases r.out ∨ bases r.out + 128 ≤ x →
+        v.cu.mem.vm.mem.get x = st.cu.mem.vm.mem.get x) := by
+  have hacc : ∀ {k}, isPtrAt ps k = true → ∀ kind, (kind = .read ∨ kind = .write) →
+      AccessOk st.cu.mem.vm.layout ⟨kind, argPtr ps st.cu.mem.vm.mem.get (s0E st inp) k, 128⟩ :=
+    fun hk kind hkind => by
+      rw [s0E_argPtr hc hE inp hk]
+      exact abiEntry_bufAcc hc hE hk kind hkind
+  obtain ⟨v, hrun, huniq, hbytes, hframe⟩ := hk hrel (fun _ => True) (fun _ => True)
+    (fun _ => True) (abiEntry_minv hE inp) hE.pc (abiEntry_body hE) (abiEntry_end hE) (by decide)
+    (fun l hl => by rw [s0E_readCell]; exact hE.v0 l hl)
+    (fun l hl => by rw [s0E_exec hE]; revert l; decide)
+    (abiEntry_kargAcc hE inp hkr)
+    (fun k hk => hacc (hloads k hk) .read (.inl rfl))
+    (hacc hout .write (.inr rfl))
+  have hf := hc.fits r.out hout
+  have hP := s0E_argPtr hc hE inp hout
+  refine ⟨v, hrun, huniq, fun l hl j hj => ?_, fun x hx => ?_⟩
+  · have := hbytes l hl j hj
+    rw [hP, toNat_ofNat_of_fits hf] at this
+    exact this
+  · exact hframe x (by rw [hP, toNat_ofNat_of_fits hf]; exact hx)
+
+end Entry
+
+/-! ## The launched state of the ELF path -/
 
 section
 variable {B : ByteArray} {name : String} {ps : List Param} {body : Array (BitVec 32)}
@@ -196,14 +345,27 @@ abbrev stR : Isa.cdna5.State cfg := F.state bases bufs args
 abbrev memR : Bytes := (stR F bases bufs args).cu.mem.vm.mem.get
 
 /-- The entry wave with the inputs' clocks. -/
-abbrev s0R (inp : Inputs) : WaveState cfg :=
-  withClocks inp (stR F bases bufs args).cu.cursor (stR F bases bufs args).slot.wave
+abbrev s0R (inp : Inputs) : WaveState cfg := s0E (stR F bases bufs args) inp
 
 theorem s0R_readCell (inp : Inputs) (x : Cell) :
-    (s0R F bases bufs args inp).readCell x = F.wave.readCell x := by
-  show (withClocks inp _ (F.state bases bufs args).slot.wave).readCell x = _
-  rw [readCell_withClocks']
-  rfl
+    (s0R F bases bufs args inp).readCell x = F.wave.readCell x :=
+  s0E_readCell _ _ _
+
+/-- **The ELF path is a special case of the entry assumption.** The launched state of a code
+object with `ObjFacts` (`EWLaunched`) meets `AbiEntry` for its text, at the entry address. -/
+theorem abiEntry_of_launched (h : EWLaunched F bases bufs args) :
+    AbiEntry (ewText body) ps bases bufs args (ewCodeBase + F.entryVaddr) (stR F bases bufs args) := by
+  unfold EWLaunched at h
+  obtain ⟨-, -, -, -, hpc, hs0, hs1, hv0, hex, hmode, hwait, hready, -, hidle, hloaded, hscr, hk,
+    hkp, hki, -, hbuf, hkacc, hbacc⟩ := h
+  have hin := F.textIn
+  exact ⟨⟨by simp only [ewCodeBase]; omega, hin⟩, hpc, hloaded, hs0, hs1, hv0, hex, hmode, hwait,
+    hready, hidle, hscr, hk, hkp, hki, hbuf, hkacc, hbacc⟩
+
+/-- The launched state meets the entry assumption, under the contract (`ew_launch`). -/
+theorem ew_launch_abiEntry {bases : Nat → Nat} (h : EWLaunchContract ps bases) :
+    AbiEntry (ewText body) ps bases bufs args (ewCodeBase + F.entryVaddr) (stR F bases bufs args) :=
+  abiEntry_of_launched F bases bufs args (ew_launch F h bufs args)
 
 theorem s0R_exec (inp : Inputs) : execOf (s0R F bases bufs args inp) = 0xFFFFFFFF#64 := by
   have he : ∀ x, (x = Cell.execHi ∨ x = Cell.execLo) →
@@ -218,8 +380,6 @@ theorem s0R_exec (inp : Inputs) : execOf (s0R F bases bufs args inp) = 0xFFFFFFF
 
 end
 
-/-! ## From the launch to the halt -/
-
 section
 variable {B : ByteArray} {name : String} {ps : List Param} {body : Array (BitVec 32)}
   {F : ObjFacts B name ps body} {bases : Nat → Nat} (h : EWLaunchContract ps bases)
@@ -227,50 +387,22 @@ variable {B : ByteArray} {name : String} {ps : List Param} {body : Array (BitVec
 include h
 
 theorem s0R_kernAddr (inp : Inputs) :
-    kernAddr (s0R F bases bufs args inp) = BitVec.ofNat 64 ewKargAddr := by
-  obtain ⟨-, -, -, -, -, hs0, hs1, -⟩ := ew_launch F h bufs args
-  rw [kernAddr_eq, s0R_readCell, s0R_readCell, hs0, hs1]
-  decide
+    kernAddr (s0R F bases bufs args inp) = BitVec.ofNat 64 ewKargAddr :=
+  s0E_kernAddr (ew_launch_abiEntry F bufs args h) inp
 
 theorem s0R_argPtr (inp : Inputs) {k : Nat} (hk : isPtrAt ps k = true) :
-    argPtr ps (memR F bases bufs args) (s0R F bases bufs args inp) k = BitVec.ofNat 64 (bases k) := by
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hptr, -⟩ := ew_launch F h bufs args
-  have hf := h.fits k hk
-  unfold argPtr
-  rw [s0R_kernAddr h bufs args inp, show (BitVec.ofNat 64 ewKargAddr).toNat = ewKargAddr from rfl]
-  exact ptr_of_bytes (by omega) fun i hi => by
-    rw [Nat.add_assoc]
-    exact hptr k _ (ptr_of_isPtrAt hk) (kargOffsets_some (lt_of_isPtrAt hk)) i hi
+    argPtr ps (memR F bases bufs args) (s0R F bases bufs args inp) k = BitVec.ofNat 64 (bases k) :=
+  s0E_argPtr h (ew_launch_abiEntry F bufs args h) inp hk
 
 theorem s0R_buf (inp : Inputs) {k : Nat} (hk : isPtrAt ps k = true) (l : Fin 32) :
-    (tgtEnv ps (memR F bases bufs args) (s0R F bases bufs args inp) l).buf k = bufs k l := by
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hbuf, -⟩ := ew_launch F h bufs args
-  have hf := h.fits k hk
-  show wordOf _ ((argPtr ps _ _ k).toNat + 4 * l) = _
-  rw [s0R_argPtr h bufs args inp hk, toNat_ofNat_of_fits hf]
-  have := wordOf_of_nat (m := (stR F bases bufs args).cu.mem.vm.mem) (a := bases k + 4 * l)
-    (x := (bufs k l).toNat) fun i hi => by
-      rw [Nat.add_assoc, hbuf k hk (4 * l + i) (by omega)]
-      congr 3
-      · congr 1; apply Fin.ext; show (4 * l.val + i) / 4 = l.val; omega
-      · omega
-  rw [this, BitVec.ofNat_toNat, BitVec.setWidth_eq]
+    (tgtEnv ps (memR F bases bufs args) (s0R F bases bufs args inp) l).buf k = bufs k l :=
+  s0E_buf h (ew_launch_abiEntry F bufs args h) inp hk l
 
 theorem s0R_arg (inp : Inputs) {i : Nat} (hi : isI32At ps i = true) (l : Nat) :
-    (tgtEnv ps (memR F bases bufs args) (s0R F bases bufs args inp) l).arg i = args i := by
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h32, -⟩ := ew_launch F h bufs args
-  show wordOf _ ((kernAddr _).toNat + kargOff ps i) = _
-  rw [s0R_kernAddr h bufs args inp, show (BitVec.ofNat 64 ewKargAddr).toNat = ewKargAddr from rfl]
-  have := wordOf_of_nat (m := (stR F bases bufs args).cu.mem.vm.mem) (a := ewKargAddr + kargOff ps i)
-    (x := (args i).toNat) fun j hj => by
-      rw [Nat.add_assoc]
-      exact h32 i _ (i32_of_isI32At hi) (kargOffsets_some (lt_of_isI32At hi)) j hj
-  rw [this, BitVec.ofNat_toNat, BitVec.setWidth_eq]
+    (tgtEnv ps (memR F bases bufs args) (s0R F bases bufs args inp) l).arg i = args i :=
+  s0E_arg (ew_launch_abiEntry F bufs args h) inp hi l
 
-set_option maxHeartbeats 1000000 in
-/-- **From the code object to the halt**: the launched machine runs the kernel to a unique halt;
-the output bytes are those of the machine expression `r.expr` in the launched environment, the
-other bytes are the launched state's. -/
+/-- **From the code object to the halt** (`ew_entry_halt` at the launched state). -/
 theorem ew_launch_halt {r : TgtResult} (hk : EWKernel ps body r) (hkr : r.kargRead ≤ 4096)
     (hloads : ∀ k ∈ r.loads, isPtrAt ps k = true) (hout : isPtrAt ps r.out = true)
     {inp : Inputs} (hrel : ∀ k, inp.releases k = []) :
@@ -281,51 +413,8 @@ theorem ew_launch_halt {r : TgtResult} (hk : EWKernel ps body r) (hkr : r.kargRe
         dwordByte (r.expr.eval
           (tgtEnv ps (memR F bases bufs args) (s0R F bases bufs args inp) l)) j) ∧
       (∀ x, x < bases r.out ∨ bases r.out + 128 ≤ x →
-        v.cu.mem.vm.mem.get x = memR F bases bufs args x) := by
-  obtain ⟨-, -, -, -, hpc, -, -, hv0, -, -, hwait, hready, -, hidle, hloaded, hscr, -, -, -, -, -,
-    hkacc, hbacc⟩ := ew_launch F h bufs args
-  let b : BitVec 64 := BitVec.ofNat 64 (ewCodeBase + F.entryVaddr)
-  have hl : Loaded b (ewText body) (stR F bases bufs args) := hloaded
-  have hlp : Loaded b RjLLVM.Fill.prologueCode (stR F bases bufs args) := by
-    have := loaded_sub hl 0 (by rw [ewText_size]; omega) (ewText_prologue body)
-    simpa using this
-  have hlb : Loaded (Target.ewBodyBase b) body (stR F bases bufs args) :=
-    loaded_sub hl _ (by rw [ewText_size]; omega) (ewText_body body)
-  have hle : Loaded (Target.ewEndBase b body) RjLLVM.Fill.endCode (stR F bases bufs args) := by
-    have := loaded_sub hl _ (by rw [ewText_size]; exact Nat.le_refl _) (ewText_end body)
-    rw [Nat.mul_add, BitVec.ofNat_add, ← BitVec.add_assoc] at this
-    exact this
-  have hJ : MInv inp b RjLLVM.Fill.prologueCode {} (stR F bases bufs args).cu.mem.vm.layout
-      (stR F bases bufs args) (s0R F bases bufs args inp) (memR F bases bufs args) :=
-    ⟨rfl, rfl, ⟨hready.iss, hready.bank, hready.wm, hready.pend⟩, hwait, hidle, hlp, hscr, rfl⟩
-  have hacc : ∀ {k}, isPtrAt ps k = true → ∀ kind, (kind = .read ∨ kind = .write) →
-      AccessOk (stR F bases bufs args).cu.mem.vm.layout
-        ⟨kind, argPtr ps (memR F bases bufs args) (s0R F bases bufs args inp) k, 128⟩ := by
-    intro k hk kind hkind
-    have hf := h.fits k hk
-    rw [s0R_argPtr (F := F) h bufs args inp hk]
-    refine ⟨by simp only [toNat_ofNat_of_fits hf]; omega, fun i hi => ?_⟩
-    simp only [toNat_ofNat_of_fits hf]
-    rcases hkind with rfl | rfl
-    · exact (hbacc k hk i hi).1
-    · exact (hbacc k hk i hi).2
-  obtain ⟨v, hrun, huniq, hbytes, hframe⟩ := hk hrel (fun _ => True) (fun _ => True)
-    (fun _ => True) hJ hpc hlb hle (by decide)
-    (fun l hl => by rw [s0R_readCell]; exact hv0 l hl)
-    (fun l hl => by rw [s0R_exec]; revert l; decide)
-    (by
-      rw [s0R_kernAddr (F := F) h bufs args inp]
-      exact ⟨by show ewKargAddr + _ ≤ _; simp only [ewKargAddr]; omega,
-        fun i hi => hkacc i (by dsimp only at hi; omega)⟩)
-    (fun k hk => hacc (hloads k hk) .read (.inl rfl))
-    (hacc hout .write (.inr rfl))
-  have hf := h.fits r.out hout
-  have hP := s0R_argPtr (F := F) h bufs args inp hout
-  refine ⟨v, hrun, huniq, fun l hl j hj => ?_, fun x hx => ?_⟩
-  · have := hbytes l hl j hj
-    rw [hP, toNat_ofNat_of_fits hf] at this
-    exact this
-  · exact hframe x (by rw [hP, toNat_ofNat_of_fits hf]; exact hx)
+        v.cu.mem.vm.mem.get x = memR F bases bufs args x) :=
+  ew_entry_halt h (ew_launch_abiEntry F bufs args h) hk hkr hloads hout hrel
 
 end
 
@@ -359,7 +448,74 @@ theorem srcBases_of {sp : EWSpec} {bases : Nat → Nat} (h : EWLaunchContract sp
   · rw [toNat_ofNat_of_fits (h.fits j hj), toNat_ofNat_of_fits (h.fits k hk)]
     exact h.sep j k hj hk hjk
 
-/-! ## The theorem -/
+/-! ## The theorem at the entry -/
+
+/-- **The TV3 statement at the entry** (no code object): the contract is satisfiable; for every
+input of the contract and every machine state `st` that meets the entry assumption `AbiEntry`
+for the text `ewText body` at some address `b`:
+* **Source**: every order of the 32 work-items runs to the end, each work-item with exactly one
+  behaviour, and `out` ends as `bufOf (outWords sp bufs args)`;
+* **Inputs related**: byte `n < 128` of each source buffer stands for byte `n` of the buffer in
+  `st`;
+* **Target**: the machine reaches a halt `v` from `st`, and every finished run reaches it;
+* **Observation**: byte `n < 128` of `out` in `v` stands for byte `n` of the source's final
+  `out`, and every byte outside `out` is the byte of `st`. -/
+def EWTV3E (D : LeanNanoLlvm.AST.Definition) (dl : LeanNanoLlvm.AST.DataLayout) (sp : EWSpec)
+    (body : Array (BitVec 32)) : Prop :=
+  (∃ bases, EWLaunchContract sp.params bases) ∧
+  ∀ (bases : Nat → Nat) (bufs : Nat → Fin 32 → BitVec 32) (args : Nat → BitVec 32) (b : Nat)
+    (st : Isa.cdna5.State cfg),
+    EWLaunchContract sp.params bases → AbiEntry (ewText body) sp.params bases bufs args b st →
+    (∀ order : List Nat, order.Perm (List.range 32) →
+      Source.SeqRun D dl sp (fun k => BitVec.ofNat 64 (bases k)) bufs args order
+        (bufOf (bufs sp.out)) (bufOf (outWords sp bufs args))) ∧
+    (∀ k, isPtrAt sp.params k = true → ∀ n < 128,
+      (bufOf (bufs k))[n]? = some (ofBits (st.cu.mem.vm.mem.get (bases k + n)))) ∧
+    ∀ inp : Inputs, (∀ k, inp.releases k = []) →
+      ∃ v, Reach (mstep cfg Table.forms5 inp) noExit st (.halt v) ∧
+        (∀ o, Reach (mstep cfg Table.forms5 inp) noExit st o → o.Done → o = .halt v) ∧
+        (∀ n < 128, (bufOf (outWords sp bufs args))[n]? =
+          some (ofBits (v.cu.mem.vm.mem.get (bases sp.out + n)))) ∧
+        (∀ x, x < bases sp.out ∨ bases sp.out + 128 ≤ x →
+          v.cu.mem.vm.mem.get x = st.cu.mem.vm.mem.get x)
+
+/-- **`ew_tv3_entry`**: the TV3 theorem at the entry, from the per-kernel checks (no code
+object). -/
+theorem ew_tv3_entry {D : LeanNanoLlvm.AST.Definition} {dl : LeanNanoLlvm.AST.DataLayout}
+    {sp : EWSpec} {body : Array (BitVec 32)} {r : TgtResult}
+    (hsrc : Source.srcAnalyze D dl = some sp)
+    (hk : EWKernel sp.params body r) (hjoin : rnormE sp.expr = rnormE r.expr)
+    (hout : r.out = sp.out) (hwf : sp.wf = true) (hkr : r.kargRead ≤ 4096)
+    (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true) (hlen : sp.params.length ≤ 2 ^ 20) :
+    EWTV3E D dl sp body := by
+  have hwf' : isPtrAt sp.params sp.out = true ∧ sp.expr.wf sp.params = true := by
+    simpa [EWSpec.wf] using hwf
+  refine ⟨⟨satBases, satBases_ok hlen⟩, fun bases bufs args b st h hE => ?_⟩
+  refine ⟨fun order hperm => Source.ew_kernel_source hsrc (srcBases_of h) bufs args order hperm,
+    fun k hk n hn => ?_, fun inp hrel => ?_⟩
+  · rw [bufOf_get _ hn, hE.buf k hk n hn]
+  obtain ⟨v, hrun, huniq, hbytes, hframe⟩ :=
+    ew_entry_halt h hE hk hkr hloads (hout ▸ hwf'.1) hrel
+  rw [hout] at hbytes hframe
+  refine ⟨v, hrun, huniq, fun n hn => ?_, hframe⟩
+  have hl : n / 4 < 32 := by omega
+  have := hbytes (n / 4) hl (n % 4) (by omega)
+  rw [show bases sp.out + 4 * (n / 4) + n % 4 = bases sp.out + n by omega] at this
+  rw [this, bufOf_get _ hn]
+  congr 2
+  show BitVec.ofNat 8 _ = BitVec.ofNat 8 _
+  congr 2
+  -- the machine's value of lane `n / 4` is the source's
+  rw [← eval_eq_of_rnormE_eq hjoin]
+  show (sp.expr.eval (laneEnv bufs args ⟨n / 4, hl⟩)).toNat = _
+  congr 1
+  refine LExpr.eval_congr (ps := sp.params) (ρ := laneEnv bufs args ⟨n / 4, hl⟩)
+    (ρ' := tgtEnv sp.params st.cu.mem.vm.mem.get (s0E st inp) (n / 4))
+    (fun k hk => ?_) (fun i hi => ?_) rfl _ hwf'.2
+  · exact (s0E_buf h hE inp hk ⟨n / 4, hl⟩).symm
+  · exact (s0E_arg hE inp hi _).symm
+
+/-! ## The theorem of the ELF path -/
 
 /-- **The TV3 statement of an elementwise kernel** (module docstring). -/
 def EWTV3 (D : LeanNanoLlvm.AST.Definition) (dl : LeanNanoLlvm.AST.DataLayout) (B : ByteArray)
@@ -383,43 +539,23 @@ def EWTV3 (D : LeanNanoLlvm.AST.Definition) (dl : LeanNanoLlvm.AST.DataLayout) (
         (∀ x, x < bases sp.out ∨ bases sp.out + 128 ≤ x →
           v.cu.mem.vm.mem.get x = memR F bases bufs args x)
 
-/-- **`ew_tv3`**: the TV3 theorem of an elementwise kernel from the per-kernel checks. -/
+/-- The ELF statement from the statement at the entry and the launch theorem. -/
+theorem EWTV3E.toEWTV3 {D : LeanNanoLlvm.AST.Definition} {dl : LeanNanoLlvm.AST.DataLayout}
+    {B : ByteArray} {name : String} {sp : EWSpec} {body : Array (BitVec 32)}
+    (h : EWTV3E D dl sp body) (F : ObjFacts B name sp.params body) : EWTV3 D dl B name sp F := by
+  refine ⟨h.1, fun bases bufs args hc => ?_⟩
+  obtain ⟨hs, hin, ht⟩ := h.2 bases bufs args _ _ hc (ew_launch_abiEntry F bufs args hc)
+  exact ⟨hs, hin, (ew_launch F hc bufs args).1, ht⟩
+
+/-- **`ew_tv3`**: the TV3 theorem of an elementwise kernel from the per-kernel checks
+(`ew_tv3_entry` and the launch theorem). -/
 theorem ew_tv3 {D : LeanNanoLlvm.AST.Definition} {dl : LeanNanoLlvm.AST.DataLayout}
     {B : ByteArray} {name : String} {sp : EWSpec} {body : Array (BitVec 32)} {r : TgtResult}
     (hsrc : Source.srcAnalyze D dl = some sp) (F : ObjFacts B name sp.params body)
     (hk : EWKernel sp.params body r) (hjoin : rnormE sp.expr = rnormE r.expr)
     (hout : r.out = sp.out) (hwf : sp.wf = true) (hkr : r.kargRead ≤ 4096)
     (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true) (hlen : sp.params.length ≤ 2 ^ 20) :
-    EWTV3 D dl B name sp F := by
-  have hwf' : isPtrAt sp.params sp.out = true ∧ sp.expr.wf sp.params = true := by
-    simpa [EWSpec.wf] using hwf
-  refine ⟨⟨satBases, satBases_ok hlen⟩, fun bases bufs args h => ?_⟩
-  obtain ⟨hlaunch, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hbuf, -⟩ :=
-    ew_launch F h bufs args
-  refine ⟨fun order hperm => Source.ew_kernel_source hsrc (srcBases_of h) bufs args order hperm,
-    fun k hk n hn => ?_, hlaunch, fun inp hrel => ?_⟩
-  · rw [bufOf_get _ hn]
-    simp only [memR, stR]
-    rw [hbuf k hk n hn]
-  obtain ⟨v, hrun, huniq, hbytes, hframe⟩ :=
-    ew_launch_halt h bufs args hk hkr hloads (hout ▸ hwf'.1) hrel
-  rw [hout] at hbytes hframe
-  refine ⟨v, hrun, huniq, fun n hn => ?_, hframe⟩
-  have hl : n / 4 < 32 := by omega
-  have := hbytes (n / 4) hl (n % 4) (by omega)
-  rw [show bases sp.out + 4 * (n / 4) + n % 4 = bases sp.out + n by omega] at this
-  rw [this, bufOf_get _ hn]
-  congr 2
-  show BitVec.ofNat 8 _ = BitVec.ofNat 8 _
-  congr 2
-  -- the machine's value of lane `n / 4` is the source's
-  rw [← eval_eq_of_rnormE_eq hjoin]
-  show (sp.expr.eval (laneEnv bufs args ⟨n / 4, hl⟩)).toNat = _
-  congr 1
-  refine LExpr.eval_congr (ps := sp.params) (ρ := laneEnv bufs args ⟨n / 4, hl⟩)
-    (ρ' := tgtEnv sp.params (memR F bases bufs args) (s0R F bases bufs args inp) (n / 4))
-    (fun k hk => ?_) (fun i hi => ?_) rfl _ hwf'.2
-  · exact (s0R_buf h bufs args inp hk ⟨n / 4, hl⟩).symm
-  · exact (s0R_arg h bufs args inp hi _).symm
+    EWTV3 D dl B name sp F :=
+  (ew_tv3_entry hsrc hk hjoin hout hwf hkr hloads hlen).toEWTV3 F
 
 end RjLLVM.Gen

@@ -72,69 +72,57 @@ abbrev ewBase (body : Array (BitVec 32)) (P : List TI) (k0 : Nat) : List Pend :=
 
 /-! ## The synchronous bytes are the machine's -/
 
-section EW
+section Entry
 
-variable {B : ByteArray} {name : String} {sp : EWSpec} {body : Array (BitVec 32)}
+variable {sp : EWSpec} {body : Array (BitVec 32)}
 
 set_option maxHeartbeats 1000000 in
-/-- **The bytes of the synchronous run are the bytes of the machine's halt.** For every input of
-the contract and every environment of the model, the launched machine halts in `v`, its only
-finished outcome, and the memory of `v` is the memory of `trun r.prog` from the body entry. -/
-theorem ew_trun_halt (F : ObjFacts B name sp.params body) {r : TgtResult}
+/-- **The bytes of the synchronous run are the bytes of the machine's halt.** For a machine
+state `st` that meets the entry assumption on an input of the contract, and every environment of
+the model, the machine halts from `st` in `v`, its only finished outcome, and the memory of `v`
+is the memory of `trun r.prog` from the body entry. -/
+theorem ew_trun_halt_entry {r : TgtResult}
     (htgt : tgtAnalyze sp.params body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog)
     (hkr : r.kargRead ≤ 4096)
     (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out) (hout : r.out = sp.out)
     (hptr : isPtrAt sp.params sp.out = true) {bases : Nat → Nat}
-    (hc : EWLaunchContract sp.params bases) (bufs : Nat → Fin 32 → BitVec 32)
-    (args : Nat → BitVec 32) {inp : Inputs} (hrel : NoExternalReleases inp) :
-    ∃ v, Reach (mstep cfg Table.forms5 inp) noExit (stR F bases bufs args) (.halt v) ∧
-      (∀ o, Reach (mstep cfg Table.forms5 inp) noExit (stR F bases bufs args) o → o.Done →
-        o = .halt v) ∧
-      v.cu.mem.vm.mem.get = (trun r.prog (bodyEntry F bases bufs args inp)).2 := by
+    (hc : EWLaunchContract sp.params bases) {bufs : Nat → Fin 32 → BitVec 32}
+    {args : Nat → BitVec 32} {b : Nat} {st : Isa.cdna5.State cfg}
+    (hE : AbiEntry (ewText body) sp.params bases bufs args b st) {inp : Inputs}
+    (hrel : NoExternalReleases inp) :
+    ∃ v, Reach (mstep cfg Table.forms5 inp) noExit st (.halt v) ∧
+      (∀ o, Reach (mstep cfg Table.forms5 inp) noExit st o → o.Done → o = .halt v) ∧
+      v.cu.mem.vm.mem.get = (trun r.prog (bodyEntryE st inp)).2 := by
   have hpo : isPtrAt sp.params r.out = true := hout ▸ hptr
-  obtain ⟨v, hrun, huniq, hbytes, hframe⟩ := ew_launch_halt (F := F) hc bufs args
+  obtain ⟨v, hrun, huniq, hbytes, hframe⟩ := ew_entry_halt hc hE
     (ew_kernel htgt hfacts) hkr (fun k hk => (hloads k hk).1) hpo hrel
-  obtain ⟨-, -, -, -, -, -, -, hv0, -, -, -, -, -, -, -, -, -, -, -, -, -, hkacc, hbacc⟩ :=
-    ew_launch F hc bufs args
   obtain ⟨-, A, hA, hAout, hkm, hld⟩ := tgtAnalyze_spec htgt
-  let st := stR F bases bufs args
-  let s := s0R F bases bufs args inp
-  let M := memR F bases bufs args
-  let s0 := RjLLVM.Fill.prologueWave s
+  let M := st.cu.mem.vm.mem.get
+  let s0 := RjLLVM.Fill.prologueWave (s0E st inp)
   have hP : ∀ k, isPtrAt sp.params k = true → argPtr sp.params M s0 k = BitVec.ofNat 64 (bases k) :=
     fun k hk => by
       show argPtr _ _ (RjLLVM.Fill.prologueWave _) _ = _
-      rw [argPtr_prologueWave, s0R_argPtr hc bufs args inp hk]
+      rw [argPtr_prologueWave, s0E_argPtr hc hE inp hk]
   have hex : ∀ l < 32, (execOf s0).getLsbD l = true := fun l hl => by
     show (execOf (RjLLVM.Fill.prologueWave _)).getLsbD l = true
-    rw [RjLLVM.Fill.execOf_prologueWave, s0R_exec F bases bufs args inp]
+    rw [RjLLVM.Fill.execOf_prologueWave, s0E_exec hE inp]
     revert l; decide
   have hv : ∀ l < 32, s0.readCell (.vgpr 0 l) = BitVec.ofNat 32 l := fun l hl => by
     show (RjLLVM.Fill.prologueWave _).readCell _ = _
-    rw [RjLLVM.Fill.prologueWave_vgpr0, s0R_readCell]
-    exact hv0 l hl
-  have hacc : ∀ {k}, isPtrAt sp.params k = true → ∀ kind, (kind = .read ∨ kind = .write) →
-      AccessOk st.cu.mem.vm.layout ⟨kind, BitVec.ofNat 64 (bases k), 128⟩ := by
-    intro k hk kind hkind
-    have hf := hc.fits k hk
-    refine ⟨by simp only [toNat_ofNat_of_fits hf]; omega, fun i hi => ?_⟩
-    simp only [toNat_ofNat_of_fits hf]
-    rcases hkind with rfl | rfl
-    · exact (hbacc k hk i hi).1
-    · exact (hbacc k hk i hi).2
+    rw [RjLLVM.Fill.prologueWave_vgpr0, s0E_readCell]
+    exact hE.v0 l hl
   have hB : Bnd sp.params st.cu.mem.vm.layout M s0 A := by
     refine ⟨?_, fun p hp => ?_, fun p e he => ?_⟩
     · show AccessOk _ ⟨.read, RjLLVM.Fill.kernAddr (RjLLVM.Fill.prologueWave _), _⟩
-      rw [RjLLVM.Fill.kernAddr_prologueWave, s0R_kernAddr hc bufs args inp, hkm]
-      exact ⟨by show ewKargAddr + _ ≤ _; simp only [ewKargAddr]; omega,
-        fun i hi => hkacc i (by dsimp only at hi; omega)⟩
+      rw [RjLLVM.Fill.kernAddr_prologueWave, hkm]
+      exact abiEntry_kargAcc hE inp hkr
     · rw [hld] at hp
       rw [hP p (hloads p hp).1]
-      exact hacc (hloads p hp).1 .read (.inl rfl)
+      exact abiEntry_bufAcc hc hE (hloads p hp).1 .read (.inl rfl)
     · rw [hAout, Option.some.injEq, Prod.mk.injEq] at he
       obtain ⟨rfl, -⟩ := he
       rw [hout, hP _ hptr]
-      exact hacc hptr .write (.inr rfl)
+      exact abiEntry_bufAcc hc hE hptr .write (.inr rfl)
   obtain ⟨-, hR⟩ := run_sound (L := st.cu.mem.vm.layout) hex r.prog hA (rel_init sp.params M hv) hB
   obtain ⟨a, byte, ha, hbyte, hmem⟩ := hR.mem1 r.out r.expr hAout
   have hf := hc.fits r.out hpo
@@ -152,16 +140,112 @@ theorem ew_trun_halt (F : ObjFacts B name sp.params body) {r : TgtResult}
     have hj : (x - bases r.out) % 4 < 4 := Nat.mod_lt _ (by decide)
     have hxe : x = bases r.out + 4 * ((x - bases r.out) / 4) + (x - bases r.out) % 4 := by omega
     rw [hxe, hbytes _ hl _ hj, ← ha' _ hl, lstoreMem_asc hasc hl (hex _ hl) hj, hbyte _ hl _ hj]
-    show _ = RjLLVM.Fill.dwordByte (r.expr.eval (tgtEnv sp.params M (RjLLVM.Fill.prologueWave s) _)) _
+    show _ = RjLLVM.Fill.dwordByte (r.expr.eval (tgtEnv sp.params M (RjLLVM.Fill.prologueWave _) _)) _
     rw [tgtEnv_prologueWave]
   · rw [hframe x (by omega)]
     refine (lstoreMem_out fun l hl _ hc' => ?_).symm
     rw [ha' l hl] at hc'
     omega
 
+end Entry
+
+section EW
+
+variable {B : ByteArray} {name : String} {sp : EWSpec} {body : Array (BitVec 32)}
+
+/-- **The bytes of the synchronous run are the bytes of the machine's halt**, at the launched
+state (`ew_trun_halt_entry`). -/
+theorem ew_trun_halt (F : ObjFacts B name sp.params body) {r : TgtResult}
+    (htgt : tgtAnalyze sp.params body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog)
+    (hkr : r.kargRead ≤ 4096)
+    (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out) (hout : r.out = sp.out)
+    (hptr : isPtrAt sp.params sp.out = true) {bases : Nat → Nat}
+    (hc : EWLaunchContract sp.params bases) (bufs : Nat → Fin 32 → BitVec 32)
+    (args : Nat → BitVec 32) {inp : Inputs} (hrel : NoExternalReleases inp) :
+    ∃ v, Reach (mstep cfg Table.forms5 inp) noExit (stR F bases bufs args) (.halt v) ∧
+      (∀ o, Reach (mstep cfg Table.forms5 inp) noExit (stR F bases bufs args) o → o.Done →
+        o = .halt v) ∧
+      v.cu.mem.vm.mem.get = (trun r.prog (bodyEntry F bases bufs args inp)).2 :=
+  ew_trun_halt_entry htgt hfacts hkr hloads hout hptr hc (ew_launch_abiEntry F bufs args hc) hrel
+
 end EW
 
 /-! ## The statement -/
+
+/-- **The checked-async content at the entry** (no code object): the fields of
+`EWCheckedAsync`, with `EWCheckedSyncAt` for `sync`, for the target from the entry states `init`
+(code addresses `eb`). -/
+structure EWCheckedAsyncAt (D : Definition) (dl : DataLayout) (sp : EWSpec)
+    (body : Array (BitVec 32)) (eb : EWIn → Nat) (init : EWIn → Isa.cdna5.State cfg)
+    (Full : Beh EWIn (Result TV3.Obs)) (P : List TI) (k0 : Nat) : Prop where
+  sync : EWCheckedSyncAt D dl sp body eb init Full
+  code : (∀ b, BodyFacts b body 0 P) ∧ asyncOkB (ewText body) k0 P = true ∧
+    (∃ ds, RjLLVM.Timing.decodeText (ewText body) = .ok ds ∧
+      RjLLVM.Timing.effects ds = .ok (ewEffects body) ∧ bodyOpsB ds k0 P = true) ∧
+    checkOk (ewEffects body) = true ∧ ScoreboardSafe (ewEffects body)
+  asyncSafe : ∀ (i : EWIn) (inp : Inputs) (st : WState),
+    WReach (ewAProg body P k0) (bodyEntryE (init i) inp) st → st.ended = false →
+    ∀ e, (ewEffects body)[k0 + st.k]? = some e →
+      SafeIssue e (ewBase body P k0 ++ st.pends k0)
+  asyncRefinesSync : ∀ (i : EWIn) (inp : Inputs) (st : WState),
+    WReach (ewAProg body P k0) (bodyEntryE (init i) inp) st → st.Halted →
+    (∀ x, x ≠ .pcLo → x ≠ .pcHi →
+      st.s.readCell x = (trun P (bodyEntryE (init i) inp)).1.readCell x) ∧
+    st.M = (trun P (bodyEntryE (init i) inp)).2
+  asyncObs : ∀ i, ewC sp i → ∀ inp : Inputs, NoExternalReleases inp → ∀ st : WState,
+    WReach (ewAProg body P k0) (bodyEntryE (init i) inp) st → st.Halted →
+    ∃ v, Reach (mstep cfg Table.forms5 inp) noExit (init i) (.halt v) ∧
+      (∀ o, Reach (mstep cfg Table.forms5 inp) noExit (init i) o → o.Done → o = .halt v) ∧
+      v.cu.mem.vm.mem.get = st.M ∧ tgtObs st.M = ewObsAt sp init i
+  asyncComplete : ∀ (i : EWIn) (inp : Inputs) (f : Nat → WState),
+    WRun (ewAProg body P k0) (bodyEntryE (init i) inp) f → Fair f → ∃ n, (f n).Halted
+  asyncCanComplete : ∀ (i : EWIn) (inp : Inputs), ∃ st,
+    WReach (ewAProg body P k0) (bodyEntryE (init i) inp) st ∧ st.Halted
+  assumptions : asyncAssumptions =
+      ["A-ASYNC", "A-CAPTURE", "A-WAIT0", "A-STORE-VIS", "A-PREFETCH", "A-END"] ∧
+    ∀ a ∈ asyncAssumptions, a ∈ RjLLVM.Timing.assumptions.map (·.1)
+  envModel : ∀ i p, (ewTgtAt init).init i p → NoExternalReleases p.1
+
+section At
+
+variable {D : Definition} {dl : DataLayout} {sp : EWSpec} {body : Array (BitVec 32)}
+  {eb : EWIn → Nat} {init : EWIn → Isa.cdna5.State cfg}
+
+/-- **The checked-async content at the entry**: the checked-sync content, the `TV3At` instance,
+the entry assumption on the contract, and the Boolean check `asyncOkB` of the kernel text. -/
+theorem ew_checked_async_at {Full : Beh EWIn (Result TV3.Obs)}
+    (hsync : EWCheckedSyncAt D dl sp body eb init Full) (h3 : TV3At D dl sp init)
+    (hE : ∀ i, ewC sp i → AbiEntry (ewText body) sp.params i.bases i.bufs i.args (eb i) (init i))
+    (hptr : isPtrAt sp.params sp.out = true) {r : TgtResult}
+    (htgt : tgtAnalyze sp.params body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog)
+    (hkr : r.kargRead ≤ 4096) (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out)
+    (hout : r.out = sp.out) {k0 : Nat} (hck : asyncOkB (ewText body) k0 r.prog = true) :
+    EWCheckedAsyncAt D dl sp body eb init Full r.prog k0 := by
+  obtain ⟨ds, hd, hEf, hops, hcheck, hsafe, hA, hb, hbase⟩ := async_of_text hck
+  refine ⟨hsync, ⟨hfacts, hck, ⟨ds, hd, hEf, hops⟩, hcheck, hsafe⟩, ?_, ?_, ?_, ?_, ?_,
+    ⟨rfl, asyncAssumptions_named⟩, hsync.envModel⟩
+  · intro i inp st hr hend e he
+    exact async_safe hA hb hbase hsafe hr hend he
+  · intro i inp st hr hH
+    exact async_refines_sync hA hb hbase hsafe hr hH
+  · intro i hi inp hrel st hr hH
+    obtain ⟨v, hrun, huniq, hvm⟩ :=
+      ew_trun_halt_entry htgt hfacts hkr hloads hout hptr hi (hE i hi) hrel
+    have hM := (async_refines_sync hA hb hbase hsafe hr hH).2
+    obtain ⟨-, hin, htv⟩ := h3.2 i hi
+    obtain ⟨v', hrun', huniq', hbytes', hframe'⟩ := htv inp hrel
+    have hvv : Outcome.halt v = .halt v' := huniq' _ hrun trivial
+    injection hvv with hvv
+    subst hvv
+    refine ⟨v, hrun, huniq, by rw [hvm, hM], ?_⟩
+    rw [hM, ← hvm]
+    exact obs_eq hptr hi hin hbytes' hframe'
+  · intro i inp f hrun hfair
+    exact fair_run_halts hrun hfair
+  · intro i inp
+    exact can_halt hA _
+
+end At
 
 /-- **The checked-async statement of an elementwise kernel** (module docstring). -/
 structure EWCheckedAsync (D : Definition) (dl : DataLayout) (B : ByteArray) (name : String)
@@ -209,29 +293,10 @@ theorem ew_checked_async {Full : Beh EWIn (Result TV3.Obs)}
     (htgt : tgtAnalyze sp.params body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog)
     (hkr : r.kargRead ≤ 4096) (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out)
     (hout : r.out = sp.out) {k0 : Nat} (hck : asyncOkB (ewText body) k0 r.prog = true) :
-    EWCheckedAsync D dl B name sp F Full r.prog k0 := by
-  obtain ⟨ds, hd, hE, hops, hcheck, hsafe, hA, hb, hbase⟩ := async_of_text hck
-  refine ⟨hsync, ⟨hfacts, hck, ⟨ds, hd, hE, hops⟩, hcheck, hsafe⟩, ?_, ?_, ?_, ?_, ?_,
-    ⟨rfl, asyncAssumptions_named⟩, hsync.envModel⟩
-  · intro i inp st hr hend e he
-    exact async_safe hA hb hbase hsafe hr hend he
-  · intro i inp st hr hH
-    exact async_refines_sync hA hb hbase hsafe hr hH
-  · intro i hi inp hrel st hr hH
-    obtain ⟨v, hrun, huniq, hvm⟩ :=
-      ew_trun_halt F htgt hfacts hkr hloads hout hptr hi i.bufs i.args hrel
-    have hM := (async_refines_sync hA hb hbase hsafe hr hH).2
-    obtain ⟨-, hin, -, htv⟩ := h3.2 i.bases i.bufs i.args hi
-    obtain ⟨v', hrun', huniq', hbytes', hframe'⟩ := htv inp hrel
-    have hvv : Outcome.halt v = .halt v' := huniq' _ hrun trivial
-    injection hvv with hvv
-    subst hvv
-    refine ⟨v, hrun, huniq, by rw [hvm, hM], ?_⟩
-    rw [hM, ← hvm]
-    exact obs_eq hptr hi hin hbytes' hframe'
-  · intro i inp f hrun hfair
-    exact fair_run_halts hrun hfair
-  · intro i inp
-    exact can_halt hA _
+    EWCheckedAsync D dl B name sp F Full r.prog k0 :=
+  have hA := ew_checked_async_at hsync.toAt h3.toAt (fun _ hi => stF_abiEntry F hi) hptr htgt
+    hfacts hkr hloads hout hck
+  ⟨hsync, hA.code, hA.asyncSafe, hA.asyncRefinesSync, hA.asyncObs, hA.asyncComplete,
+    hA.asyncCanComplete, hA.assumptions, hA.envModel⟩
 
 end RjLLVM.Refinement.Async

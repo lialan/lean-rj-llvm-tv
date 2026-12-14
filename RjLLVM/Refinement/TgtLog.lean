@@ -382,14 +382,102 @@ theorem entryPermitted_of_mem {ps : List Param} {bases : Nat → Nat} {out pb : 
 
 /-! ## The elementwise kernels -/
 
+section Entry
+
+variable {sp : EWSpec} {body : Array (BitVec 32)}
+
+set_option maxHeartbeats 1000000 in
+/-- **The log from the entry.** From a machine state `st` that meets the entry assumption, the
+machine halts in `v`, and the log of `v` is the log of `st` followed by entries whose keys are
+`progKeys` of the body from its entry (`bodyEntryE`), on the pages of `st`'s layout; the faults
+are those of `st`. -/
+theorem ew_tgt_log_entry {r : TgtResult}
+    (htgt : tgtAnalyze sp.params body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog)
+    (hkr : r.kargRead ≤ 4096)
+    (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out) (hout : r.out = sp.out)
+    (hptr : isPtrAt sp.params sp.out = true) {bases : Nat → Nat}
+    (hc : EWLaunchContract sp.params bases) {bufs : Nat → Fin 32 → BitVec 32}
+    {args : Nat → BitVec 32} {b : Nat} {st : Isa.cdna5.State cfg}
+    (hE : AbiEntry (ewText body) sp.params bases bufs args b st) {inp : Inputs}
+    (hrel : NoExternalReleases inp) :
+    ∃ v, Reach (mstep cfg Table.forms5 inp) noExit st (.halt v) ∧
+      LogExt st.cu.mem.vm v.cu.mem.vm
+        (progKeys st.cu.mem.vm.layout.pageBytes r.prog (bodyEntryE st inp)) := by
+  have hacc : ∀ {k}, isPtrAt sp.params k = true → ∀ kind, (kind = .read ∨ kind = .write) →
+      AccessOk st.cu.mem.vm.layout ⟨kind, argPtr sp.params st.cu.mem.vm.mem.get (s0E st inp) k,
+        128⟩ := fun hk kind hkind => by
+    rw [s0E_argPtr hc hE inp hk]
+    exact abiEntry_bufAcc hc hE hk kind hkind
+  exact ew_kernel_ids_log hrel (fun _ => True) (fun _ => True) (fun _ => True)
+    (abiEntry_minv hE inp) hE.pc (abiEntry_body hE) (abiEntry_end hE)
+    (by decide) (fun l hl => by rw [s0E_readCell]; exact hE.v0 l hl)
+    (fun l hl => by rw [s0E_exec hE]; revert l; decide) htgt hfacts
+    (abiEntry_kargAcc hE inp hkr)
+    (fun k hk => hacc (hloads k hk).1 .read (.inl rfl))
+    (by rw [hout]; exact hacc hptr .write (.inr rfl))
+
+/-- **Every entry the machine logs is permitted** (plan §1 item 5, §2 A2), from the entry. For
+a body that the target analysis accepts (`r`), with the output of the source (`hout`) and loads
+only from pointer parameters other than the output (`hloads`): for a machine state `st` that
+meets the entry assumption on an input of the contract and every machine environment of the
+model, every run from `st` to a halt `v` appends to the log only entries that are
+`EntryPermitted`, and reports no new fault. -/
+theorem ew_log_permitted_entry {r : TgtResult}
+    (htgt : tgtAnalyze sp.params body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog)
+    (hkr : r.kargRead ≤ 4096)
+    (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out) (hout : r.out = sp.out)
+    (hptr : isPtrAt sp.params sp.out = true) {bases : Nat → Nat}
+    (hc : EWLaunchContract sp.params bases) {bufs : Nat → Fin 32 → BitVec 32}
+    {args : Nat → BitVec 32} {b : Nat} {st : Isa.cdna5.State cfg}
+    (hE : AbiEntry (ewText body) sp.params bases bufs args b st) {inp : Inputs}
+    (hrel : NoExternalReleases inp) :
+    ∀ v, Reach (mstep cfg Table.forms5 inp) noExit st (.halt v) →
+      ∃ es : List Access,
+        v.cu.mem.vm.log = st.cu.mem.vm.log ++ es.toArray ∧
+        v.cu.mem.vm.faults = st.cu.mem.vm.faults ∧
+        ∀ e ∈ es, EntryPermitted sp.params bases sp.out (key e) := by
+  intro v hv
+  obtain ⟨v', hv', ⟨⟨es, hlog, hkeys⟩, hf, -⟩⟩ :=
+    ew_tgt_log_entry htgt hfacts hkr hloads hout hptr hc hE hrel
+  have e : Outcome.halt v = Outcome.halt v' := noexit_unique hv hv' trivial trivial
+  injection e with e
+  subst e
+  refine ⟨es, hlog, hf, fun e he => ?_⟩
+  have hk : key e ∈ progKeys st.cu.mem.vm.layout.pageBytes r.prog (bodyEntryE st inp) := by
+    rw [← hkeys]; exact List.mem_map_of_mem he
+  exact entryPermitted_of_mem (ew_tgt_access_entry htgt hkr hloads hout hptr hc hE inp) hk
+
+/-- **The halt of a `TV3At` instance logs only permitted entries.** For a family of entry
+states that meet the entry assumption on the contract: for every input of the contract and
+every machine environment of the model, the machine halts from `init i` in a unique `v`, and `v`
+appends to the log of `init i` only `EntryPermitted` entries and no fault. -/
+theorem TV3At.log_permitted {D : LeanNanoLlvm.AST.Definition}
+    {dl : LeanNanoLlvm.AST.DataLayout} {init : EWIn → Isa.cdna5.State cfg}
+    (h : TV3At D dl sp init) {eb : EWIn → Nat}
+    (hE : ∀ i, ewC sp i → AbiEntry (ewText body) sp.params i.bases i.bufs i.args (eb i) (init i))
+    (hptr : isPtrAt sp.params sp.out = true) {r : TgtResult}
+    (htgt : tgtAnalyze sp.params body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog)
+    (hkr : r.kargRead ≤ 4096)
+    (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out) (hout : r.out = sp.out) :
+    ∀ i, ewC sp i → ∀ inp : Inputs, NoExternalReleases inp →
+      ∃ v, Reach (mstep cfg Table.forms5 inp) noExit (init i) (.halt v) ∧
+        (∀ o, Reach (mstep cfg Table.forms5 inp) noExit (init i) o → o.Done → o = .halt v) ∧
+        ∃ es : List Access,
+          v.cu.mem.vm.log = (init i).cu.mem.vm.log ++ es.toArray ∧
+          v.cu.mem.vm.faults = (init i).cu.mem.vm.faults ∧
+          ∀ e ∈ es, EntryPermitted sp.params i.bases sp.out (key e) := by
+  intro i hi inp hrel
+  obtain ⟨v, hv, hu, -⟩ := (h.2 i hi).2.2 inp hrel
+  exact ⟨v, hv, hu,
+    ew_log_permitted_entry htgt hfacts hkr hloads hout hptr hi (hE i hi) hrel v hv⟩
+
+end Entry
+
 section EW
 
 variable {B : ByteArray} {name : String} {sp : EWSpec} {body : Array (BitVec 32)}
 
-set_option maxHeartbeats 1000000 in
-/-- **The log of the launched machine.** The launched machine halts in `v`, and the log of `v`
-is the launched log followed by entries whose keys are `progKeys` of the body from its entry
-(`bodyEntry`), on the launched layout's pages; the faults are the launched faults. -/
+/-- **The log of the launched machine** (`ew_tgt_log_entry` at the launched state). -/
 theorem ew_tgt_log (F : ObjFacts B name sp.params body) {r : TgtResult}
     (htgt : tgtAnalyze sp.params body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog)
     (hkr : r.kargRead ≤ 4096)
@@ -400,52 +488,11 @@ theorem ew_tgt_log (F : ObjFacts B name sp.params body) {r : TgtResult}
     ∃ v, Reach (mstep cfg Table.forms5 inp) noExit (stR F bases bufs args) (.halt v) ∧
       LogExt (stR F bases bufs args).cu.mem.vm v.cu.mem.vm
         (progKeys (stR F bases bufs args).cu.mem.vm.layout.pageBytes r.prog
-          (bodyEntry F bases bufs args inp)) := by
-  obtain ⟨-, -, -, -, hpc, -, -, hv0, -, -, hwait, hready, -, hidle, hloaded, hscr, -, -, -, -, -,
-    hkacc, hbacc⟩ := ew_launch F hc bufs args
-  let b : BitVec 64 := BitVec.ofNat 64 (ewCodeBase + F.entryVaddr)
-  let st := stR F bases bufs args
-  let s := s0R F bases bufs args inp
-  let M := memR F bases bufs args
-  have hl : Loaded b (ewText body) st := hloaded
-  have hlp : Loaded b RjLLVM.Fill.prologueCode st := by
-    have := RjLLVM.Fill.loaded_sub hl 0 (by rw [ewText_size]; omega) (ewText_prologue body)
-    simpa using this
-  have hlb : Loaded (ewBodyBase b) body st :=
-    RjLLVM.Fill.loaded_sub hl _ (by rw [ewText_size]; omega) (ewText_body body)
-  have hle : Loaded (ewEndBase b body) RjLLVM.Fill.endCode st := by
-    have := RjLLVM.Fill.loaded_sub hl _ (by rw [ewText_size]; exact Nat.le_refl _)
-      (ewText_end body)
-    rw [Nat.mul_add, BitVec.ofNat_add, ← BitVec.add_assoc] at this
-    exact this
-  have hJ : MInv inp b RjLLVM.Fill.prologueCode {} st.cu.mem.vm.layout st s M :=
-    ⟨rfl, rfl, ⟨hready.iss, hready.bank, hready.wm, hready.pend⟩, hwait, hidle, hlp, hscr, rfl⟩
-  have hacc : ∀ {k}, isPtrAt sp.params k = true → ∀ kind, (kind = .read ∨ kind = .write) →
-      AccessOk st.cu.mem.vm.layout ⟨kind, argPtr sp.params M s k, 128⟩ := by
-    intro k hk kind hkind
-    have hf := hc.fits k hk
-    rw [s0R_argPtr (F := F) hc bufs args inp hk]
-    refine ⟨by simp only [toNat_ofNat_of_fits hf]; omega, fun i hi => ?_⟩
-    simp only [toNat_ofNat_of_fits hf]
-    rcases hkind with rfl | rfl
-    · exact (hbacc k hk i hi).1
-    · exact (hbacc k hk i hi).2
-  exact ew_kernel_ids_log hrel (fun _ => True) (fun _ => True) (fun _ => True) hJ hpc hlb hle
-    (by decide) (fun l hl => by rw [s0R_readCell]; exact hv0 l hl)
-    (fun l hl => by rw [s0R_exec]; revert l; decide) htgt hfacts
-    (by
-      rw [s0R_kernAddr (F := F) hc bufs args inp]
-      exact ⟨by show ewKargAddr + _ ≤ _; simp only [ewKargAddr]; omega,
-        fun i hi => hkacc i (by dsimp only at hi; omega)⟩)
-    (fun k hk => hacc (hloads k hk).1 .read (.inl rfl))
-    (by rw [hout]; exact hacc hptr .write (.inr rfl))
+          (bodyEntry F bases bufs args inp)) :=
+  ew_tgt_log_entry htgt hfacts hkr hloads hout hptr hc (ew_launch_abiEntry F bufs args hc) hrel
 
-/-- **Every entry the machine logs is permitted** (plan §1 item 5, §2 A2). For a body that the
-target analysis accepts (`r`), with the output of the source (`hout`) and loads only from pointer
-parameters other than the output (`hloads`): for every input of the contract and every machine
-environment, every run of the launched machine to a halt `v` appends to the launched log only
-entries that are `EntryPermitted`, and reports no new fault. The prologue and `s_endpgm` append
-nothing; the kernarg loads and the per-lane loads and stores append their page chunks. -/
+/-- **Every entry the launched machine logs is permitted** (`ew_log_permitted_entry` at the
+launched state). -/
 theorem ew_log_permitted (F : ObjFacts B name sp.params body) {r : TgtResult}
     (htgt : tgtAnalyze sp.params body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog)
     (hkr : r.kargRead ≤ 4096)
@@ -456,23 +503,12 @@ theorem ew_log_permitted (F : ObjFacts B name sp.params body) {r : TgtResult}
         ∃ es : List Access,
           v.cu.mem.vm.log = (stR F i.bases i.bufs i.args).cu.mem.vm.log ++ es.toArray ∧
           v.cu.mem.vm.faults = (stR F i.bases i.bufs i.args).cu.mem.vm.faults ∧
-          ∀ e ∈ es, EntryPermitted sp.params i.bases sp.out (key e) := by
-  intro i hi inp hrel v hv
-  obtain ⟨v', hv', ⟨⟨es, hlog, hkeys⟩, hf, -⟩⟩ :=
-    ew_tgt_log F htgt hfacts hkr hloads hout hptr hi i.bufs i.args hrel
-  have e : Outcome.halt v = Outcome.halt v' := noexit_unique hv hv' trivial trivial
-  injection e with e
-  subst e
-  refine ⟨es, hlog, hf, fun e he => ?_⟩
-  have hk : key e ∈ progKeys (stR F i.bases i.bufs i.args).cu.mem.vm.layout.pageBytes r.prog
-      (bodyEntry F i.bases i.bufs i.args inp) := by
-    rw [← hkeys]; exact List.mem_map_of_mem he
-  exact entryPermitted_of_mem
-    (ew_tgt_access F htgt hkr hloads hout hptr hi i.bufs i.args inp) hk
+          ∀ e ∈ es, EntryPermitted sp.params i.bases sp.out (key e) :=
+  fun i hi _ hrel => ew_log_permitted_entry htgt hfacts hkr hloads hout hptr hi (stF_abiEntry F hi)
+    hrel
 
-/-- **The halt of an `EWTV3` instance logs only permitted entries.** For every input of the
-contract and every machine environment, the launched machine halts in a unique `v`, and `v`
-appends to the launched log only `EntryPermitted` entries and no fault. -/
+/-- **The halt of an `EWTV3` instance logs only permitted entries** (`TV3At.log_permitted` at
+the launched states). -/
 theorem EWTV3.log_permitted {D : LeanNanoLlvm.AST.Definition}
     {dl : LeanNanoLlvm.AST.DataLayout} {F : ObjFacts B name sp.params body}
     (h : EWTV3 D dl B name sp F) (hptr : isPtrAt sp.params sp.out = true) {r : TgtResult}
@@ -486,10 +522,8 @@ theorem EWTV3.log_permitted {D : LeanNanoLlvm.AST.Definition}
         ∃ es : List Access,
           v.cu.mem.vm.log = (stR F i.bases i.bufs i.args).cu.mem.vm.log ++ es.toArray ∧
           v.cu.mem.vm.faults = (stR F i.bases i.bufs i.args).cu.mem.vm.faults ∧
-          ∀ e ∈ es, EntryPermitted sp.params i.bases sp.out (key e) := by
-  intro i hi inp hrel
-  obtain ⟨v, hv, hu, -⟩ := (h.2 i.bases i.bufs i.args hi).2.2.2 inp hrel
-  exact ⟨v, hv, hu, ew_log_permitted F htgt hfacts hkr hloads hout hptr i hi inp hrel v hv⟩
+          ∀ e ∈ es, EntryPermitted sp.params i.bases sp.out (key e) :=
+  h.toAt.log_permitted (fun _ hi => stF_abiEntry F hi) hptr htgt hfacts hkr hloads hout
 
 end EW
 
