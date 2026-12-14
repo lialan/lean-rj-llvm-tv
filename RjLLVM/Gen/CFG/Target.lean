@@ -119,8 +119,13 @@ theorem cf_body_reach (hrel : ∀ k, inp.releases k = []) {ps : List Param}
       cases hA
       exact crun_reach hrel hs Pr r.prog.length r.prog 0 _ _ st s0 M (Nat.le_refl _) hfacts h0 hJ
         hpc0 hR0 hB
-    · exact runF_reach hrel hs Pr hfacts _ 0 _ [] A hA hB 0 CState.init st s0 M (.inl ⟨rfl, rfl⟩)
-        hJ hpc0 ⟨hR0, fun _ _ => rfl, fun x hx => by cases hx⟩
+    · split at hA
+      · rename_i A1 h1
+        cases hA
+        exact runF_reach hrel hs Pr hfacts _ 0 _ [] A h1 hB 0 CState.init st s0 M
+          (.inl ⟨rfl, rfl⟩) hJ hpc0 ⟨hR0, fun _ _ => rfl, fun x hx => by cases hx⟩
+      · exact runF_reach hrel hs Pr hfacts _ 0 _ [] A hA hB 0 CState.init st s0 M
+          (.inl ⟨rfl, rfl⟩) hJ hpc0 ⟨hR0, fun _ _ => rfl, fun x hx => by cases hx⟩
   obtain ⟨E, a, byte, hE, ha, hbyte, hmem⟩ := hR.mem1 r.out r.val hout'
   have hP := hout.1
   have hasc : LaneAsc E a 4 := by
