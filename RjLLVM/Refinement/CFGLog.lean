@@ -6,16 +6,21 @@ import RjLLVM.Gen.CFG.Target
 # The machine's access log of the kernels with control flow
 
 `RjLLVM.Refinement.TgtLog` checks the machine's access log (`Vm.log`) of the straight-line
-bodies (`tgtAnalyze`). This module checks it for the bodies with EXEC masks and
-`s_cbranch_execz` that `RjLLVM.Gen.CFG.Target.cfTgtAnalyze` accepts.
+bodies (`tgtAnalyze`). This module checks it for the bodies that
+`RjLLVM.Gen.CFG.Target.cfTgtAnalyze` accepts: EXEC masks and `s_cbranch_execz` (`CState.run`),
+and uniform branches on SCC and loops with a constant trip count (`runF`).
 
 * `minv_e_log`, `minv_brt_log`: the EXEC-writing step and the branch step append no log entry
   (`machine_step_alu`).
+* `minv_brc_log`, `item_log`: a SOPP branch appends no entry; an item that is not an EXEC
+  branch appends the keys of its straight-line instruction (`CI.ti`) or none.
 * `crun_reach_log`: the run of the body region (`crun_reach`) appends entries whose keys each
   satisfy a predicate `Perm`, when every straight-line instruction whose run-time requirement
   `TI.Pre` holds on a second layout `Lp` has only `Perm` keys. The abstract state's accesses are
   allowed on the machine layout `L` and on `Lp` (`CBnd`); `stepTI_sound` gives `TI.Pre` on both
   at the actual wave. The items a taken branch skips are not executed and append nothing.
+* `runF_reach_log`: the same for the analysis with uniform branches and loops (`runF_reach`);
+  `cf_body_reach_log` takes the analysis that `runAll` used.
 * `cf_kernel_ids_log`: the prologue, the body and `s_endpgm`, from the launch state to the halt.
 * `cf_log_permitted_entry`: with `Lp := permLayout`, every entry is `EntryPermitted`
   (`ti_keys_permitted`: `keys_cover` of one instruction and `permitted_of_accessOk`).
@@ -78,6 +83,63 @@ theorem minv_brt_log (hrel : ∀ k, inp.releases k = []) {b : BitVec 64}
     by rw [wait_brPost]; exact hJ.wait, h3, h4, fun j => by rw [h7]; exact hJ.script j,
     by rw [h5]; exact hJ.layout⟩, hlg⟩
 
+/-- `minv_brc` with the log: a SOPP branch step appends no log entry. -/
+theorem minv_brc_log (hrel : ∀ k, inp.releases k = []) {b : BitVec 64}
+    {code : Array (BitVec 32)} {w0 : WaitCounters} {L : Layout} {st : Isa.cdna5.State cfg}
+    {s : WaveState cfg} {M : Bytes} {k n j t cls : Nat}
+    (hB : BrOkC b code k n j t cls) (hJ : MInv inp b code w0 L st s M)
+    (hpc : s.pc = b + BitVec.ofNat 64 (4 * k)) :
+    ∃ u, (mmachine cfg Table.forms5 inp).step b () st = .next u ∧
+      MInv inp b code w0 L u (brPostC (brCond cls s) s n j) M ∧
+      LogExt st.cu.mem.vm u.cu.mem.vm [] := by
+  have hst := hB.2.2 s hJ.ready hpc
+  obtain ⟨u, h1, h2, h3, h4, h5, h6, h7, hlg⟩ :=
+    RjIsa.Logic.Cdna5.MemLift.machine_step_alu hrel hst hJ.wave hJ.ready.iss hJ.idle hJ.loaded
+  exact ⟨u, h1, ⟨h2, by rw [h6]; exact hJ.mem, ready_brPostC _ n j hJ.ready,
+    by rw [wait_brPostC]; exact hJ.wait, h3, h4, fun j => by rw [h7]; exact hJ.script j,
+    by rw [h5]; exact hJ.layout⟩, hlg⟩
+
+/-- `item_sound` with the log: the step of an item that is not an EXEC branch appends entries
+whose keys each satisfy `Perm`. Only a straight-line instruction (`CI.ti`) appends entries; the
+SALU, VALU and compare items append none. -/
+theorem item_log (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M : Bytes}
+    {s0 : WaveState cfg} {b : BitVec 64} {code : Array (BitVec 32)} {L Lp : Layout} {i : CI}
+    {k : Nat} {P : List CI} {A A' : CState} {st : Isa.cdna5.State cfg} {t : WaveState cfg}
+    {Mt : Bytes} (Perm : LogKey → Prop)
+    (hperm : ∀ (i : TI) (t : WaveState cfg), i.Pre {} Lp t →
+      ∀ x ∈ i.keys L.pageBytes t, Perm x)
+    (hI : i.Ok b code k) (hnb : i.isBrz = false) (hA' : A.step ps k P i = some A')
+    (hJ : MInv inp b code {} L st t Mt) (hpc : t.pc = b + BitVec.ofNat 64 (4 * k))
+    (hR : CRel ps M s0 A t Mt) (hB' : CBnd ps L M s0 A') (hBp : CBnd ps Lp M s0 A') :
+    ∃ u ks, (mmachine cfg Table.forms5 inp).step b () st = .next u ∧
+      LogExt st.cu.mem.vm u.cu.mem.vm ks ∧ ∀ x ∈ ks, Perm x := by
+  cases i with
+  | ti i =>
+    obtain ⟨hpre, -⟩ := stepTI_sound hA' hR hB'
+    obtain ⟨hpreP, -⟩ := stepTI_sound hA' hR hBp
+    obtain ⟨-, u, h1, -, -, hl⟩ := RjLLVM.Gen.Target.minv_ti_log hrel room0 hI hpre hJ hpc
+    exact ⟨u, _, h1, hl, hperm i t hpreP⟩
+  | smask op n D a c =>
+    obtain ⟨u, h1, -, hl⟩ := minv_alu_log hrel hI rfl hJ hpc
+    exact ⟨u, [], h1, hl, fun _ h => by cases h⟩
+  | vcmp p n D a c =>
+    obtain ⟨u, h1, -, hl⟩ := minv_alu_log hrel hI rfl hJ hpc
+    exact ⟨u, [], h1, hl, fun _ h => by cases h⟩
+  | cnd n r a c x =>
+    obtain ⟨u, h1, -, hl⟩ := minv_alu_log hrel hI rfl hJ hpc
+    exact ⟨u, [], h1, hl, fun _ h => by cases h⟩
+  | scmp p sg n a c =>
+    obtain ⟨u, h1, -, hl⟩ := minv_alu_log hrel hI rfl hJ hpc
+    exact ⟨u, [], h1, hl, fun _ h => by cases h⟩
+  | sarith op n D a c =>
+    obtain ⟨u, h1, -, hl⟩ := minv_alu_log hrel hI rfl hJ hpc
+    exact ⟨u, [], h1, hl, fun _ h => by cases h⟩
+  | xe n x =>
+    obtain ⟨u, h1, -, hl⟩ := minv_e_log hrel hI hR.wm hJ hpc
+    exact ⟨u, [], h1, hl, fun _ h => by cases h⟩
+  | brz => simp [CI.isBrz] at hnb
+  | brc => simp [CState.step] at hA'
+
 /-! ## The body run with the log -/
 
 /-- **The log of the body run with control flow** (`crun_reach` with the log). The run of the
@@ -111,45 +173,20 @@ theorem crun_reach_log (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M 
     · rename_i A' hA'
       have hB' : CBnd ps L M s0 A' := hB.of_le (run_le P h)
       have hBp' : CBnd ps Lp M s0 A' := hBp.of_le (run_le P h)
-      cases i with
-      | ti i =>
-        obtain ⟨hpre, hR'⟩ := stepTI_sound hA' hR hB'
-        obtain ⟨hpreP, -⟩ := stepTI_sound hA' hR hBp'
-        obtain ⟨hk, u, h1, hJ', hpc', hl⟩ := RjLLVM.Gen.Target.minv_ti_log hrel room0 hI hpre hJ hpc
+      cases hbz : i.isBrz with
+      | false =>
+        obtain ⟨u, t', Mt', h1, hk, hJ', hpc', hR', -⟩ := item_sound hrel hI hbz hA' hJ hpc hR hB'
+        obtain ⟨u2, ks0, h2, hl, hks0⟩ := item_log hrel Perm hperm hI hbz hA' hJ hpc hR hB' hBp'
+        rw [h1] at h2
+        cases h2
         obtain ⟨v, ks, hv, hlv, hks⟩ :=
-          crun_reach_log hrel hs Pr Perm hperm fuel P _ A' Af u _ _ hlen hP h hJ' hpc' hR' hB hBp
-        refine ⟨v, _ ++ ks, reach_step hJ hpc hk hs h1 hv, hl.trans hlv, fun x hx => ?_⟩
+          crun_reach_log hrel hs Pr Perm hperm fuel P _ A' Af u t' Mt' hlen hP h hJ' hpc' hR' hB hBp
+        refine ⟨v, ks0 ++ ks, reach_step hJ hpc hk hs h1 hv, hl.trans hlv, fun x hx => ?_⟩
         rcases List.mem_append.1 hx with hx | hx
-        · exact hperm i t hpreP x hx
+        · exact hks0 x hx
         · exact hks x hx
-      | smask op n D a c =>
-        obtain ⟨hD, hR'⟩ := stepSM_sound hA' hR
-        obtain ⟨u, h1, hJ', hl⟩ := minv_alu_log hrel hI rfl hJ hpc
-        obtain ⟨v, ks, hv, hlv, hks⟩ := crun_reach_log hrel hs Pr Perm hperm fuel P _ A' Af u _ _
-          hlen hP h hJ' (pc_postW b _ n none hpc) hR' hB hBp
-        exact ⟨v, ks, reach_step hJ hpc hI.1 hs h1 hv, (hl.trans hlv).keys (List.nil_append _),
-          hks⟩
-      | vcmp p n D a c =>
-        have hR' := stepVcmp_sound hA' hR
-        obtain ⟨u, h1, hJ', hl⟩ := minv_alu_log hrel hI rfl hJ hpc
-        obtain ⟨v, ks, hv, hlv, hks⟩ := crun_reach_log hrel hs Pr Perm hperm fuel P _ A' Af u _ _
-          hlen hP h hJ' (pc_postW b _ n none hpc) hR' hB hBp
-        exact ⟨v, ks, reach_step hJ hpc hI.1 hs h1 hv, (hl.trans hlv).keys (List.nil_append _),
-          hks⟩
-      | cnd n r a c x =>
-        have hR' := stepCnd_sound hA' hR
-        obtain ⟨u, h1, hJ', hl⟩ := minv_alu_log hrel hI rfl hJ hpc
-        obtain ⟨v, ks, hv, hlv, hks⟩ := crun_reach_log hrel hs Pr Perm hperm fuel P _ A' Af u _ _
-          hlen hP h hJ' (pc_postW b _ n none hpc) hR' hB hBp
-        exact ⟨v, ks, reach_step hJ hpc hI.1 hs h1 hv, (hl.trans hlv).keys (List.nil_append _),
-          hks⟩
-      | xe n x =>
-        have hR' := stepXE_sound hA' hR
-        obtain ⟨u, h1, hJ', hl⟩ := minv_e_log hrel hI hR.wm hJ hpc
-        obtain ⟨v, ks, hv, hlv, hks⟩ := crun_reach_log hrel hs Pr Perm hperm fuel P _ A' Af u _ _
-          hlen hP h hJ' (post_pc b _ n hpc) hR' hB hBp
-        exact ⟨v, ks, reach_step hJ hpc hI.1 hs h1 hv, (hl.trans hlv).keys (List.nil_append _),
-          hks⟩
+      | true =>
+      cases i with
       | brz n j tg =>
         simp only [CState.step] at hA'
         split at hA'
@@ -186,7 +223,133 @@ theorem crun_reach_log (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M 
             · cases hA'
           · cases hA'
         · cases hA'
+      | _ => simp [CI.isBrz] at hbz
     · cases h
+
+/-- **The log of the body run with uniform branches** (`runF_reach` with the log). From the run
+invariant at word `w`, where the analysis has the current state or a pending state `X`, a wave
+and bytes that meet `X`, and the accesses of the final state allowed on `L` and on `Lp`, the
+machine region reaches its exit `u`, and the log of `u` is the log of `st` followed by entries
+whose keys each satisfy `Perm`. The proof follows `runF_reach`: a step at a word where the wave
+is not does not move the machine; a step at the wave's word runs one item (`item_log`) or one
+SOPP branch (`minv_brc_log`, no entry). -/
+theorem runF_reach_log (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M : Bytes}
+    {s0 : WaveState cfg} {b : BitVec 64} {code : Array (BitVec 32)} {L Lp : Layout}
+    (hs : code.size < 2 ^ 32) (Pr : Isa.cdna5.State cfg → Prop) (Perm : LogKey → Prop)
+    (hperm : ∀ (i : TI) (t : WaveState cfg), i.Pre {} Lp t →
+      ∀ x ∈ i.keys L.pageBytes t, Perm x)
+    {Pall : List CI} (hF : CFacts b code 0 Pall) :
+    ∀ (fuel k : Nat) (cur : Option CState) (pend : List (Nat × CState)) (Af : CState),
+      runF ps Pall fuel k cur pend = some Af → CBnd ps L M s0 Af → CBnd ps Lp M s0 Af →
+      ∀ (w : Nat) (X : CState) (st : Isa.cdna5.State cfg) (t : WaveState cfg) (Mt : Bytes),
+        ((w = k ∧ cur = some X) ∨ (w, X) ∈ pend) → MInv inp b code {} L st t Mt →
+        t.pc = b + BitVec.ofNat 64 (4 * w) → CRelU ps M s0 X t Mt →
+        ∃ u ks, Reach ((mregion b code.size Pr).sys (mmachine cfg Table.forms5 inp))
+            ((mregion b code.size Pr).exitTest (mmachine cfg Table.forms5 inp)) st (.exit u) ∧
+          LogExt st.cu.mem.vm u.cu.mem.vm ks ∧ ∀ x ∈ ks, Perm x
+  | 0, _, _, _, _, h, _, _, _, _, _, _, _, _, _, _, _ => by simp [runF] at h
+  | fuel + 1, k, cur, pend, Af, h, hB, hBp, w, X, st, t, Mt, hpos, hJ, hpc, hR => by
+    simp only [runF] at h
+    split at h
+    · rename_i r hs'
+      subst h
+      obtain ⟨Q, hm, hsk⟩ := stepR_done hs'
+      obtain ⟨-, h2, -⟩ := mergeAt_spec k pend cur hm
+      have hw : w = k := by
+        rcases hpos with ⟨rfl, -⟩ | hp
+        · rfl
+        · by_cases hw : w = k
+          · exact hw
+          · cases h2 _ hp hw
+      subst hw
+      obtain ⟨hPQ, hQ⟩ := skipW_spec Pall w hsk
+      have hFe := cfacts_append Q (hPQ ▸ hF : CFacts b code 0 (Q ++ []))
+      rw [Nat.zero_add, hQ] at hFe
+      cases hFe
+      exact ⟨st, [], reach_end hJ hpc hs, LogExt.refl _, fun _ h => by cases h⟩
+    · rename_i k2 cur2 pend2 hs'
+      obtain ⟨cur', pend', hm, hsub, -⟩ := stepR_next hs'
+      obtain ⟨-, h2, h3⟩ := mergeAt_spec k pend cur hm
+      by_cases hat : w = k ∧ (cur = some X ∨ (k, X) ∈ pend)
+      · obtain ⟨rfl, hX⟩ := hat
+        obtain ⟨A, hC, -, hCR⟩ := h3 X hX
+        subst hC
+        have hRA := hCR hR
+        obtain ⟨Q, i, P, hsk, hsz, hcase⟩ := stepR_cases hs' hm
+        obtain ⟨hPQ, hQ⟩ := skipW_spec Pall w hsk
+        have hFe := cfacts_append Q (hPQ ▸ hF : CFacts b code 0 (Q ++ i :: P))
+        rw [Nat.zero_add, hQ] at hFe
+        cases hFe with
+        | cons hI hP =>
+        rcases hcase with ⟨hnb, A'', hst, rfl, rfl, rfl⟩ | ⟨cls, n, j, tg, c, rfl, hc, hcase⟩
+        · have hle : CLe A'' Af :=
+            ((⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩ : CLe A''
+              { A'' with pc := A.pc, scc := if i.keepsScc then A''.scc else none }).trans
+              ((runF_le fuel _ _ _ h).1 _ rfl))
+          have hB'' : CBnd ps L M s0 A'' := hB.of_le hle
+          have hBp'' : CBnd ps Lp M s0 A'' := hBp.of_le hle
+          obtain ⟨u, t', Mt', h1, hk, hJ', hpc', hR', hscc⟩ :=
+            item_sound hrel hI hnb hst hJ hpc hRA.rel hB''
+          obtain ⟨u2, ks0, h1', hl, hks0⟩ :=
+            item_log hrel Perm hperm hI hnb hst hJ hpc hRA.rel hB'' hBp''
+          rw [h1] at h1'
+          cases h1'
+          have hRU : CRelU ps M s0
+              { A'' with pc := A.pc, scc := if i.keepsScc then A''.scc else none } t' Mt' := by
+            refine ⟨crel_congr hR' rfl rfl rfl rfl rfl rfl, hRA.pc, fun x hx l hl => ?_⟩
+            simp only at hx
+            split at hx
+            · rename_i hks
+              exact hscc hks hRA.scc x hx l hl
+            · cases hx
+          obtain ⟨v, ks, hv, hlv, hks⟩ := runF_reach_log hrel hs Pr Perm hperm hF fuel _ _ _ Af h
+            hB hBp _ _ u t' Mt' (.inl ⟨rfl, rfl⟩) hJ' hpc' hRU
+          refine ⟨v, ks0 ++ ks, reach_step hJ hpc hk hs h1 hv, hl.trans hlv, fun x hx => ?_⟩
+          rcases List.mem_append.1 hx with hx | hx
+          · exact hks0 x hx
+          · exact hks x hx
+        · obtain ⟨u, h1, hJ', hl⟩ := minv_brc_log hrel hI hJ hpc
+          have hk := hI.1
+          have hcond := takenC_sound hc hRA
+          have hRb := crelU_brPostC hRA (brCond cls t) n j
+          have hstep : ∀ {k2 : Nat} {cur2 : Option CState} {pend2 : List (Nat × CState)}
+              {w2 : Nat} {Y : CState}, runF ps Pall fuel k2 cur2 pend2 = some Af →
+              ((w2 = k2 ∧ cur2 = some Y) ∨ (w2, Y) ∈ pend2) →
+              (brPostC (brCond cls t) t n j).pc = b + BitVec.ofNat 64 (4 * w2) →
+              CRelU ps M s0 Y (brPostC (brCond cls t) t n j) Mt →
+              ∃ u ks, Reach ((mregion b code.size Pr).sys (mmachine cfg Table.forms5 inp))
+                  ((mregion b code.size Pr).exitTest (mmachine cfg Table.forms5 inp)) st
+                  (.exit u) ∧ LogExt st.cu.mem.vm u.cu.mem.vm ks ∧ ∀ x ∈ ks, Perm x := by
+            intro k2 cur2 pend2 w2 Y hr hp hpc2 hRY
+            obtain ⟨v, ks, hv, hlv, hks⟩ := runF_reach_log hrel hs Pr Perm hperm hF fuel _ _ _ Af
+              hr hB hBp _ _ u _ Mt hp hJ' hpc2 hRY
+            exact ⟨v, ks, reach_step hJ hpc hk hs h1 hv,
+              (hl.trans hlv).keys (List.nil_append _), hks⟩
+          have htrue : c.decide? = some true → brCond cls t = true := fun hd => by
+            rw [hcond 0 (by decide), BExpr.decide?_sound hd]
+          have hfalse : c.decide? = some false → brCond cls t = false := fun hd => by
+            rw [hcond 0 (by decide), BExpr.decide?_sound hd]
+          rcases hcase with ⟨hd, -, rfl, rfl, rfl⟩ | ⟨hd, rfl, rfl, rfl⟩ | ⟨hd, rfl, rfl, rfl⟩ |
+            ⟨hd, rfl, rfl, rfl⟩
+          · exact hstep h (.inl ⟨rfl, rfl⟩) (brPostC_pc_taken hI hpc (htrue hd)) hRb
+          · exact hstep h (.inr (List.mem_cons_self ..)) (brPostC_pc_taken hI hpc (htrue hd)) hRb
+          · exact hstep h (.inl ⟨rfl, rfl⟩) (brPostC_pc_fall b hpc (hfalse hd)) hRb
+          · cases hb : brCond cls t
+            · refine hstep h (.inl ⟨rfl, rfl⟩) (brPostC_pc_fall b hpc hb) (crelU_withPc hRb ?_)
+              intro l hl
+              rw [BExpr.eval_mkAnd, hRA.pc l hl]
+              simp only [BExpr.eval, ← hcond l hl, hb, Bool.not_false, Bool.and_self]
+            · refine hstep h (.inr (List.mem_cons_self ..)) (brPostC_pc_taken hI hpc hb)
+                (crelU_withPc hRb ?_)
+              intro l hl
+              rw [BExpr.eval_mkAnd, hRA.pc l hl, ← hcond l hl, hb, Bool.and_self]
+      · have hp : (w, X) ∈ pend ∧ w ≠ k := by
+          rcases hpos with ⟨rfl, hc⟩ | hp
+          · exact absurd ⟨rfl, .inl hc⟩ hat
+          · refine ⟨hp, fun hw => hat ⟨hw, .inr ?_⟩⟩
+            rw [← hw]; exact hp
+        exact runF_reach_log hrel hs Pr Perm hperm hF fuel _ _ _ Af h hB hBp w X st t Mt
+          (.inr (hsub _ (h2 _ hp.1 hp.2))) hJ hpc hR
 
 /-- **The body region's log** (`cf_body_reach` with the log): the region from the run invariant
 at its base reaches its exit `u`, and the log of `u` is the log of `st` followed by entries whose
@@ -222,8 +385,15 @@ theorem cf_body_reach_log (hrel : ∀ k, inp.releases k = []) {ps : List Param}
       obtain ⟨rfl, -⟩ := he
       exact houtP⟩
   have hpc0 : s0.pc = b + BitVec.ofNat 64 (4 * 0) := by rw [hpc]; exact (BitVec.add_zero b).symm
-  exact crun_reach_log hrel hs Pr Perm hperm r.prog.length r.prog 0 _ A st s0 M
-    (Nat.le_refl _) hfacts hA hJ hpc0 (crel_init ps M hv hex hJ.ready) hB hBp
+  have hR0 := crel_init ps M hv hex hJ.ready
+  unfold runAll at hA
+  split at hA
+  · rename_i A0 h0
+    cases hA
+    exact crun_reach_log hrel hs Pr Perm hperm r.prog.length r.prog 0 _ _ st s0 M
+      (Nat.le_refl _) hfacts h0 hJ hpc0 hR0 hB hBp
+  · exact runF_reach_log hrel hs Pr Perm hperm hfacts _ 0 _ [] A hA hB hBp 0 CState.init st s0 M
+      (.inl ⟨rfl, rfl⟩) hJ hpc0 ⟨hR0, fun _ _ => rfl, fun x hx => by cases hx⟩
 
 /-- **The kernel run's log with control flow, launch state to the halt** (`cf_kernel_ids` with
 the log): the run halts in `v`, and the log of `v` is the log of `st` followed by entries whose

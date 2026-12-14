@@ -102,7 +102,8 @@ theorem base_stepE {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : Nat
     {s : SInstr} {cs : List CInstr} {Γ Γ' : Ctx} {Δ : Conds} {stored stored' : Stored}
     {st : MachineState} {fr : CallFrame} {cur : BlockId} {term : Terminator}
     (hs : absStep Γ stored s = some (Γ', stored'))
-    (hfresh : freshIn Δ (sdst s) = true) (hobl : oblOf Γ s = [])
+    (hfresh : freshIn Δ (sdst s) = true)
+    (hobl : ∀ o ∈ oblOf Γ s, o.holds (laneEnv bufs args l) = true)
     (hout : ∀ k e, stored' = some (k, e) → k = sp.out)
     (hS : CStE D dl l.val st fr cur term (.base s :: cs) (memAtL L bufs args w l stored))
     (hΓ : CtxOkI L.ι sp.params (laneEnv bufs args l) bases l.val Γ fr.registers)
@@ -208,7 +209,8 @@ theorem base_stepE {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : Nat
           (absOpnd_leafI hΓ hb)
         have hbin := bin_ok op ea eb e b (laneEnv bufs args l) he
           (shift_eval hb (laneEnv bufs args l)) (fun hn => by
-            simp [oblOf, ha, hb, hn] at hobl)
+            have := hobl (.bin op ea eb) (by simp [oblOf, ha, hb, hn])
+            simpa [Obl.holds] using this)
         have hlift : liftBinaryPure (LlvmType.int 32).scalarType
             (.bv 32 (.value (ea.eval (laneEnv bufs args l))))
             (.bv 32 (.value (eb.eval (laneEnv bufs args l)))) (evalIntBinaryScalarPure op) =
@@ -269,7 +271,8 @@ theorem base_stepE {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : Nat
       have hal : st.allowLibcallsFor absName = true := hS.lib _ (by simp [libNames])
       have hx : p = true → ea.eval (laneEnv bufs args l) ≠ BitVec.intMin 32 := by
         intro hp
-        simp [oblOf, ha, hp] at hobl
+        have := hobl (.notMin ea) (by simp [oblOf, ha, hp])
+        simpa [Obl.holds] using this
       refine detHalts_exec (ncf_abs hS.frames hc hphi') (fun o => by
         rw [exec_absL o hS.frames hc hS.allocas hal (fun _ _ _ => absOpnd_leafI hΓ ha) hx]
         exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
@@ -459,6 +462,23 @@ theorem term_okE (hnr : D.prototype.isNoReturn = false) (hret : D.retType? = som
   · rename_i c t f
     split at h
     · rename_i bc hbc
+      split at h
+      · rename_i hd
+        have hcond := leaf_reg (dl := st.dataLayout) (cfg := st.config) (mem := st.memory)
+          (ty := .i1) (hΔ c bc hbc)
+        rw [BExpr.decide?_sound hd] at hcond
+        obtain ⟨blk, ups, hfind, hphis, hK⟩ := hJ _ _ _ _ _ _ h st fr _ hS hΓ hΔ
+        have hiff := Step.condBr_val_det_iff hS.frames hc (term_eq hS.term) hcond
+          (by rw [hS.defn]; exact hfind) rfl (by rw [hS.cur] at hphis ⊢; exact hphis)
+        exact detHalts_next hiff hwf hK
+      · rename_i hd
+        have hcond := leaf_reg (dl := st.dataLayout) (cfg := st.config) (mem := st.memory)
+          (ty := .i1) (hΔ c bc hbc)
+        rw [BExpr.decide?_sound hd] at hcond
+        obtain ⟨blk, ups, hfind, hphis, hK⟩ := hJ _ _ _ _ _ _ h st fr _ hS hΓ hΔ
+        have hiff := Step.condBr_val_det_iff hS.frames hc (term_eq hS.term) hcond
+          (by rw [hS.defn]; exact hfind) rfl (by rw [hS.cur] at hphis ⊢; exact hphis)
+        exact detHalts_next hiff hwf hK
       obtain ⟨v₁, v₂, h₁, h₂, rfl⟩ := joinRes_some h
       rw [CExpr.eval_mkIte]
       have hcond := leaf_reg (dl := st.dataLayout) (cfg := st.config) (mem := st.memory)
@@ -495,10 +515,11 @@ theorem code_okE (hphi : D.phisChoiceFree = true) (hnr : D.prototype.isNoReturn 
     simp only [CFG.runCode] at h
     split at h
     · rename_i hfo
-      simp only [Bool.and_eq_true, List.isEmpty_iff] at hfo
+      simp only [Bool.and_eq_true, List.all_eq_true] at hfo
       split at h
       · rename_i Γ' st' hs
-        refine base_stepE L hphi hdl hB hw hs hfo.1 hfo.2 (fun k e he => ?_) hS hΓ hΔ hwf
+        refine base_stepE L hphi hdl hB hw hs hfo.1
+          (fun o ho => Obl.holds_of_groundOk (hfo.2 o ho) _) (fun k e he => ?_) hS hΓ hΔ hwf
           (fun st'' fr'' hS' hΓ' hΔ' hwf' =>
             code_okE hphi hnr hret hdl hB hw hJ hJk cs Γ' Δ st' st'' fr'' v h hS' hΓ' hΔ' hwf')
         subst he

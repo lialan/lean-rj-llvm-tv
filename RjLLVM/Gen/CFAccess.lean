@@ -7,9 +7,13 @@ import RjLLVM.Gen.Source.Access
 
 `cfSrcAccesses D sp` is the list of the memory accesses of the paths of `D` that
 `cfSrcAnalyze` follows (`runCode`, `walk`): one `read` of pointer parameter `k` per `load` whose
-pointer register is the slot of `k`, one `write` per `store`, on every path (the two alternatives
-of a branch or a `select` both count). It uses the same abstract registers as the analysis
-(`absStep`, `phiUps`, `pushUps`), so the loads with an unused result are in it. The contract
+pointer register is the slot of `k`, one `write` per `store`, on every path that the analysis
+follows: at a `br i1 %c` whose condition is decided (`BExpr.decide?`) only the successor that
+the analysis takes; otherwise the two alternatives of a branch or a `select` both count. It
+uses the same abstract registers and conditions as the analysis (`absStep`, `phiUps`,
+`pushUps`, the `icmp` conditions) and the same number of jumps (`cfFuel`), so the loads with an
+unused result are in it, and a loop with a constant trip count counts the loads of each
+iteration. The contract
 descriptor of the control-flow class (`RjLLVM.Strict.BoundCF`) and the checks of the attributes
 (`readonly`, `writeonly`, `memory(...)`; `RjLLVM.CheckedModule.check`) use it.
 -/
@@ -30,7 +34,11 @@ def accBoth : Option (List Access) → Option (List Access) → Option (List Acc
 def accTerm (J : AJump) (cur : BlockId) : Terminator → Ctx → Conds → Stored → Option (List Access)
   | .retVoid, _, _, _ => some []
   | .br dest, Γ, Δ, st => J cur dest Γ Δ st
-  | .condBr (.identifier (.local_id _)) t f, Γ, Δ, st => accBoth (J cur t Γ Δ st) (J cur f Γ Δ st)
+  | .condBr (.identifier (.local_id c)) t f, Γ, Δ, st =>
+    match (Δ.lookup c).bind BExpr.decide? with
+    | some true => J cur t Γ Δ st
+    | some false => J cur f Γ Δ st
+    | none => accBoth (J cur t Γ Δ st) (J cur f Γ Δ st)
   | _, _, _, _ => none
 
 /-- The accesses of the paths from the instructions `cs` of block `cur` (terminator `term`). -/
@@ -69,7 +77,7 @@ def cfSrcAccesses (D : Definition) (sp : CFSpec) : Option (List Access) :=
   | blk :: _ =>
     match decodeAllC blk.code with
     | some cs =>
-      (accCode (accWalk D D.blocks.length) blk.id blk.terminator.2 cs
+      (accCode (accWalk D (cfFuel D)) blk.id blk.terminator.2 cs
         (initCtx 0 D.args sp.params []) [] none).map List.eraseDups
     | none => none
   | [] => none
