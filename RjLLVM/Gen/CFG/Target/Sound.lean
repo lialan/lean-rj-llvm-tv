@@ -845,6 +845,112 @@ theorem stepXE_sound {n : Nat} {x : XK} {A A' : CState} {k : Nat} {P : List CI}
       exact SOp.getLsbD_F op _ _ hl x y _ (maskOf_bit hR hx hl) (maskOf_bit hR hy hl)
     · cases h
 
+/-- One SALU item into an SGPR. -/
+theorem stepSM_sound {op : SOp} {n D : Nat} {a c : SrcK} {A A' : CState} {k : Nat} {P : List CI}
+    {t : WaveState cfg} {Mt : Bytes} (h : A.step ps k P (.smask op n D a c) = some A')
+    (hR : CRel ps M s0 A t Mt) :
+    D ≤ 101 ∧ CRel ps M s0 A' (postW t (wSalu (some D) op.c op.K a c t) n none) Mt := by
+  simp only [CState.step] at h
+  split at h
+  · rename_i hD
+    split at h
+    · rename_i x y hx hy
+      cases h
+      refine ⟨hD, crel_setS hR (execOf_wSalu _ _ _ _ _ _ _ hD) (wm_postW _ _ _ _)
+        (fun j _ => sgpr_wSalu _ _ _ _ _ _ _ _ hD) (fun r l => vgpr_wSalu _ _ _ _ _ _ _ _ _ hD)
+        (fun l hl => ?_)⟩
+      rw [SOp.K_fst]
+      exact SOp.getLsbD_F op _ _ hl x y _ (maskOf_bit hR hx hl) (maskOf_bit hR hy hl)
+    · cases h
+  · cases h
+
 end
+
+/-- The counters of the body: empty, with room for every access. -/
+theorem room0 : (({} : WaitCounters).kmcnt.toNat < 30 ∧ ({} : WaitCounters).lgkmcnt.toNat < 62 ∧
+    ({} : WaitCounters).vmcnt.toNat < 63 ∧ ({} : WaitCounters).vscnt.toNat < 63) := by decide
+
+/-- **The machine run of a body with control flow.** From the run invariant at word `k` (empty
+counters), a list of items whose facts cover the code from `k` and whose analysis from `A`
+succeeds with `Af`, a wave and bytes that meet `A` and the accesses of `Af` allowed, the machine
+region reaches its exit, where the run invariant holds with a wave and bytes that meet `Af`. -/
+theorem crun_reach (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M : Bytes}
+    {s0 : WaveState cfg} {b : BitVec 64} {code : Array (BitVec 32)} {L : Layout}
+    (hs : code.size < 2 ^ 32) (Pr : Isa.cdna5.State cfg → Prop) :
+    ∀ (fuel : Nat) (P : List CI) (k : Nat) (A Af : CState) (st : Isa.cdna5.State cfg)
+      (t : WaveState cfg) (Mt : Bytes), P.length ≤ fuel →
+      CFacts b code k P → A.run ps k P = some Af → MInv inp b code {} L st t Mt →
+      t.pc = b + BitVec.ofNat 64 (4 * k) → CRel ps M s0 A t Mt → CBnd ps L M s0 Af →
+      ∃ u w Mw, Reach ((mregion b code.size Pr).sys (mmachine cfg Table.forms5 inp))
+          ((mregion b code.size Pr).exitTest (mmachine cfg Table.forms5 inp)) st (.exit u) ∧
+        MInv inp b code {} L u w Mw ∧ CRel ps M s0 Af w Mw
+  | _, [], k, A, Af, st, t, Mt, _, hP, h, hJ, hpc, hR, _ => by
+    cases hP
+    simp only [CState.run, Option.some.injEq] at h
+    subst h
+    exact ⟨st, t, Mt, reach_end hJ hpc hs, hJ, hR⟩
+  | 0, _ :: _, _, _, _, _, _, _, hf, _, _, _, _, _, _ => by simp at hf
+  | fuel + 1, i :: P, k, A, Af, st, t, Mt, hf, hP, h, hJ, hpc, hR, hB => by
+    have hlen : P.length ≤ fuel := by simpa using hf
+    cases hP with
+    | cons hI hP =>
+    simp only [CState.run] at h
+    split at h
+    · rename_i A' hA'
+      have hB' : CBnd ps L M s0 A' := hB.of_le (run_le P h)
+      cases i with
+      | ti i =>
+        obtain ⟨hpre, hR'⟩ := stepTI_sound hA' hR hB'
+        obtain ⟨hk, u, h1, hJ', hpc'⟩ := RjLLVM.Gen.Target.minv_ti hrel room0 hI hpre hJ hpc
+        obtain ⟨v, w, Mw, hv, hJv, hRv⟩ :=
+          crun_reach hrel hs Pr fuel P _ A' Af u _ _ hlen hP h hJ' hpc' hR' hB
+        exact ⟨v, w, Mw, reach_step hJ hpc hk hs h1 hv, hJv, hRv⟩
+      | smask op n D a c =>
+        obtain ⟨hD, hR'⟩ := stepSM_sound hA' hR
+        obtain ⟨u, h1, hJ'⟩ := minv_alu hrel hI rfl hJ hpc
+        obtain ⟨v, w, Mw, hv, hJv, hRv⟩ := crun_reach hrel hs Pr fuel P _ A' Af u _ _ hlen hP h
+          hJ' (pc_postW b _ n none hpc) hR' hB
+        exact ⟨v, w, Mw, reach_step hJ hpc hI.1 hs h1 hv, hJv, hRv⟩
+      | xe n x =>
+        have hR' := stepXE_sound hA' hR
+        obtain ⟨u, h1, hJ'⟩ := minv_e hrel hI hR.wm hJ hpc
+        obtain ⟨v, w, Mw, hv, hJv, hRv⟩ := crun_reach hrel hs Pr fuel P _ A' Af u _ _ hlen hP h
+          hJ' (post_pc b _ n hpc) hR' hB
+        exact ⟨v, w, Mw, reach_step hJ hpc hI.1 hs h1 hv, hJv, hRv⟩
+      | brz n j tg =>
+        simp only [CState.step] at hA'
+        split at hA'
+        · rename_i hc
+          split at hA'
+          · rename_i Q R hQR
+            split at hA'
+            · rename_i hQ
+              cases hA'
+              obtain ⟨u, h1, hJ'⟩ := minv_brt hrel hI hJ hpc
+              have hR1 := crel_brPost hR n j
+              by_cases h0 : execOf t = 0
+              · -- taken: every lane is off; continue at the target with the skipped items' state
+                obtain ⟨rfl, hsz⟩ := skipW_spec P j hQR
+                obtain ⟨Am, hAm, hrest⟩ := run_append Q hQ h
+                have hoff : ∀ l < 32, A.g.eval (tgtEnv ps M s0 l) = false := fun l hl => by
+                  rw [← hR.exec l hl, h0]; simp
+                have hRm := run_inert Q hQ hAm hR1 hoff
+                have hPR := cfacts_append Q hP
+                have hpcT : (brPost t n j).pc = b + BitVec.ofNat 64 (4 * (k + n + sizeOf Q)) := by
+                  rw [brPost_pc_taken hI hpc h0, hsz, hc.2]
+                have hlen' : R.length ≤ fuel := by
+                  simp only [List.length_append] at hlen; omega
+                obtain ⟨v, w, Mw, hv, hJv, hRv⟩ := crun_reach hrel hs Pr fuel R _ Am Af u _ _
+                  hlen' hPR hrest hJ' hpcT hRm hB
+                exact ⟨v, w, Mw, reach_step hJ hpc hI.1 hs h1 hv, hJv, hRv⟩
+              · have hpcN : (brPost t n j).pc = b + BitVec.ofNat 64 (4 * (k + n)) := by
+                  rw [brPost_of_ne n j h0]; exact post_pc b _ n hpc
+                obtain ⟨v, w, Mw, hv, hJv, hRv⟩ := crun_reach hrel hs Pr fuel P _ A Af u _ _
+                  hlen hP h hJ' hpcN hR1 hB
+                exact ⟨v, w, Mw, reach_step hJ hpc hI.1 hs h1 hv, hJv, hRv⟩
+            · cases hA'
+          · cases hA'
+        · cases hA'
+    · cases h
 
 end RjLLVM.Gen.CFG.Target
