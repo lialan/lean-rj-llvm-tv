@@ -1,0 +1,850 @@
+-- SPDX-License-Identifier: MIT
+import RjLLVM.Gen.CFG.Target.Analyze
+import RjLLVM.Gen.Target.Sound
+
+/-!
+# Control flow, target side: the analysis is sound
+
+`CRel ps M s0 A t Mt`: the wave `t` and bytes `Mt` meet the abstract state `A` on every lane
+`l < 32`, in the environment `tgtEnv ps M s0 l` of the body's entry wave `s0` and bytes `M`:
+the lane's EXEC bit is `A.g`, the SGPRs `s0`-`s101` meet `A.sg` and `A.sm`, a VGPR lane whose
+abstract value is defined holds that value, the VGPR write mask holds the 32 lanes, and the bytes
+are the entry bytes or the entry bytes with the one store.
+
+* `step_sound`: one executed item keeps `CRel` (and, for a straight-line instruction, its
+  run-time requirement `TI.Pre` holds);
+* `run_inert`: the items a taken branch skips keep `CRel` of the unchanged wave when no lane's
+  EXEC condition holds;
+* `crun_reach`: from the run invariant `MInv` at word `k`, a list whose facts cover the code and
+  whose analysis succeeds, the machine region reaches its exit, where `MInv` and `CRel` of the
+  final abstract state hold. A branch is taken exactly when EXEC is empty
+  (`brPost_pc_taken`); then the run continues at the target with the state after the skipped
+  items.
+-/
+
+set_option maxRecDepth 100000
+
+namespace RjLLVM.Gen.CFG.Target
+
+open RjIsa RjIsa.Machine RjIsa.Exec RjIsa.Mem RjIsa.Logic RjIsa.Logic.Cdna5
+  RjIsa.Logic.Examples.Cdna5 RjIsa.Logic.Cdna5.Auto
+open RjIsa.Logic.Cdna5.MemLift hiding cfg
+open RjLLVM.ISA
+open RjIsa.Logic.Cdna5.Lift
+open RjLLVM.Fill (kernAddr kernAddr_eq dwordByte)
+open RjLLVM.Gen.Target (TI SV SVOk argPtr tgtEnv kargOff paramAt_spec sA_toNat accessOk_sub
+  cellAfter_loadW_vgpr VBin VTern movW plainW_movW TPre)
+open RjIsa.Operand (Write)
+
+attribute [local instance high] RjLLVM.ISA.fillRegs
+set_option hygiene false in
+local notation "cfg" => @WaveConfig.gfx1250R RjLLVM.ISA.fillRegs
+
+variable {inp : Inputs}
+
+/-! ## The relation -/
+
+/-- The wave `t` and bytes `Mt` meet the abstract state `A` (entry wave `s0`, entry bytes `M`). -/
+structure CRel (ps : List Param) (M : Bytes) (s0 : WaveState cfg) (A : CState) (t : WaveState cfg)
+    (Mt : Bytes) : Prop where
+  exec : ∀ l < 32, (execOf t).getLsbD l = A.g.eval (tgtEnv ps M s0 l)
+  wm : ∀ l < 32, t.vgprWriteMaskView.getLsbD l = true
+  sg : ∀ j ≤ 101, SVOk M s0 (A.sg j) (t.readCell (.sgpr j))
+  sm : ∀ j ≤ 101, ∀ b, A.sm j = some b → ∀ l < 32,
+    (t.readCell (.sgpr j)).getLsbD l = b.eval (tgtEnv ps M s0 l)
+  vg : ∀ r l, l < 32 → ∀ v, (A.vg r).evalP (tgtEnv ps M s0 l) = some v → t.readCell (.vgpr r l) = v
+  mem0 : A.out = none → Mt = M
+  mem1 : ∀ p e, A.out = some (p, e) → ∃ (E : BitVec 64) (a : Nat → Nat) (byte : Nat → Nat → BitVec 8),
+    (∀ l < 32, E.getLsbD l = true) ∧
+    (∀ l < 32, a l = (argPtr ps M s0 p).toNat + 4 * l) ∧
+    (∀ l < 32, ∀ j < 4, byte l j = dwordByte (e.eval (tgtEnv ps M s0 l)) j) ∧
+    Mt = lstoreMem M E a 4 byte
+
+/-- The accesses of the abstract state are allowed. -/
+structure CBnd (ps : List Param) (L : Layout) (M : Bytes) (s0 : WaveState cfg) (A : CState) :
+    Prop where
+  karg : AccessOk L ⟨.read, kernAddr s0, A.kmax⟩
+  loads : ∀ p ∈ A.loads, AccessOk L ⟨.read, argPtr ps M s0 p, 128⟩
+  out : ∀ p e, A.out = some (p, e) → AccessOk L ⟨.write, argPtr ps M s0 p, 128⟩
+
+/-- `A'` extends `A`: more kernarg bytes, more loads, the same store. -/
+structure CLe (A A' : CState) : Prop where
+  kmax : A.kmax ≤ A'.kmax
+  loads : ∀ p ∈ A.loads, p ∈ A'.loads
+  out : ∀ x, A.out = some x → A'.out = some x
+
+theorem CLe.refl (A : CState) : CLe A A := ⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩
+
+theorem CLe.trans {A B C : CState} (h1 : CLe A B) (h2 : CLe B C) : CLe A C :=
+  ⟨Nat.le_trans h1.kmax h2.kmax, fun p h => h2.loads p (h1.loads p h),
+    fun x h => h2.out x (h1.out x h)⟩
+
+theorem CBnd.of_le {ps : List Param} {L : Layout} {M : Bytes} {s0 : WaveState cfg}
+    {A A' : CState} (h : CBnd ps L M s0 A') (hle : CLe A A') : CBnd ps L M s0 A :=
+  ⟨accessOk_sub h.karg (d := 0) rfl (by have := hle.kmax; omega),
+    fun p hp => h.loads p (hle.loads p hp), fun p e he => h.out p e (hle.out _ he)⟩
+
+/-! ## Values -/
+
+theorem evalP_guardV (ρ : Env) (g : BExpr) (e old : CExpr) :
+    (guardV g e old).evalP ρ = if g.eval ρ then e.evalP ρ else old.evalP ρ := by
+  unfold guardV
+  split
+  · rename_i h; subst h; rfl
+  · rw [CExpr.evalP_mkIte]; rfl
+
+theorem execOf_getLsbD_hi (t : WaveState cfg) {l : Nat} (hl : 32 ≤ l) :
+    (execOf t).getLsbD l = false := by
+  have h := execOf_lt t
+  rw [BitVec.getLsbD]
+  exact Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le h (Nat.pow_le_pow_right (by decide) hl))
+
+theorem wm_postW (t : WaveState cfg) (ws : List Write) (n : Nat) (g : Option WaitTarget) :
+    (postW t ws n g).vgprWriteMaskView = t.vgprWriteMaskView := by
+  cases g with
+  | none => exact wm_post t ws n
+  | some x => exact wm_post t ws n
+
+section
+variable {ps : List Param} {M : Bytes} {s0 : WaveState cfg}
+
+/-- A VALU source's lane value. -/
+theorem srcC_eval {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
+    {a : SrcK} {c : CExpr} (h : srcC ps A a = some c) {l : Nat} (hl : l < 32) :
+    ∀ v, c.evalP (tgtEnv ps M s0 l) = some v → srcV t a l = v := by
+  intro v hv
+  cases a with
+  | vgpr r =>
+    simp only [srcC, Option.some.injEq] at h
+    subst h
+    exact hR.vg r l hl v hv
+  | sgpr j =>
+    simp only [srcC] at h
+    split at h
+    · rename_i hj
+      have hs := hR.sg j hj
+      rcases e1 : A.sg j with _ | _ | o | _ <;> simp [e1] at h
+      obtain ⟨i, hi, rfl⟩ := h
+      rw [e1] at hs
+      simp only [SVOk] at hs
+      simp only [CExpr.evalP, Option.some.injEq] at hv
+      rw [srcV_sgpr, hs, ← hv]
+      simp only [LExpr.eval, tgtEnv, paramAt_spec hi]
+    · cases h
+  | const w =>
+    simp only [srcC, Option.some.injEq] at h
+    subst h
+    simp only [CExpr.evalP, Option.some.injEq] at hv
+    rw [← hv]
+    simp [LExpr.eval]
+  | execLo => simp [srcC] at h
+
+theorem srcL_eval {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
+    {a : SrcK} {e : LExpr} (h : srcL ps A a = some e) {l : Nat} (hl : l < 32) :
+    srcV t a l = e.eval (tgtEnv ps M s0 l) := by
+  unfold srcL at h
+  split at h
+  · rename_i e' he
+    simp only [Option.some.injEq] at h
+    subst h
+    exact srcC_eval hR he hl _ rfl
+  · cases h
+
+/-- A SALU source's lane bit. -/
+theorem maskOf_bit {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
+    {a : SrcK} {x : BExpr} (h : maskOf A a = some x) {l : Nat} (hl : l < 32) :
+    (srcV t a 0).getLsbD l = x.eval (tgtEnv ps M s0 l) := by
+  cases a with
+  | execLo =>
+    simp only [maskOf, Option.some.injEq] at h
+    subst h
+    rw [srcV_execLo, setWidth_getLsbD hl]
+    exact hR.exec l hl
+  | sgpr j =>
+    simp only [maskOf] at h
+    split at h
+    · rename_i hj
+      exact hR.sm j hj x h l hl
+    · cases h
+  | const w =>
+    simp only [maskOf] at h
+    split at h
+    · rename_i h0
+      simp only [Option.some.injEq] at h
+      subst h h0
+      simp [BExpr.eval]
+    · split at h
+      · rename_i h1
+        simp only [Option.some.injEq] at h
+        subst h
+        rw [srcV_const, h1, BitVec.getLsbD_allOnes]
+        simp [BExpr.eval, hl]
+      · cases h
+  | vgpr r => simp [maskOf] at h
+
+/-! ## Steps that write VGPR lanes -/
+
+/-- A write of `F` into `v[D]` on the lanes of EXEC. -/
+theorem crel_vW {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
+    {D : Nat} (hD : D < 1024) {F : Nat → BitVec 32} {e : CExpr}
+    (hF : ∀ l < 32, A.g.eval (tgtEnv ps M s0 l) = true → ∀ v,
+      e.evalP (tgtEnv ps M s0 l) = some v → F l = v) (n : Nat) (g : Option WaitTarget) :
+    CRel ps M s0 (A.setV D e)
+      (postW t (RjIsa.Logic.Examples.Cdna5.vWrites D (execOf t) F (List.range 32)) n g) Mt := by
+  refine ⟨fun l hl => ?_, fun l hl => ?_, fun j hj => ?_, fun j hj b hb l hl => ?_,
+    fun r l hl v hv => ?_, hR.mem0, hR.mem1⟩
+  · rw [RjLLVM.Fill.execOf_postW' t n g (plainW_vWrites_range hD _ _)]
+    exact hR.exec l hl
+  · rw [wm_postW]; exact hR.wm l hl
+  · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp),
+      cellAfter_vWrites_other _ _ _ (by simp)]
+    exact hR.sg j hj
+  · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp),
+      cellAfter_vWrites_other _ _ _ (by simp)]
+    exact hR.sm j hj b hb l hl
+  · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp),
+      cellAfter_vWrites_range _ _ _ _ _ hD]
+    simp only [CState.setV] at hv
+    by_cases hr : r = D
+    · subst hr
+      simp only [ite_true, evalP_guardV] at hv
+      rw [hR.exec l hl]
+      by_cases hg : A.g.eval (tgtEnv ps M s0 l) = true
+      · rw [hg] at hv ⊢
+        simp only [ite_true, true_and, hl]
+        exact hF l hl hg v hv
+      · simp only [Bool.not_eq_true] at hg
+        rw [hg] at hv ⊢
+        simp only [Bool.false_eq_true, ite_false, and_false] at hv ⊢
+        exact hR.vg r l hl v hv
+    · rw [ite_eq_right hr] at hv
+      rw [ite_eq_right (fun h => hr h.1.symm)]
+      exact hR.vg r l hl v hv
+
+/-- `v[D]` written under a condition that no lane holds: the wave is unchanged. -/
+theorem crel_setV_off {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
+    (hoff : ∀ l < 32, A.g.eval (tgtEnv ps M s0 l) = false) (D : Nat) (e : CExpr) :
+    CRel ps M s0 (A.setV D e) t Mt := by
+  refine ⟨hR.exec, hR.wm, hR.sg, hR.sm, fun r l hl v hv => ?_, hR.mem0, hR.mem1⟩
+  simp only [CState.setV] at hv
+  split at hv
+  · rename_i hr
+    subst hr
+    rw [evalP_guardV, hoff l hl] at hv
+    exact hR.vg r l hl v hv
+  · exact hR.vg r l hl v hv
+
+theorem crel_loads {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
+    (x : List Nat) : CRel ps M s0 { A with loads := x } t Mt :=
+  ⟨hR.exec, hR.wm, hR.sg, hR.sm, hR.vg, hR.mem0, hR.mem1⟩
+
+theorem crel_postW_nil {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
+    (n : Nat) (g : Option WaitTarget) : CRel ps M s0 A (postW t [] n g) Mt := by
+  refine ⟨fun l hl => ?_, fun l hl => ?_, fun j hj => ?_, fun j hj b hb l hl => ?_,
+    fun r l hl v hv => ?_, hR.mem0, hR.mem1⟩
+  · rw [RjLLVM.Fill.execOf_postW' t n g plainW_nil]; exact hR.exec l hl
+  · rw [wm_postW]; exact hR.wm l hl
+  · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp), cellAfter_nil]
+    exact hR.sg j hj
+  · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp), cellAfter_nil]
+    exact hR.sm j hj b hb l hl
+  · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp), cellAfter_nil]
+    exact hR.vg r l hl v hv
+
+/-- A branch's post-state: only the PC changes. -/
+theorem crel_brPost {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
+    (n j : Nat) : CRel ps M s0 A (brPost t n j) Mt := by
+  refine ⟨fun l hl => ?_, fun l hl => ?_, fun i hi => ?_, fun i hi b hb l hl => ?_,
+    fun r l hl v hv => ?_, hR.mem0, hR.mem1⟩
+  · rw [execOf_brPost]; exact hR.exec l hl
+  · rw [wm_brPost]; exact hR.wm l hl
+  · rw [readCell_brPost t n j (by simp) (by simp)]; exact hR.sg i hi
+  · rw [readCell_brPost t n j (by simp) (by simp)]; exact hR.sm i hi b hb l hl
+  · rw [readCell_brPost t n j (by simp) (by simp)]; exact hR.vg r l hl v hv
+
+/-! ## Lane addresses -/
+
+theorem laneAddr_ptrC {A : CState} {t : WaveState cfg} {Mt : Bytes} {S V p : Nat}
+    (hR : CRel ps M s0 A t Mt) (hp : ptrAtC ps A S = some p) (hV : A.vg V = .leaf .lane)
+    (hA : (argPtr ps M s0 p).toNat + 128 ≤ 2 ^ 64) {l : Nat} (hl : l < 32) :
+    (laneAddr t S V 4 0 l).toNat = (argPtr ps M s0 p).toNat + 4 * l := by
+  unfold ptrAtC at hp
+  split at hp
+  · rename_i hS1
+    have hS := hR.sg S (by omega)
+    have hS1' := hR.sg (S + 1) hS1
+    have hv : t.readCell (.vgpr V l) = BitVec.ofNat 32 l :=
+      hR.vg V l hl _ (by rw [hV]; rfl)
+    rcases e1 : A.sg S with _ | _ | o | _ <;> rcases e2 : A.sg (S + 1) with _ | _ | o' | _ <;>
+      simp [e1, e2] at hp
+    obtain ⟨rfl, hp⟩ := hp
+    have hk := paramAt_spec hp
+    rw [e1] at hS
+    rw [e2] at hS1'
+    simp only [SVOk] at hS hS1'
+    have e : laneAddr t S V 4 0 l = argPtr ps M s0 p + BitVec.ofNat 64 l * BitVec.ofNat 64 4 := by
+      simp only [laneAddr, argPtr, hk, hS, hS1', hv, RjLLVM.Fill.signExtend_ofNat_lt hl,
+        Nat.add_assoc]
+      exact BitVec.add_zero _
+    rw [e]
+    simp only [BitVec.toNat_add, BitVec.toNat_mul, BitVec.toNat_ofNat]
+    have e1 : l % 2 ^ 64 = l := Nat.mod_eq_of_lt (by omega)
+    have e2 : 4 % 2 ^ 64 = 4 := rfl
+    rw [e1, e2, Nat.mod_eq_of_lt (show l * 4 < 2 ^ 64 by omega), Nat.mod_eq_of_lt (by omega)]
+    omega
+  · cases hp
+
+/-! ## Scalar steps -/
+
+theorem crel_sload {A : CState} {t : WaveState cfg} (hR : CRel ps M s0 A t M) {D cnt S off n : Nat}
+    (hD : D + cnt ≤ 128)
+    (hA : (sA S (off : Int) (Operand.readLoc t)).toNat = (kernAddr s0).toNat + off) :
+    CRel ps M s0 { A with
+        sg := fun j => if D ≤ j ∧ j < D + cnt then .karg (off + 4 * (j - D)) else A.sg j,
+        sm := fun j => if D ≤ j ∧ j < D + cnt then none else A.sm j,
+        kmax := max A.kmax (off + 4 * cnt) }
+      (issuePost t (loadW M D cnt (sA S (off : Int) (Operand.readLoc t))) n) M := by
+  have hinb : ∀ i < cnt, (Cell.sgpr (D + i)).InBounds cfg := fun i hi =>
+    RjLLVM.Add3Kernel.sgpr_inb (by omega)
+  refine ⟨fun l hl => ?_, fun l hl => ?_, fun j hj => ?_, fun j hj b hb l hl => ?_,
+    fun r l hl v hv => ?_, hR.mem0, hR.mem1⟩
+  · rw [execOf_post' n (plainW_loadW M _ hinb)]; exact hR.exec l hl
+  · rw [wm_post]; exact hR.wm l hl
+  · rw [readCell_issuePost_eq _ _ _ (by simp) (by simp), RjLLVM.Add3Kernel.cellAfter_loadW_sgpr]
+    show SVOk M s0 (if D ≤ j ∧ j < D + cnt then _ else _) _
+    by_cases hj' : D ≤ j ∧ j < D + cnt
+    · have hinbj : (Cell.sgpr j).InBounds cfg := RjLLVM.Add3Kernel.sgpr_inb (by omega)
+      simp only [hj', hinbj, and_self, ↓reduceIte, SVOk, hA, Nat.add_assoc]
+    · have hn : ¬ (D ≤ j ∧ j < D + cnt ∧ (Cell.sgpr j).InBounds cfg) := fun h => hj' ⟨h.1, h.2.1⟩
+      simp only [hn, hj', ↓reduceIte]
+      exact hR.sg j hj
+  · simp only at hb
+    split at hb
+    · cases hb
+    · rename_i hj'
+      have hn : ¬ (D ≤ j ∧ j < D + cnt ∧ (Cell.sgpr j).InBounds cfg) := fun h => hj' ⟨h.1, h.2.1⟩
+      rw [readCell_issuePost_eq _ _ _ (by simp) (by simp), RjLLVM.Add3Kernel.cellAfter_loadW_sgpr]
+      simp only [hn, ↓reduceIte]
+      exact hR.sm j hj b hb l hl
+  · rw [readCell_issuePost_eq _ _ _ (by simp) (by simp), cellAfter_loadW_vgpr]
+    exact hR.vg r l hl v hv
+
+theorem crel_smov {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
+    {D S : Nat} (hD : D + 1 ≤ 101) (hS : S + 1 ≤ 101) :
+    CRel ps M s0 { A with
+        sg := fun j => if j = D then A.sg S else if j = D + 1 then A.sg (S + 1) else A.sg j,
+        sm := fun j => if j = D then A.sm S else if j = D + 1 then A.sm (S + 1) else A.sm j }
+      (postW t (movW D S t) 1 none) Mt := by
+  have hiD : (Cell.sgpr D).InBounds cfg := RjLLVM.Add3Kernel.sgpr_inb (by omega)
+  have hiD1 : (Cell.sgpr (D + 1)).InBounds cfg := RjLLVM.Add3Kernel.sgpr_inb (by omega)
+  have key : ∀ j, (postW t (movW D S t) 1 none).readCell (.sgpr j) =
+      if j = D then t.readCell (.sgpr S) else if j = D + 1 then t.readCell (.sgpr (S + 1))
+      else t.readCell (.sgpr j) := by
+    intro j
+    rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp)]
+    simp only [movW, cellAfter_cons_word, cellAfter_nil, Cell.sgpr.injEq]
+    by_cases h1 : j = D + 1
+    · subst h1
+      simp [hiD1, show D + 1 ≠ D by omega]
+    · by_cases h0 : j = D
+      · subst j
+        simp [hiD]
+      · simp [h0, h1, Ne.symm h0, Ne.symm h1]
+  refine ⟨fun l hl => ?_, fun l hl => ?_, fun j hj => ?_, fun j hj b hb l hl => ?_,
+    fun r l hl v hv => ?_, hR.mem0, hR.mem1⟩
+  · rw [RjLLVM.Fill.execOf_postW' t 1 none (plainW_movW hD t)]; exact hR.exec l hl
+  · rw [wm_postW]; exact hR.wm l hl
+  · rw [key]
+    show SVOk M s0 (if j = D then _ else if j = D + 1 then _ else _) _
+    split
+    · exact hR.sg S (by omega)
+    · split
+      · exact hR.sg (S + 1) hS
+      · exact hR.sg j hj
+  · rw [key]
+    simp only at hb
+    split
+    · rename_i h; rw [if_pos h] at hb; exact hR.sm S (by omega) b hb l hl
+    · rename_i h; rw [if_neg h] at hb
+      split
+      · rename_i h'; rw [if_pos h'] at hb; exact hR.sm (S + 1) hS b hb l hl
+      · rename_i h'; rw [if_neg h'] at hb; exact hR.sm j hj b hb l hl
+  · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp)]
+    simp only [movW, cellAfter_cons_word, cellAfter_nil]
+    simp only [reduceCtorEq, false_and, ite_false]
+    exact hR.vg r l hl v hv
+
+/-- A SGPR set to a lane mask and EXEC set to the lane condition `g'`. -/
+theorem crel_setSG {A : CState} {t t' : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
+    {D : Nat} {b g' : BExpr} {v : BitVec 32}
+    (hexec : ∀ l < 32, (execOf t').getLsbD l = g'.eval (tgtEnv ps M s0 l))
+    (hwm : t'.vgprWriteMaskView = t.vgprWriteMaskView)
+    (hs : ∀ j ≤ 101, t'.readCell (.sgpr j) = if j = D then v else t.readCell (.sgpr j))
+    (hv : ∀ r l, t'.readCell (.vgpr r l) = t.readCell (.vgpr r l))
+    (hb : ∀ l < 32, v.getLsbD l = b.eval (tgtEnv ps M s0 l)) :
+    CRel ps M s0 { A.setS D b with g := g' } t' Mt := by
+  refine ⟨hexec, fun l hl => ?_, fun j hj => ?_, fun j hj b' hb' l hl => ?_,
+    fun r l hl w hw => ?_, hR.mem0, hR.mem1⟩
+  · rw [hwm]; exact hR.wm l hl
+  · rw [hs j hj]
+    simp only [CState.setS]
+    split
+    · trivial
+    · exact hR.sg j hj
+  · rw [hs j hj]
+    simp only [CState.setS] at hb'
+    split
+    · rename_i h; rw [if_pos h, Option.some.injEq] at hb'; subst hb'; exact hb l hl
+    · rename_i h; rw [if_neg h] at hb'; exact hR.sm j hj b' hb' l hl
+  · rw [hv]; exact hR.vg r l hl w hw
+
+/-- A SGPR set to a lane mask. -/
+theorem crel_setS {A : CState} {t t' : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
+    {D : Nat} {b : BExpr} {v : BitVec 32}
+    (hexec : execOf t' = execOf t) (hwm : t'.vgprWriteMaskView = t.vgprWriteMaskView)
+    (hs : ∀ j ≤ 101, t'.readCell (.sgpr j) = if j = D then v else t.readCell (.sgpr j))
+    (hv : ∀ r l, t'.readCell (.vgpr r l) = t.readCell (.vgpr r l))
+    (hb : ∀ l < 32, v.getLsbD l = b.eval (tgtEnv ps M s0 l)) :
+    CRel ps M s0 (A.setS D b) t' Mt :=
+  crel_setSG hR (g' := A.g) (fun l hl => by rw [hexec]; exact hR.exec l hl) hwm hs hv hb
+
+/-- EXEC set to the lane condition `g'`, every register kept. -/
+theorem crel_setG {A : CState} {t t' : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
+    {g' : BExpr} (hexec : ∀ l < 32, (execOf t').getLsbD l = g'.eval (tgtEnv ps M s0 l))
+    (hwm : t'.vgprWriteMaskView = t.vgprWriteMaskView)
+    (hs : ∀ j ≤ 101, t'.readCell (.sgpr j) = t.readCell (.sgpr j))
+    (hv : ∀ r l, t'.readCell (.vgpr r l) = t.readCell (.vgpr r l)) :
+    CRel ps M s0 { A with g := g' } t' Mt := by
+  refine ⟨hexec, fun l hl => ?_, fun j hj => ?_, fun j hj b hb l hl => ?_,
+    fun r l hl w hw => ?_, hR.mem0, hR.mem1⟩
+  · rw [hwm]; exact hR.wm l hl
+  · rw [hs j hj]; exact hR.sg j hj
+  · rw [hs j hj]; exact hR.sm j hj b hb l hl
+  · rw [hv]; exact hR.vg r l hl w hw
+
+end
+
+/-! ## One step -/
+
+theorem cle_setV (A : CState) (D : Nat) (e : CExpr) : CLe A (A.setV D e) :=
+  ⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩
+
+theorem stepTI_le {ps : List Param} {i : TI} {A A' : CState} (h : A.stepTI ps i = some A') :
+    CLe A A' := by
+  cases i with
+  | sload =>
+    simp only [CState.stepTI] at h
+    split at h
+    · split at h
+      · cases h; exact ⟨Nat.le_max_left _ _, fun _ h => h, fun _ h => h⟩
+      · cases h
+    · cases h
+  | wait =>
+    simp only [CState.stepTI] at h
+    split at h
+    · cases h; exact CLe.refl _
+    · cases h
+  | nop => simp only [CState.stepTI, Option.some.injEq] at h; subst h; exact CLe.refl _
+  | smov =>
+    simp only [CState.stepTI] at h
+    split at h
+    · cases h; exact ⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩
+    · cases h
+  | vmov =>
+    simp only [CState.stepTI] at h
+    split at h
+    · obtain ⟨e, -, rfl⟩ := Option.map_eq_some_iff.mp h; exact cle_setV _ _ _
+    · cases h
+  | vbin =>
+    simp only [CState.stepTI] at h
+    split at h
+    · split at h
+      · obtain ⟨e, -, rfl⟩ := Option.map_eq_some_iff.mp h; exact cle_setV _ _ _
+      · cases h
+    · cases h
+  | vtern =>
+    simp only [CState.stepTI] at h
+    split at h
+    · split at h
+      · obtain ⟨e, -, rfl⟩ := Option.map_eq_some_iff.mp h; exact cle_setV _ _ _
+      · cases h
+    · cases h
+  | lload =>
+    simp only [CState.stepTI] at h
+    split at h
+    · split at h
+      · obtain ⟨p, -, rfl⟩ := Option.map_eq_some_iff.mp h
+        exact ⟨Nat.le_refl _, fun _ h => List.mem_cons_of_mem _ h, fun _ h => h⟩
+      · cases h
+    · cases h
+  | lstore =>
+    simp only [CState.stepTI] at h
+    split at h
+    · rename_i ho _
+      split at h
+      · obtain ⟨p, -, rfl⟩ := Option.map_eq_some_iff.mp h
+        exact ⟨Nat.le_refl _, fun _ h => h, fun x hx => by rw [ho] at hx; cases hx⟩
+      · cases h
+    · cases h
+
+theorem step_le {ps : List Param} {A A' : CState} {k : Nat} {P : List CI} {i : CI}
+    (h : A.step ps k P i = some A') : CLe A A' := by
+  cases i with
+  | ti i => exact stepTI_le h
+  | smask =>
+    simp only [CState.step] at h
+    split at h
+    · split at h
+      · cases h; exact ⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩
+      · cases h
+    · cases h
+  | xe n x =>
+    cases x with
+    | cmpx =>
+      simp only [CState.step] at h
+      split at h
+      · cases h; exact ⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩
+      · cases h
+    | saven1 =>
+      simp only [CState.step] at h
+      split at h
+      · split at h
+        · cases h; exact ⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩
+        · cases h
+      · cases h
+    | sexec =>
+      simp only [CState.step] at h
+      split at h
+      · cases h; exact ⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩
+      · cases h
+  | brz =>
+    simp only [CState.step] at h
+    split at h
+    · split at h
+      · split at h
+        · cases h; exact CLe.refl _
+        · cases h
+      · cases h
+    · cases h
+
+theorem run_le {ps : List Param} : ∀ (P : List CI) {A Af : CState} {k : Nat},
+    A.run ps k P = some Af → CLe A Af
+  | [], A, Af, k, h => by
+    simp only [CState.run, Option.some.injEq] at h
+    subst h
+    exact CLe.refl _
+  | i :: P, A, Af, k, h => by
+    simp only [CState.run] at h
+    split at h
+    · rename_i A' hA'
+      exact (step_le hA').trans (run_le P h)
+    · cases h
+
+/-- An item other than a branch does not read the items after it. -/
+theorem step_rest {ps : List Param} {A : CState} {k : Nat} {P P' : List CI} {i : CI}
+    (hi : i.inert = true) : A.step ps k P i = A.step ps k P' i := by
+  cases i with
+  | brz => simp [CI.inert] at hi
+  | xe n x => cases x <;> rfl
+  | _ => rfl
+
+theorem run_append {ps : List Param} : ∀ (Q : List CI) {R : List CI} {A Af : CState} {k : Nat},
+    Q.all CI.inert = true → A.run ps k (Q ++ R) = some Af →
+      ∃ Am, A.run ps k Q = some Am ∧ Am.run ps (k + sizeOf Q) R = some Af
+  | [], R, A, Af, k, _, h => ⟨A, rfl, by simpa [sizeOf] using h⟩
+  | i :: Q, R, A, Af, k, hQ, h => by
+    simp only [List.all_cons, Bool.and_eq_true] at hQ
+    simp only [List.cons_append, CState.run] at h
+    split at h
+    · rename_i A' hA'
+      rw [step_rest (P' := Q) hQ.1] at hA'
+      obtain ⟨Am, h1, h2⟩ := run_append Q hQ.2 h
+      refine ⟨Am, ?_, ?_⟩
+      · simp only [CState.run]
+        rw [hA']
+        exact h1
+      · simpa [sizeOf, Nat.add_assoc] using h2
+    · cases h
+
+section
+variable {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {L : Layout}
+
+/-- **One executed straight-line instruction.** -/
+theorem stepTI_sound {i : TI} {A A' : CState} {t : WaveState cfg} {Mt : Bytes}
+    (h : A.stepTI ps i = some A') (hR : CRel ps M s0 A t Mt) (hB : CBnd ps L M s0 A') :
+    i.Pre {} L t ∧ CRel ps M s0 A' (i.wave t Mt) (i.mem t Mt) := by
+  cases i with
+  | sload cls n D cnt S off =>
+    simp only [CState.stepTI] at h
+    split at h
+    · rename_i e1 e2 e3
+      split at h
+      · rename_i hc
+        cases h
+        obtain rfl := hR.mem0 e3
+        have h0 : t.readCell (.sgpr S) = s0.readCell (.sgpr 0) := by
+          have := hR.sg S (by omega); rw [e1] at this; exact this
+        have h1 : t.readCell (.sgpr (S + 1)) = s0.readCell (.sgpr 1) := by
+          have := hR.sg (S + 1) hc.2.2.2; rw [e2] at this; exact this
+        have hk := hB.karg.1
+        have hkm : off + 4 * cnt ≤ max A.kmax (off + 4 * cnt) := Nat.le_max_right _ _
+        have hk' : (kernAddr s0).toNat + max A.kmax (off + 4 * cnt) ≤ 2 ^ 64 := hk
+        have hA := sA_toNat h0 h1 hc.1 (by omega)
+        exact ⟨accessOk_sub hB.karg hA (by simpa using hkm), crel_sload hR (by omega) hA⟩
+      · cases h
+    · cases h
+  | wait cls n imm =>
+    simp only [CState.stepTI] at h
+    split at h
+    · rename_i hs
+      cases h
+      exact ⟨hs, crel_postW_nil hR n (some (RjLLVM.Gen.Target.waitT cls imm))⟩
+    · cases h
+  | nop cls n =>
+    simp only [CState.stepTI, Option.some.injEq] at h
+    subst h
+    exact ⟨trivial, crel_postW_nil hR n none⟩
+  | smov D S =>
+    simp only [CState.stepTI] at h
+    split at h
+    · rename_i hD
+      cases h
+      exact ⟨trivial, crel_smov hR hD.1 hD.2⟩
+    · cases h
+  | vmov n D a =>
+    simp only [CState.stepTI] at h
+    split at h
+    · rename_i hD
+      obtain ⟨e, he, rfl⟩ := Option.map_eq_some_iff.mp h
+      exact ⟨trivial, crel_vW hR hD (fun l hl _ v hv => srcC_eval hR he hl v hv) n none⟩
+    · cases h
+  | vbin op n D a c =>
+    simp only [CState.stepTI] at h
+    split at h
+    · rename_i hD
+      split at h
+      · rename_i ea ec ha hc
+        obtain ⟨e, he, rfl⟩ := Option.map_eq_some_iff.mp h
+        refine ⟨trivial, crel_vW hR hD (fun l hl _ v hv => ?_) n none⟩
+        obtain ⟨u, w, hu, hw, rfl⟩ := CExpr.evalP_map2 (F := op.F) _
+          (fun e1 e2 e' h' => VBin.eval_expr h' _) he v hv
+        show op.F _ _ = _
+        rw [srcC_eval hR ha hl u hu, srcC_eval hR hc hl w hw]
+      · cases h
+    · cases h
+  | vtern op n D a c e =>
+    simp only [CState.stepTI] at h
+    split at h
+    · rename_i hD
+      split at h
+      · rename_i ea ec ee ha hc he'
+        obtain ⟨e, he, rfl⟩ := Option.map_eq_some_iff.mp h
+        refine ⟨trivial, crel_vW hR hD (fun l hl _ v hv => ?_) n none⟩
+        obtain ⟨u, w, q, hu, hw, hq, rfl⟩ := CExpr.evalP_map3 (F := op.F) _
+          (fun e1 e2 e3 e' h' => VTern.eval_expr h' _) he v hv
+        show op.F _ _ _ = _
+        rw [srcC_eval hR ha hl u hu, srcC_eval hR hc hl w hw, srcC_eval hR he' hl q hq]
+      · cases h
+    · cases h
+  | lload n D S V =>
+    simp only [CState.stepTI] at h
+    split at h
+    · rename_i ho hv
+      split at h
+      · rename_i hD
+        obtain ⟨p, hp, rfl⟩ := Option.map_eq_some_iff.mp h
+        have hMt := hR.mem0 ho
+        subst Mt
+        have hBp := hB.loads p (List.mem_cons_self ..)
+        have hA := hBp.1
+        have ha := fun l (hl : l < 32) => laneAddr_ptrC hR hp hv hA hl
+        refine ⟨⟨fun q l hql hl _ _ => ?_, fun l hl _ => ?_⟩, ?_⟩
+        · simp only [laneAddrs]
+          rw [ha q (by omega), ha l hl]
+          omega
+        · exact accessOk_sub hBp (ha l hl) (by omega)
+        · refine crel_loads (crel_vW hR hD (fun l hl _ v hv' => ?_) n none) _
+          simp only [CExpr.evalP, Option.some.injEq] at hv'
+          rw [← hv']
+          simp only [laneAddrs, ha l hl, LExpr.eval, tgtEnv]
+      · cases h
+    · cases h
+  | lstore n S V R =>
+    simp only [CState.stepTI] at h
+    split at h
+    · rename_i ho hv
+      split at h
+      · rename_i hc
+        obtain ⟨p, hp, rfl⟩ := Option.map_eq_some_iff.mp h
+        have hMt := hR.mem0 ho
+        subst Mt
+        have hBp := hB.out p (A.vg R) rfl
+        have hA := hBp.1
+        have ha := fun l (hl : l < 32) => laneAddr_ptrC hR hp hv hA hl
+        have hall : ∀ l < 32, (execOf t).getLsbD l = true := fun l hl => by
+          rw [hR.exec l hl]
+          exact taut_sound hc.1 (fun x hx => hx) _
+        have hdef : ∀ l < 32, (A.vg R).evalP (tgtEnv ps M s0 l) =
+            some ((A.vg R).eval (tgtEnv ps M s0 l)) := fun l hl => by
+          obtain ⟨w, hw⟩ := defOn_sound hc.2 (fun x hx => by cases hx) (fun x hx => hx) _ rfl
+          rw [CExpr.eval, hw]; rfl
+        refine ⟨⟨fun q l hql hl _ _ => ?_, fun l hl _ => ?_⟩, ?_⟩
+        · simp only [laneAddrs]
+          rw [ha q (by omega), ha l hl]
+          omega
+        · exact accessOk_sub hBp (ha l hl) (by omega)
+        · refine ⟨fun l hl => ?_, fun l hl => ?_, fun j hj => ?_, fun j hj b hb l hl => ?_,
+            fun r l hl v hv' => ?_, (fun h => by cases h), fun p' e' he => ?_⟩
+          · rw [TI.wave, execOf_post' n plainW_nil]; exact hR.exec l hl
+          · rw [TI.wave, wm_post]; exact hR.wm l hl
+          · rw [TI.wave, readCell_issuePost_eq _ _ _ (by simp) (by simp), cellAfter_nil]
+            exact hR.sg j hj
+          · rw [TI.wave, readCell_issuePost_eq _ _ _ (by simp) (by simp), cellAfter_nil]
+            exact hR.sm j hj b hb l hl
+          · rw [TI.wave, readCell_issuePost_eq _ _ _ (by simp) (by simp), cellAfter_nil]
+            exact hR.vg r l hl v hv'
+          · simp only [Option.some.injEq, Prod.mk.injEq] at he
+            obtain ⟨rfl, rfl⟩ := he
+            refine ⟨execOf t, laneAddrs t S V 4 0, laneByte t R, hall, fun l hl => ha l hl,
+              fun l hl j hj => ?_, rfl⟩
+            simp only [laneByte, Nat.div_eq_of_lt hj, Nat.mod_eq_of_lt hj, Nat.add_zero,
+              hR.vg R l hl _ (hdef l hl), dwordByte]
+      · cases h
+    · cases h
+
+/-- **One straight-line instruction under a condition that no lane holds**: an inert
+instruction leaves the wave as the abstract state after it describes it. -/
+theorem stepTI_off {i : TI} {A A' : CState} {t : WaveState cfg} {Mt : Bytes}
+    (hi : (CI.ti i).inert = true) (h : A.stepTI ps i = some A') (hR : CRel ps M s0 A t Mt)
+    (hoff : ∀ l < 32, A.g.eval (tgtEnv ps M s0 l) = false) :
+    CRel ps M s0 A' t Mt ∧ A'.g = A.g := by
+  cases i with
+  | wait =>
+    simp only [CState.stepTI] at h
+    split at h
+    · cases h; exact ⟨hR, rfl⟩
+    · cases h
+  | nop => simp only [CState.stepTI, Option.some.injEq] at h; subst h; exact ⟨hR, rfl⟩
+  | vmov =>
+    simp only [CState.stepTI] at h
+    split at h
+    · obtain ⟨e, -, rfl⟩ := Option.map_eq_some_iff.mp h
+      exact ⟨crel_setV_off hR hoff _ _, rfl⟩
+    · cases h
+  | vbin =>
+    simp only [CState.stepTI] at h
+    split at h
+    · split at h
+      · obtain ⟨e, -, rfl⟩ := Option.map_eq_some_iff.mp h
+        exact ⟨crel_setV_off hR hoff _ _, rfl⟩
+      · cases h
+    · cases h
+  | vtern =>
+    simp only [CState.stepTI] at h
+    split at h
+    · split at h
+      · obtain ⟨e, -, rfl⟩ := Option.map_eq_some_iff.mp h
+        exact ⟨crel_setV_off hR hoff _ _, rfl⟩
+      · cases h
+    · cases h
+  | lload =>
+    simp only [CState.stepTI] at h
+    split at h
+    · split at h
+      · obtain ⟨p, -, rfl⟩ := Option.map_eq_some_iff.mp h
+        exact ⟨crel_loads (crel_setV_off hR hoff _ _) _, rfl⟩
+      · cases h
+    · cases h
+  | sload | smov | lstore => simp [CI.inert] at hi
+
+/-- **The items a taken branch skips** leave the wave as the abstract state after them describes
+it, when no lane's EXEC condition holds. -/
+theorem run_inert {t : WaveState cfg} {Mt : Bytes} : ∀ (Q : List CI) {A A' : CState} {k : Nat},
+    Q.all CI.inert = true → A.run ps k Q = some A' → CRel ps M s0 A t Mt →
+    (∀ l < 32, A.g.eval (tgtEnv ps M s0 l) = false) → CRel ps M s0 A' t Mt
+  | [], A, A', k, _, h, hR, _ => by
+    simp only [CState.run, Option.some.injEq] at h
+    subst h
+    exact hR
+  | i :: Q, A, A', k, hQ, h, hR, hoff => by
+    simp only [List.all_cons, Bool.and_eq_true] at hQ
+    simp only [CState.run] at h
+    split at h
+    · rename_i A1 h1
+      have key : CRel ps M s0 A1 t Mt ∧ ∀ l < 32, A1.g.eval (tgtEnv ps M s0 l) = false := by
+        cases i with
+        | ti i =>
+          obtain ⟨h2, h3⟩ := stepTI_off hQ.1 h1 hR hoff
+          exact ⟨h2, fun l hl => by rw [h3]; exact hoff l hl⟩
+        | xe n x =>
+          cases x with
+          | cmpx p a c =>
+            simp only [CState.step] at h1
+            split at h1
+            · cases h1
+              refine ⟨⟨fun l hl => ?_, hR.wm, hR.sg, hR.sm, hR.vg, hR.mem0, hR.mem1⟩,
+                fun l hl => ?_⟩
+              · simp only [BExpr.eval, hR.exec l hl, hoff l hl, Bool.false_and]
+              · simp only [BExpr.eval, hoff l hl, Bool.false_and]
+            · cases h1
+          | _ => simp [CI.inert] at hQ
+        | _ => simp [CI.inert] at hQ
+      exact run_inert Q hQ.2 h key.1 key.2
+    · cases h
+
+end
+
+/-! ## The run -/
+
+section
+variable {ps : List Param} {M : Bytes} {s0 : WaveState cfg}
+
+/-- One EXEC-writing item. -/
+theorem stepXE_sound {n : Nat} {x : XK} {A A' : CState} {k : Nat} {P : List CI}
+    {t : WaveState cfg} {Mt : Bytes} (h : A.step ps k P (.xe n x) = some A')
+    (hR : CRel ps M s0 A t Mt) : CRel ps M s0 A' (issuePost t (x.W t) n) Mt := by
+  cases x with
+  | cmpx p a c =>
+    simp only [CState.step] at h
+    split at h
+    · rename_i ea ec ha hc
+      cases h
+      refine crel_setG hR (fun l hl => ?_) (wm_post _ _ _) (fun j _ => sgpr_wCmpxF _ _ _ _ _ _)
+        (fun r l => vgpr_wCmpxF _ _ _ _ _ _ _)
+      simp only [XK.W]
+      rw [execOf_wCmpxF, BitVec.getLsbD_setWidth, getLsbD_cmpMask, setWidth_getLsbD hl,
+        hR.exec l hl, srcL_eval hR ha hl, srcL_eval hR hc hl]
+      simp [BExpr.eval, CmpP.f, hl, show l < 64 by omega]
+    · cases h
+  | saven1 D S =>
+    simp only [CState.step] at h
+    split at h
+    · rename_i hD
+      split at h
+      · rename_i m hm
+        cases h
+        refine crel_setSG hR (v := (execOf t).setWidth 32) (fun l hl => ?_) (wm_post _ _ _)
+          (fun j hj => sgpr_wSaveN1 _ _ _ _ _ hj) (fun r l => vgpr_wSaveN1 _ _ _ _ _ _)
+          (fun l hl => by rw [setWidth_getLsbD hl]; exact hR.exec l hl)
+        simp only [XK.W]
+        rw [execOf_wSaveN1, BitVec.getLsbD_setWidth, BitVec.getLsbD_and, BitVec.getLsbD_not,
+          setWidth_getLsbD hl, maskOf_bit hR hm hl, hR.exec l hl]
+        simp [BExpr.eval, hl, show l < 64 by omega]
+      · cases h
+    · cases h
+  | sexec op a c =>
+    simp only [CState.step] at h
+    split at h
+    · rename_i x y hx hy
+      cases h
+      refine crel_setG hR (fun l hl => ?_) (wm_post _ _ _) (fun j _ => sgpr_wExecOp _ _ _ _ _ _)
+        (fun r l => vgpr_wExecOp _ _ _ _ _ _ _)
+      simp only [XK.W]
+      rw [execOf_wExecOp, BitVec.getLsbD_setWidth]
+      simp only [show l < 64 by omega, decide_true, Bool.true_and]
+      exact SOp.getLsbD_F op _ _ hl x y _ (maskOf_bit hR hx hl) (maskOf_bit hR hy hl)
+    · cases h
+
+end
+
+end RjLLVM.Gen.CFG.Target
