@@ -994,7 +994,7 @@ theorem stepTI_sound {i : TI} {A A' : CState} {t : WaveState cfg} {Mt : Bytes}
           exact taut_sound hc.1 (fun x hx => hx) _
         have hdef : ∀ l < 32, (A.vg R).evalP (E l) =
             some ((A.vg R).eval (E l)) := fun l hl => by
-          obtain ⟨w, hw⟩ := defOn_sound hc.2 (fun x hx => by cases hx) (fun x hx => hx) _ rfl
+          obtain ⟨w, hw⟩ := defAll_sound hc.2 (E l)
           rw [CExpr.eval, hw]; rfl
         refine ⟨⟨fun q l hql hl _ _ => ?_, fun l hl _ => ?_⟩, ?_⟩
         · simp only [laneAddrs]
