@@ -39,14 +39,12 @@ the body run is `Permitted`. Its premises are the analysis result `r` and two ch
 contract permissions: `r.out = sp.out`, and every loaded parameter is a pointer other than the
 output (`hloads`).
 
-## What is not covered
+## The machine's log
 
-The ISA lifting does not expose the machine's own access log: `Vm.log` (`RjIsa.Mem.Vm`) records
-every backing access, but `MInv` does not track it and the step lemmas
-(`RjIsa.Logic.Cdna5.Lift.machine_step_lstore`, `MemLift.minv_lload`, `MemLift.minv_sload`) state
-the new bytes, not the new log entries. The link "the step of instruction `j` makes exactly the
-accesses `tiAccesses`" is therefore made by the step lemmas inside `trun_reach` and not stated
-as a theorem about `Vm.log`.
+This module checks the accesses of the decoded instructions. `RjLLVM.Refinement.TgtLog` checks
+the machine's own access log (`Vm.log`, `RjIsa.Mem.Vm`): the run from the launch to the halt
+appends exactly the entries `progKeys` of the body, and each of them is permitted
+(`ew_log_permitted`).
 -/
 
 set_option maxRecDepth 100000
