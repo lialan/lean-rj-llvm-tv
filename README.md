@@ -73,8 +73,10 @@ A-END (`docs/timing.md`, with the source of each rule).
 
 **What no level proves.** Real silicon, other architectures, more than one wave, other memory
 writers (`NoExternalReleases`), or the match between the LLVM subset of lean-nano-llvm and the
-LangRef. The IR parser is trusted (`parser-trusted`). `result.json` lists every assumption and
-every open obligation of a result.
+LangRef. The IR parser is trusted (`parser-trusted`). After the parse, the kernel checks the
+module tables (`initModuleExec`, `envOk`, `ModuleEnv`), and the claim is stated against the full
+module (`ewFull`, `ewFull_fidelity`). `result.json` lists every assumption and every open
+obligation of a result.
 
 ### Why the levels are separate
 
