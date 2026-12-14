@@ -21,7 +21,7 @@ A row gives, for one decoder class:
 * `ends`: the end-of-program rule.
 
 Each of these cells has its evidence (`Ev`): a lean-rj-isa location at the pinned commit
-(`c57c53c33c92`, which mirrors rocjitsu `e74d2436`), a rocjitsu location that lean-rj-isa cites,
+(`f82c3897cc0e`, which mirrors rocjitsu `e74d2436`), a rocjitsu location that lean-rj-isa cites,
 an LLVM location (the fixtures' compiler, `dad0d102e174`), or a named assumption of
 `assumptions`. `Row.evidenced` is true when every cell has at least one source. The checker
 (`RjLLVM.Timing.Check`) takes the counter, capture, writeback, memory and wait columns from the
@@ -38,7 +38,7 @@ open RjIsa
 /-- The table's version: the table, the lean-rj-isa pin, the rocjitsu commit it mirrors and the
 LLVM commit of the fixtures. -/
 def tableVersion : String :=
-  "timing-table-1 (lean-rj-isa c57c53c33c92, rocjitsu e74d2436, LLVM dad0d102e174)"
+  "timing-table-2 (lean-rj-isa f82c3897cc0e, rocjitsu e74d2436, LLVM dad0d102e174)"
 
 /-- One source of evidence for a cell. -/
 inductive Src where
