@@ -37,8 +37,68 @@ A VERIFIED certificate at level TV3 is a closed Lean theorem of this form, where
   `native_decide`, extra axioms, `unsafe` code and FFI in the proof library.
 
 The weaker levels TV1 (one function against one register region) and TV2 (a region with
-memory) are also in the library. See `docs/support.md` for the full list of levels, assumptions
-and supported forms.
+memory) are also in the library. The next section compares all levels. See `docs/support.md` for
+the assumptions and the supported forms.
+
+## Proof levels: what each gives and what it costs
+
+A result has two independent properties:
+
+* **Coverage** (TV1, TV2, TV3): how much of the program and of the machine the theorem covers.
+* **Profile** (`legacy-sync`, `checked-sync`, `checked-async`): how strong the claim about the
+  source and about the hardware timing is. A profile applies to a TV3 theorem.
+
+`rjdiff` is not a proof level. It tests concrete inputs and can only find errors.
+
+### Coverage
+
+| Level | The theorem covers | What it gives | What it does not give |
+|---|---|---|---|
+| TV1 | One LLVM function against one machine-code region. The inputs and the result are named registers. | The arithmetic of the region is correct for every input value and every EXEC mask, for the given register mapping. | Where the registers come from (the ABI), memory, the launch, the kernel end. |
+| TV2 | A region with memory: from an entry state to the halt, with registers, memory bytes and access ranges. | Every run from a state that meets the entry conditions halts, writes the correct bytes, and changes no other byte. | That the launch produces the entry state. The entry conditions are hypotheses. |
+| TV3 | The whole kernel: the `.hsaco` bytes, the IR text and the contract, from the launch to `s_endpgm`. | The TV3 theorem form in the section above. The entry conditions are proved from the code object, so no machine hypothesis is left. | Only TV3 can give a kernel certificate. |
+
+Examples: `RjLLVM/TV1.lean` (TV1, `add3` against two real regions), `ew_kernel_ids` and
+`fill_kernel_ids` (TV2), `ew_tv3` and the `*_translation_valid` certificates (TV3).
+
+### Profiles of a TV3 result
+
+| Profile | Lean statement | What it gives | Assumptions that stay |
+|---|---|---|---|
+| `legacy-sync` (`MODEL_ONLY`) | `ew_tv3`, `*_translation_valid` | For every input of the contract: the launch succeeds, the machine halts, the output holds the source result, and no other byte changes. | The source is the parsed IR **without** its function attributes, run with empty function tables. Every memory request completes when it is issued. |
+| `checked-sync` (`SYNC_MODEL`) | `EWCheckedSync` (`RjLLVM/Refinement/CheckedSync.lean`) | Everything in `legacy-sync`, plus:<br>• the source gate and the attribute policy accept the full module;<br>• the full module is defined for every input (`full_source_defined`);<br>• the projected run refines the full module (`projection_refines_full`);<br>• every target run completes: no infinite run, no stuck state;<br>• every visible byte refines the source (`Strict`);<br>• every memory access is permitted: per instruction, and in the machine's own access log (`EWTV3.log_permitted`), with no new fault. | Every memory request completes when it is issued. No other writer (`NoExternalReleases`). The two PR 03 boundaries (memory layout `Lf`, `envOk`) are named hypotheses. |
+| `checked-async` (`ASYNC_MODEL`) | `EWCheckedAsync` (`RjLLVM/Refinement/Async.lean`) | Everything in `checked-sync`, plus, for a machine in which loads and stores complete later and in any order:<br>• the scoreboard check of the waits passes (`timingOk`);<br>• every prefix of every run is safe;<br>• every finished run gives the same registers and memory as the synchronous run;<br>• every fair run halts. | The timing assumptions A-ASYNC, A-CAPTURE, A-WAIT0, A-STORE-VIS, A-PREFETCH and A-END (`docs/timing.md`). Fair scheduling (for progress only). The asynchronous machine is defined over the decoded instructions. It is not derived from lean-rj-isa. |
+
+No profile makes a claim about real silicon, other architectures, more than one wave, other
+writers, or the match between the LLVM subset of lean-nano-llvm and the LangRef. The IR parser
+is trusted (`parser-trusted`).
+
+Today `rjtv prove` issues `legacy-sync`. If you request `--profile checked-sync` or
+`--profile checked-async`, `rjtv` gives UNKNOWN and lists the open obligations. It never
+silently gives a weaker profile. The Lean theorems for both stronger profiles exist for
+`fill_i32`, `add3_i32` and `add3_i32_O0` (`RjLLVM/Refinement/Examples.lean`,
+`RjLLVM/Refinement/AsyncExamples.lean`).
+
+### Cost
+
+Measured on a 32-core machine with 251 GB of memory. The numbers are wall time and peak
+memory, with 4 parallel Lean threads and the library already built, unless stated.
+
+| Step | Time | Peak memory | Paid |
+|---|---|---|---|
+| TV1 check (`RjLLVM/TV1.lean`) | 1 s | 2 GB | per region |
+| TV2 body facts (`tgt_facts`) | 50 to 60 s | below 25 GB | per kernel |
+| TV3, ELF parse and launch in the kernel check | 2 to 4 min | 25 to 63 GB | per code object |
+| TV3 generated certificate, `legacy-sync` (all steps) | 4 min (`xorsub_i32`: 247 s Lean time) | 25 GB | per kernel |
+| `checked-sync`, on top of TV3 | about 50 s | 24 GB | per kernel (3 kernels: 157 s) |
+| `checked-async`, on top of `checked-sync` | about 4 s | 3 GB | per kernel (3 kernels: 10.5 s) |
+| Replay of a registry certificate | 1 to 8 s | 2 GB | per replay |
+| `rjdiff`, 16 concrete trials | seconds | small | per kernel |
+| Generic theorems (`ew_tv3` 50 s, `TgtTrace` 51 s, `TgtLog` 50 s, timing and async modules a few seconds each) | a few minutes | below 3 GB | once, in the library build |
+| ELF parse modules of the registry kernels: `fill_i32` 122 s / 42 GB, `add3_i32` 193 s / 62 GB, `add3_i32_O0` 193 s / 63 GB | about 8 min | 63 GB | once, in the library build |
+| CI on the self-hosted runner, 6 Lean processes ([run 49180424617](https://github.com/lialan/lean-rj-llvm-tv/actions/runs/49180424617)): upstream builds and linters 25 min; library build 729 s, proofs, replay, `test_rjtv` 515 s, `test_regress` 249 s | 50 min | 24 GB (registry ELF modules from the cache) | per CI run |
+
+The ELF parse is the costly step at every TV3 level. The stronger profiles add little to it.
 
 ## Status
 
@@ -143,7 +203,8 @@ To make a new fixture from a `source.ll`, run
 
 ### Resources
 
-The kernel check of the ELF parse is the costly step:
+The "Cost" table above has the measured numbers for each level. The kernel check of the ELF
+parse is the costly step:
 * generated certificate: about 4 minutes and 25 GB of memory;
 * hand-written registry modules: 40 to 63 GB.
 
