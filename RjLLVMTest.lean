@@ -4,6 +4,7 @@ import RjLLVMTest.Async
 import RjLLVMTest.CheckedModule
 import RjLLVMTest.CheckedSync
 import RjLLVMTest.JointImport
+import RjLLVMTest.Obligations
 import RjLLVMTest.Poison
 import RjLLVMTest.Refinement
 import RjLLVMTest.StrictTV3

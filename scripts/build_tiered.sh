@@ -8,6 +8,7 @@
 #   heavy   the ELF-parse checks (`*/Parse.lean`): 42-63 GB each. Built RJTV_MEM_GB / 64 at a
 #           time.
 #   medium  the body-fact and instance modules (`Gen/Target/Examples`, `Refinement/Examples`,
+#           `Gen/SeqExamples` (6 GB),
 #           the generated `Tgt` modules): up to 25 GB each. Built RJTV_MEM_GB / 26 at a time.
 #   rest    every other module: below 4 GB each. Built with RJTV_THREADS (default 50).
 #
@@ -27,6 +28,7 @@ medium_jobs=$(( mem / 26 )); (( medium_jobs >= 1 )) || medium_jobs=1
 mods() { sed 's/\.lean$//; s#/#.#g' | sort; }
 heavy=$(find RjLLVM -name Parse.lean | mods)
 medium=$( { echo RjLLVM/Gen/Target/Examples.lean; echo RjLLVM/Refinement/Examples.lean;
+            echo RjLLVM/Gen/SeqExamples.lean;
             find RjLLVM/Gen/Kernels -name Tgt.lean; } | mods)
 
 stamp() { date +%s; }

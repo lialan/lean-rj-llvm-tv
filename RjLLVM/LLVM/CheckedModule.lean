@@ -66,15 +66,28 @@ def widDeclOk (d : Declaration) : Bool :=
   d.type == .function (.ret (.int 32)) [] false && !d.isNoBuiltin && d.argAttrs.isEmpty &&
     d.callingConv == "" && d.retAttrs.all retAttrOk
 
-/-- The function tables of the full module: no definition of the work-item intrinsic, and a
-declaration of it that `widDeclOk` accepts. Then the call of the intrinsic is the semantics'
-work-item ID (`MachineState.allowLibcallsFor`). -/
+/-- The tables neither define `f` nor declare it `nobuiltin`: the call of `f` is the semantics'
+library call (`MachineState.allowLibcallsFor`). -/
+def libOk (fns : AssocMap FunctionId Definition) (decls : AssocMap FunctionId Declaration)
+    (f : FunctionId) : Bool :=
+  (fns.get? f).isNone && !(((decls.get? f).map (·.isNoBuiltin)).getD false)
+
+/-- The intrinsics of the source analysis other than the work-item ID: `llvm.smin/smax/umin/umax.i32`
+(`SInstr.mm`) and `llvm.abs.i32` (`SInstr.abs`). -/
+def libNames : List FunctionId :=
+  [.name MM.smin.name, .name MM.smax.name, .name MM.umin.name, .name MM.umax.name, absName]
+
+/-- The function tables of the full module: the intrinsics of `libNames` are the semantics'
+intrinsics (`libOk`); no definition of the work-item intrinsic, and a declaration of it that
+`widDeclOk` accepts. Then the call of each intrinsic is the semantics' intrinsic
+(`MachineState.allowLibcallsFor`). -/
 def envOk (fns : AssocMap FunctionId Definition) (decls : AssocMap FunctionId Declaration) :
     Bool :=
-  (fns.get? widName).isNone &&
-    match decls.get? widName with
-    | some d => widDeclOk d
-    | none => false
+  libNames.all (libOk fns decls) &&
+    ((fns.get? widName).isNone &&
+      match decls.get? widName with
+      | some d => widDeclOk d
+      | none => false)
 
 /-! ## The checked module -/
 

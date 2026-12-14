@@ -55,9 +55,11 @@ def Shaped (D : Definition) (sp : EWSpec) (argTys : List LlvmType) (bid : BlockI
   D.args.length = sp.params.length ∧
   absRun (initCtx 0 D.args sp.params []) none ss = some (some (sp.out, sp.expr))
 
-theorem analyzed {D : Definition} {dl : DataLayout} {sp : EWSpec} (h : srcAnalyze D dl = some sp) :
-    Analyzed D dl sp ∧ ∃ argTys bid code tid ss, Shaped D sp argTys bid code tid ss := by
-  unfold srcAnalyze at h
+theorem analyzedX {D : Definition} {dl : DataLayout} {sp : EWSpec} {obls : List Obl}
+    (h : srcAnalyzeX D dl = some (sp, obls)) :
+    Analyzed D dl sp ∧ ∃ argTys bid code tid ss, Shaped D sp argTys bid code tid ss ∧
+      obls = absObl (initCtx 0 D.args sp.params []) none ss := by
+  unfold srcAnalyzeX at h
   split at h
   · rename_i hc
     simp only [Bool.and_eq_true, Bool.not_eq_true'] at hc
@@ -73,14 +75,26 @@ theorem analyzed {D : Definition} {dl : DataLayout} {sp : EWSpec} (h : srcAnalyz
             split at h
             · rename_i hwf
               cases h
-              exact ⟨⟨hdl, hsc, hnr, hphi, hat, hwf⟩, argTys, bid, code, tid, ss, hty, hbl, hps,
-                hss, by simpa using hlen, hrun⟩
+              exact ⟨⟨hdl, hsc, hnr, hphi, hat, hwf⟩, argTys, bid, code, tid, ss,
+                ⟨hty, hbl, hps, hss, by simpa using hlen, hrun⟩, rfl⟩
             · cases h
           · cases h
         · cases h
       · cases h
     · cases h
   · cases h
+
+theorem analyzed {D : Definition} {dl : DataLayout} {sp : EWSpec} (h : srcAnalyze D dl = some sp) :
+    Analyzed D dl sp ∧ ∃ argTys bid code tid ss, Shaped D sp argTys bid code tid ss := by
+  obtain ⟨hA, argTys, bid, code, tid, ss, hS, -⟩ := analyzedX (srcAnalyze_X h)
+  exact ⟨hA, argTys, bid, code, tid, ss, hS⟩
+
+/-- `analyzed`, with the obligations of the abstract run: there are none. -/
+theorem analyzed0 {D : Definition} {dl : DataLayout} {sp : EWSpec} (h : srcAnalyze D dl = some sp) :
+    Analyzed D dl sp ∧ ∃ argTys bid code tid ss, Shaped D sp argTys bid code tid ss ∧
+      absObl (initCtx 0 D.args sp.params []) none ss = [] := by
+  obtain ⟨hA, argTys, bid, code, tid, ss, hS, ho⟩ := analyzedX (srcAnalyze_X h)
+  exact ⟨hA, argTys, bid, code, tid, ss, hS, ho.symm⟩
 
 /-! ## Binding the arguments -/
 

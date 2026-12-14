@@ -23,6 +23,8 @@ add3=fixtures/add3_i32
 
 python3 scripts/mutate.py "$fill" "$tmp/m" >/dev/null || { echo "FAIL: mutate.py $fill"; exit 1; }
 python3 scripts/mutate.py "$add3" "$tmp/m" >/dev/null || { echo "FAIL: mutate.py $add3"; exit 1; }
+lshrc=fixtures/lshrc_i32
+python3 scripts/mutate.py "$lshrc" "$tmp/m" >/dev/null || { echo "FAIL: mutate.py $lshrc"; exit 1; }
 
 # jq-like access to result.json: jget <file> <python expression on r>
 jget() {
@@ -179,6 +181,15 @@ fi
 # The unmodified fill_i32 with too little fuel: out of fuel is UNKNOWN, never VERIFIED.
 diff_case fuel_short 2 resourceLimit "$fill/input.ll" "$fill/kernel.hsaco" fill_i32 "$fc" --fuel 5
 
+# 3a. A wrong opcode: v_ashrrev_i32 in place of v_lshrrev_b32 in lshrc_i32 (`lshr i32 %x, 5`).
+# The unmodified kernel: no counterexample. The mutant: a counterexample.
+diff_case orig_lshrc_i32 2 "$nocex" "$lshrc/input.ll" "$lshrc/kernel.hsaco" lshrc_i32 \
+  contracts/lshrc_i32.json
+if diff_case ashr_for_lshr 1 counterexample "$lshrc/input.ll" "$tmp/m/ashr_for_lshr.hsaco" \
+    lshrc_i32 contracts/lshrc_i32.json; then
+  cex_cases+=(ashr_for_lshr)
+fi
+
 # 3. The add3_i32 mutants.
 if diff_case swap_src 1 counterexample "$add3/input.ll" "$tmp/m/swap_src.hsaco" add3_i32 "$ac"; then
   cex_cases+=(swap_src)
@@ -235,6 +246,9 @@ for mw in store_off4:1 last_lane:1 kernarg_off:1 no_endpgm:2 no_endpgm_loop:2 no
   prove_case "${mw%%:*}" "$tmp/m/${mw%%:*}.hsaco" "$fill/input.ll" fill_i32 "$fc" "${mw##*:}"
 done
 prove_case swap_src "$tmp/m/swap_src.hsaco" "$add3/input.ll" add3_i32 "$ac" 1
+# the join of `lshr` (source) and `ashr` (machine) fails: rjdiff's counterexample, not VERIFIED
+prove_case ashr_for_lshr "$tmp/m/ashr_for_lshr.hsaco" "$lshrc/input.ll" lshrc_i32 \
+  contracts/lshrc_i32.json 1
 if [ "${RJTV_REGRESS_NO_PROOF:-0}" != 1 ]; then
   prove_case swap_ok "$tmp/m/swap_ok.hsaco" "$add3/input.ll" add3_i32 "$ac" 0
 fi

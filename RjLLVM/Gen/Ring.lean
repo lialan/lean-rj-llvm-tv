@@ -45,47 +45,38 @@ def beq : LExpr → LExpr → Bool
   | shl a k, shl b j => k == j && beq a b
   | lshr a k, lshr b j => k == j && beq a b
   | ashr a k, ashr b j => k == j && beq a b
+  | shlv a1 a2, shlv b1 b2 => beq a1 b1 && beq a2 b2
+  | lshrv a1 a2, lshrv b1 b2 => beq a1 b1 && beq a2 b2
+  | ashrv a1 a2, ashrv b1 b2 => beq a1 b1 && beq a2 b2
   | _, _ => false
 
-theorem eq_of_beq : ∀ {a b : LExpr}, beq a b = true → a = b
-  | buf _, buf _, h | arg _, arg _, h | const _, const _, h => by simp_all [beq]
-  | lane, lane, _ => rfl
-  | ac o a1 a2, ac p b1 b2, h => by
-    simp only [beq, Bool.and_eq_true, beq_iff_eq] at h
-    rw [ACOp.idx_inj h.1.1, eq_of_beq h.1.2, eq_of_beq h.2]
-  | sub a1 a2, sub b1 b2, h => by
-    simp only [beq, Bool.and_eq_true] at h
-    rw [eq_of_beq h.1, eq_of_beq h.2]
-  | not a, not b, h => by simp only [beq] at h; rw [eq_of_beq h]
-  | shl a k, shl b j, h | lshr a k, lshr b j, h | ashr a k, ashr b j, h => by
-    simp only [beq, Bool.and_eq_true, beq_iff_eq] at h
-    rw [h.1, eq_of_beq h.2]
-  | buf _, arg _, h | buf _, lane, h | buf _, const _, h | buf _, ac _ _ _, h | buf _, sub _ _, h
-  | buf _, not _, h | buf _, shl _ _, h | buf _, lshr _ _, h | buf _, ashr _ _, h
-  | arg _, buf _, h | arg _, lane, h | arg _, const _, h | arg _, ac _ _ _, h | arg _, sub _ _, h
-  | arg _, not _, h | arg _, shl _ _, h | arg _, lshr _ _, h | arg _, ashr _ _, h
-  | lane, buf _, h | lane, arg _, h | lane, const _, h | lane, ac _ _ _, h | lane, sub _ _, h
-  | lane, not _, h | lane, shl _ _, h | lane, lshr _ _, h | lane, ashr _ _, h
-  | const _, buf _, h | const _, arg _, h | const _, lane, h | const _, ac _ _ _, h
-  | const _, sub _ _, h | const _, not _, h | const _, shl _ _, h | const _, lshr _ _, h
-  | const _, ashr _ _, h
-  | ac _ _ _, buf _, h | ac _ _ _, arg _, h | ac _ _ _, lane, h | ac _ _ _, const _, h
-  | ac _ _ _, sub _ _, h | ac _ _ _, not _, h | ac _ _ _, shl _ _, h | ac _ _ _, lshr _ _, h
-  | ac _ _ _, ashr _ _, h
-  | sub _ _, buf _, h | sub _ _, arg _, h | sub _ _, lane, h | sub _ _, const _, h
-  | sub _ _, ac _ _ _, h | sub _ _, not _, h | sub _ _, shl _ _, h | sub _ _, lshr _ _, h
-  | sub _ _, ashr _ _, h
-  | not _, buf _, h | not _, arg _, h | not _, lane, h | not _, const _, h | not _, ac _ _ _, h
-  | not _, sub _ _, h | not _, shl _ _, h | not _, lshr _ _, h | not _, ashr _ _, h
-  | shl _ _, buf _, h | shl _ _, arg _, h | shl _ _, lane, h | shl _ _, const _, h
-  | shl _ _, ac _ _ _, h | shl _ _, sub _ _, h | shl _ _, not _, h | shl _ _, lshr _ _, h
-  | shl _ _, ashr _ _, h
-  | lshr _ _, buf _, h | lshr _ _, arg _, h | lshr _ _, lane, h | lshr _ _, const _, h
-  | lshr _ _, ac _ _ _, h | lshr _ _, sub _ _, h | lshr _ _, not _, h | lshr _ _, shl _ _, h
-  | lshr _ _, ashr _ _, h
-  | ashr _ _, buf _, h | ashr _ _, arg _, h | ashr _ _, lane, h | ashr _ _, const _, h
-  | ashr _ _, ac _ _ _, h | ashr _ _, sub _ _, h | ashr _ _, not _, h | ashr _ _, shl _ _, h
-  | ashr _ _, lshr _ _, h => by simp [beq] at h
+theorem eq_of_beq : ∀ {a b : LExpr}, beq a b = true → a = b := by
+  intro a
+  induction a with
+  | buf x => intro b h; cases b <;> simp_all [beq]
+  | arg x => intro b h; cases b <;> simp_all [beq]
+  | lane => intro b h; cases b <;> simp_all [beq]
+  | const x => intro b h; cases b <;> simp_all [beq]
+  | ac o a1 a2 ih1 ih2 =>
+    intro b h
+    cases b <;> simp only [beq, Bool.and_eq_true, beq_iff_eq, Bool.false_eq_true] at h
+    rw [ACOp.idx_inj h.1.1, ih1 h.1.2, ih2 h.2]
+  | sub a1 a2 ih1 ih2 =>
+    intro b h
+    cases b <;> simp only [beq, Bool.and_eq_true, Bool.false_eq_true] at h
+    rw [ih1 h.1, ih2 h.2]
+  | not a ih =>
+    intro b h
+    cases b <;> simp only [beq, Bool.false_eq_true] at h
+    rw [ih h]
+  | shl a k ih | lshr a k ih | ashr a k ih =>
+    intro b h
+    cases b <;> simp only [beq, Bool.and_eq_true, beq_iff_eq, Bool.false_eq_true] at h
+    rw [h.1, ih h.2]
+  | shlv a1 a2 ih1 ih2 | lshrv a1 a2 ih1 ih2 | ashrv a1 a2 ih1 ih2 =>
+    intro b h
+    cases b <;> simp only [beq, Bool.and_eq_true, Bool.false_eq_true] at h
+    rw [ih1 h.1, ih2 h.2]
 
 /-- Syntactic equality of lists (structural). -/
 def listBeq : List LExpr → List LExpr → Bool
@@ -324,6 +315,23 @@ theorem Poly.eval_toExpr (ρ : Env) (p : Poly) : p.toExpr.eval ρ = p.eval ρ :=
 
 /-! ## Reading an expression as a polynomial -/
 
+/-- The polynomial is the constant `-1` (all ones), in canonical form. -/
+def isOnes (p : Poly) : Bool :=
+  match canon p with
+  | [⟨c, []⟩] => c == -1
+  | _ => false
+
+theorem eval_isOnes (ρ : Env) {p : Poly} (h : isOnes p = true) : p.eval ρ = -1 := by
+  rw [← eval_canon]
+  unfold isOnes at h
+  split at h
+  · rename_i c hc
+    rw [hc]
+    simp only [beq_iff_eq] at h
+    subst h
+    simp [Poly.eval, sumV, Mono.eval, prodV, foldV, ACOp.f, ACOp.unit]
+  · cases h
+
 /-- An `and`/`or`/`xor` node as an atom, its operands in normal form, in AC order. -/
 def acAtom (o : ACOp) (pa pb : Poly) : Poly := patom (norm (ac o (canon pa).toExpr (canon pb).toExpr))
 
@@ -332,12 +340,22 @@ def rnorm : LExpr → Poly
   | ac .mul a b => pmul (rnorm a) (rnorm b)
   | ac .and a b => acAtom .and (rnorm a) (rnorm b)
   | ac .or a b => acAtom .or (rnorm a) (rnorm b)
-  | ac .xor a b => acAtom .xor (rnorm a) (rnorm b)
+  | ac .xor a b =>
+    if isOnes (rnorm b) then padd (pneg (rnorm a)) (pconst (-1))
+    else if isOnes (rnorm a) then padd (pneg (rnorm b)) (pconst (-1))
+    else acAtom .xor (rnorm a) (rnorm b)
+  | ac .smin a b => acAtom .smin (rnorm a) (rnorm b)
+  | ac .smax a b => acAtom .smax (rnorm a) (rnorm b)
+  | ac .umin a b => acAtom .umin (rnorm a) (rnorm b)
+  | ac .umax a b => acAtom .umax (rnorm a) (rnorm b)
   | sub a b => padd (rnorm a) (pneg (rnorm b))
   | LExpr.not a => padd (pneg (rnorm a)) (pconst (-1))
   | shl a k => pmul (rnorm a) (pconst (BitVec.twoPow 32 k))
   | lshr a k => patom (lshr (canon (rnorm a)).toExpr k)
   | ashr a k => patom (ashr (canon (rnorm a)).toExpr k)
+  | shlv a b => patom (shlv (canon (rnorm a)).toExpr (canon (rnorm b)).toExpr)
+  | lshrv a b => patom (lshrv (canon (rnorm a)).toExpr (canon (rnorm b)).toExpr)
+  | ashrv a b => patom (ashrv (canon (rnorm a)).toExpr (canon (rnorm b)).toExpr)
   | const v => pconst (BitVec.ofNat 32 v)
   | buf b => patom (buf b)
   | arg i => patom (arg i)
@@ -355,7 +373,27 @@ theorem rnorm_sound (ρ : Env) : ∀ e : LExpr, (rnorm e).eval ρ = e.eval ρ
     rw [rnorm, eval_pmul, rnorm_sound ρ a, rnorm_sound ρ b]; rfl
   | ac .and a b => by rw [rnorm]; exact eval_acAtom ρ _ a b _ _ (rnorm_sound ρ a) (rnorm_sound ρ b)
   | ac .or a b => by rw [rnorm]; exact eval_acAtom ρ _ a b _ _ (rnorm_sound ρ a) (rnorm_sound ρ b)
-  | ac .xor a b => by rw [rnorm]; exact eval_acAtom ρ _ a b _ _ (rnorm_sound ρ a) (rnorm_sound ρ b)
+  | ac .xor a b => by
+    rw [rnorm]
+    have hnot : ∀ x : BitVec 32, x ^^^ (-1) = -x + -1 := fun x => by
+      rw [show (-1 : BitVec 32) = BitVec.allOnes 32 from rfl, BitVec.xor_allOnes,
+        BitVec.not_eq_neg_add, BitVec.sub_eq_add_neg]
+      rfl
+    split
+    · rename_i h
+      rw [eval_padd, eval_pneg, eval_pconst, rnorm_sound ρ a]
+      show _ = a.eval ρ ^^^ b.eval ρ
+      rw [← rnorm_sound ρ b, eval_isOnes ρ h, hnot]
+    split
+    · rename_i _ h
+      rw [eval_padd, eval_pneg, eval_pconst, rnorm_sound ρ b]
+      show _ = a.eval ρ ^^^ b.eval ρ
+      rw [← rnorm_sound ρ a, eval_isOnes ρ h, BitVec.xor_comm, hnot]
+    exact eval_acAtom ρ _ a b _ _ (rnorm_sound ρ a) (rnorm_sound ρ b)
+  | ac .smin a b => by rw [rnorm]; exact eval_acAtom ρ _ a b _ _ (rnorm_sound ρ a) (rnorm_sound ρ b)
+  | ac .smax a b => by rw [rnorm]; exact eval_acAtom ρ _ a b _ _ (rnorm_sound ρ a) (rnorm_sound ρ b)
+  | ac .umin a b => by rw [rnorm]; exact eval_acAtom ρ _ a b _ _ (rnorm_sound ρ a) (rnorm_sound ρ b)
+  | ac .umax a b => by rw [rnorm]; exact eval_acAtom ρ _ a b _ _ (rnorm_sound ρ a) (rnorm_sound ρ b)
   | sub a b => by
     rw [rnorm, eval_padd, eval_pneg, rnorm_sound ρ a, rnorm_sound ρ b, eval,
       BitVec.sub_eq_add_neg]
@@ -371,6 +409,9 @@ theorem rnorm_sound (ρ : Env) : ∀ e : LExpr, (rnorm e).eval ρ = e.eval ρ
   | ashr a k => by
     rw [rnorm, eval_patom]
     simp only [eval, Poly.eval_toExpr, eval_canon, rnorm_sound ρ a]
+  | shlv a b | lshrv a b | ashrv a b => by
+    rw [rnorm, eval_patom]
+    simp only [eval, Poly.eval_toExpr, eval_canon, rnorm_sound ρ a, rnorm_sound ρ b]
   | const v => by rw [rnorm, eval_pconst]; rfl
   | buf _ => by rw [rnorm, eval_patom]
   | arg _ => by rw [rnorm, eval_patom]
@@ -402,6 +443,28 @@ example : rnormE (.sub (.ac .xor (.buf 2) (.buf 1)) (.arg 3)) =
 /-- `shlor_i32`: `(a << 3) | s` and `s | (a * 8)`. -/
 example : rnormE (.ac .or (.shl (.buf 1) 3) (.arg 2)) =
     rnormE (.ac .or (.arg 2) (.ac .mul (.buf 1) (.const 8))) := rfl
+
+/-- `relu`: the IR's `smax(x, 0)` and the machine's `v_max_i32 v, 0, v`. -/
+example : rnormE (.ac .smax (.buf 1) (.const 0)) = rnormE (.ac .smax (.const 0) (.buf 1)) := rfl
+
+/-- `abs`: `smax(x, 0 - x)` (the IR's `llvm.abs`) and the machine's `v_sub_nc_u32` then
+`v_max_i32` in the other order. -/
+example : rnormE (.ac .smax (.buf 1) (.sub (.const 0) (.buf 1))) =
+    rnormE (.ac .smax (.sub (.const 0) (.buf 1)) (.buf 1)) := rfl
+
+/-- A clamp: `smin(smax(x, -100), 100)`, the min-max chains in either order of the operands. -/
+example : rnormE (.ac .smin (.ac .smax (.buf 1) (.const 0xFFFFFF9C)) (.const 100)) =
+    rnormE (.ac .smin (.const 100) (.ac .smax (.const 0xFFFFFF9C) (.buf 1))) := rfl
+
+/-- `not`: the IR's `xor x, -1` and the machine's `v_not_b32`. -/
+example : rnormE (.ac .xor (.buf 1) (.const 4294967295)) = rnormE (.not (.buf 1)) := rfl
+
+/-- A wrong join is not identified: a signed and an unsigned minimum. -/
+example : LExpr.beq (rnormE (.ac .smin (.buf 1) (.buf 2))) (rnormE (.ac .umin (.buf 1) (.buf 2))) =
+    false := rfl
+
+/-- `not`: the IR's `xor x, -1` and the machine's `v_not_b32`. -/
+example : rnormE (.ac .xor (.buf 1) (.const 4294967295)) = rnormE (.not (.buf 1)) := rfl
 
 /-- A wrong join is not identified: `a - b` and `b - a`. -/
 example : LExpr.beq (rnormE (.sub (.buf 1) (.buf 2))) (rnormE (.sub (.buf 2) (.buf 1))) = false :=

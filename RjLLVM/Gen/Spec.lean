@@ -106,6 +106,9 @@ def LExpr.wf (ps : List Param) : LExpr → Bool
   | .shl a k => a.wf ps && decide (k < 32)
   | .lshr a k => a.wf ps && decide (k < 32)
   | .ashr a k => a.wf ps && decide (k < 32)
+  | .shlv a b => a.wf ps && b.wf ps
+  | .lshrv a b => a.wf ps && b.wf ps
+  | .ashrv a b => a.wf ps && b.wf ps
 
 /-- A well-formed specification: `out` is a pointer parameter, `expr` is well formed. -/
 def EWSpec.wf (sp : EWSpec) : Bool := isPtrAt sp.params sp.out && sp.expr.wf sp.params

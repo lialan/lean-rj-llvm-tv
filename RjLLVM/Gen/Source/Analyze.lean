@@ -45,6 +45,45 @@ def decodeOpnd : Exp → Option Opnd
   | .int x => some (.imm x)
   | _ => none
 
+/-- The two-operand `i32` minimum and maximum intrinsics. -/
+inductive MM where
+  | smin
+  | smax
+  | umin
+  | umax
+  deriving DecidableEq, Repr
+
+/-- The intrinsic's name. -/
+def MM.name : MM → String
+  | .smin => "llvm.smin.i32"
+  | .smax => "llvm.smax.i32"
+  | .umin => "llvm.umin.i32"
+  | .umax => "llvm.umax.i32"
+
+/-- The `LExpr` operation of the intrinsic. -/
+def MM.op : MM → ACOp
+  | .smin => .smin
+  | .smax => .smax
+  | .umin => .umin
+  | .umax => .umax
+
+/-- The intrinsic of a callee name, compared byte-wise (`strEq`). -/
+def MM.ofId : RawId → Option MM
+  | .name s =>
+    if strEq s "llvm.smin.i32" then some .smin
+    else if strEq s "llvm.smax.i32" then some .smax
+    else if strEq s "llvm.umin.i32" then some .umin
+    else if strEq s "llvm.umax.i32" then some .umax
+    else none
+  | .anonymous _ => none
+
+/-- The name of `llvm.abs.i32`, compared byte-wise. -/
+def isAbs : RawId → Bool
+  | .name s => strEq s "llvm.abs.i32"
+  | .anonymous _ => false
+
+def absName : RawId := .name "llvm.abs.i32"
+
 /-- The instruction shapes of the supported kernels. -/
 inductive SInstr where
   /-- `%dst = [tail] call i32 @llvm.amdgcn.workitem.id.x()`. -/
@@ -59,6 +98,10 @@ inductive SInstr where
   | bin (dst : RawId) (op : IntBinaryOp) (a b : Opnd)
   /-- `store i32 v, ptr addrspace(1) %q, align 4`. -/
   | store (iid : InstructionId) (v : Opnd) (q : RawId)
+  /-- `%dst = [tail] call i32 @llvm.{s,u}{min,max}.i32(i32 a, i32 b)`. -/
+  | mm (dst : RawId) (k : MM) (fmf : FastMathFlags) (a b : Opnd) (nr : Bool) (site : CallSiteInfo)
+  /-- `%dst = [tail] call i32 @llvm.abs.i32(i32 a, i1 p)`: `p` makes the minimum poison. -/
+  | abs (dst : RawId) (fmf : FastMathFlags) (a : Opnd) (p : Bool) (nr : Bool) (site : CallSiteInfo)
 
 /-- The name of the work-item intrinsic, compared byte-wise (`strEq`). -/
 def isWid : RawId → Bool
@@ -83,10 +126,24 @@ def SInstr.enc : SInstr → InstructionId × Instruction
   | .load dst q nu => (.id dst, .load (.int 32) (.ptr 1) (.identifier (.local_id q)) (some 4) false nu [])
   | .bin dst op a b => (.id dst, .intBinaryOp op (.int 32) a.exp b.exp)
   | .store iid v q => (iid, .store (.int 32) v.exp (.ptr 1) (.identifier (.local_id q)) (some 4) false)
+  | .mm dst k fmf a b nr site =>
+    (.id dst, .call (.ret (.int 32)) fmf (.identifier (.global_id (.name k.name)))
+      [(.int 32, a.exp, []), (.int 32, b.exp, [])] [] [] nr site)
+  | .abs dst fmf a p nr site =>
+    (.id dst, .call (.ret (.int 32)) fmf (.identifier (.global_id absName))
+      [(.int 32, a.exp, []), (.int 1, .bool p, [])] [] [] nr site)
 
 def decode : InstructionId × Instruction → Option SInstr
   | (.id dst, .call (.ret (.int 32)) fmf (.identifier (.global_id f)) [] [] [] nr site) =>
     if isWid f then some (.wid dst fmf nr site) else none
+  | (.id dst, .call (.ret (.int 32)) fmf (.identifier (.global_id f))
+      [(.int 32, a, []), (.int 32, b, [])] [] [] nr site) =>
+    match MM.ofId f, decodeOpnd a, decodeOpnd b with
+    | some k, some a, some b => some (.mm dst k fmf a b nr site)
+    | _, _, _ => none
+  | (.id dst, .call (.ret (.int 32)) fmf (.identifier (.global_id f))
+      [(.int 32, a, []), (.int 1, .bool p, [])] [] [] nr site) =>
+    if isAbs f then (decodeOpnd a).map fun a => .abs dst fmf a p nr site else none
   | (.id dst, .conversionOp op (.int 32) (.identifier (.local_id src)) (.int 64)) =>
     if extOk op then some (.ext dst op src) else none
   | (.id dst, .getelementptr flags bt (.ptr 1) (.identifier (.local_id p))
@@ -140,19 +197,68 @@ def shiftAmt : Opnd → Option Nat
   | .imm x => if 0 ≤ x ∧ x < 32 then some x.toNat else none
   | .reg _ => none
 
-/-- The binary operations without flags. -/
+/-- The value of a binary operation, as an `LExpr`, when the result is not poison. A constant
+shift amount must be in `[0, 32)`; a register amount gives the shift modulo 32 (`shlv`), which is
+the value when the amount is below 32 (the definedness obligation, `needsObl`); a mask
+`b & 31` of the amount is dropped (`stripMask`). The flags `nuw`,
+`nsw`, `exact`, `disjoint` do not change a defined value; they make poison possible, so they
+also need an obligation. -/
 def absBin (op : IntBinaryOp) (a b : LExpr) (bo : Opnd) : Option LExpr :=
   match op with
-  | .add false false => some (.ac .add a b)
-  | .mul false false => some (.ac .mul a b)
-  | .sub false false => some (.sub a b)
+  | .add _ _ => some (.ac .add a b)
+  | .mul _ _ => some (.ac .mul a b)
+  | .sub _ _ => some (.sub a b)
   | .and => some (.ac .and a b)
-  | .or false => some (.ac .or a b)
+  | .or _ => some (.ac .or a b)
   | .xor => some (.ac .xor a b)
-  | .shl false false => (shiftAmt bo).map (.shl a ·)
-  | .lshr false => (shiftAmt bo).map (.lshr a ·)
-  | .ashr false => (shiftAmt bo).map (.ashr a ·)
+  | .shl _ _ =>
+    match bo with
+    | .imm _ => (shiftAmt bo).map (.shl a ·)
+    | .reg _ => some (.shlv a (LExpr.stripMask b))
+  | .lshr _ =>
+    match bo with
+    | .imm _ => (shiftAmt bo).map (.lshr a ·)
+    | .reg _ => some (.lshrv a (LExpr.stripMask b))
+  | .ashr _ =>
+    match bo with
+    | .imm _ => (shiftAmt bo).map (.ashr a ·)
+    | .reg _ => some (.ashrv a (LExpr.stripMask b))
   | _ => none
+
+/-- The binary operations whose result can be poison on some inputs (and that `absBin`
+accepts): a flag `nuw`, `nsw`, `exact` or `disjoint`, or a shift by a register. -/
+def needsObl : IntBinaryOp → Opnd → Bool
+  | .add nuw nsw, _ => nuw || nsw
+  | .sub nuw nsw, _ => nuw || nsw
+  | .mul nuw nsw, _ => nuw || nsw
+  | .or d, _ => d
+  | .shl nuw nsw, bo => nuw || nsw || (match bo with | .reg _ => true | .imm _ => false)
+  | .lshr ex, bo => ex || (match bo with | .reg _ => true | .imm _ => false)
+  | .ashr ex, bo => ex || (match bo with | .reg _ => true | .imm _ => false)
+  | _, _ => false
+
+/-- **The definedness of a binary operation** on `i32` values `x`, `y`: LLVM's result
+(`evalIntBinaryScalarPure`) is a value, not poison. -/
+def defOk (op : IntBinaryOp) (x y : BitVec 32) : Bool :=
+  match evalIntBinaryScalarPure op (.bv 32 (.value x)) (.bv 32 (.value y)) with
+  | .ok (.bv _ (.value _)) => true
+  | _ => false
+
+/-- **A definedness obligation**. The kernel is defined on the inputs where every obligation
+of every work-item holds. -/
+inductive Obl where
+  /-- The binary operation `op` on the values of `a` and `b` is not poison (`defOk`). -/
+  | bin (op : IntBinaryOp) (a b : LExpr)
+  /-- The value of `a` is not the minimum `i32` (`llvm.abs` with `is_int_min_poison`). -/
+  | notMin (a : LExpr)
+  deriving DecidableEq, Repr
+
+def Obl.holds (ρ : Env) : Obl → Bool
+  | .bin op a b => defOk op (a.eval ρ) (b.eval ρ)
+  | .notMin a => a.eval ρ != BitVec.intMin 32
+
+/-- The value of `llvm.abs.i32` when it is not poison: `smax (0 - a) a` (`abs_eq`). -/
+def absE (a : LExpr) : LExpr := .ac .smax (.sub (.const 0) a) a
 
 /-- The element types of a slot `getelementptr` (`dlOk` makes their size 4). -/
 def gepTyOk : LlvmType → Bool
@@ -193,6 +299,14 @@ def absStep (Γ : Ctx) (st : Stored) : SInstr → Option (Ctx × Stored)
     match st, look Γ q, absOpnd Γ v with
     | none, some (.slot k), some e => some (Γ, some (k, e))
     | _, _, _ => none
+  | .mm dst k _ a b _ _ =>
+    match absOpnd Γ a, absOpnd Γ b with
+    | some ea, some eb => some ((dst, .val (.ac k.op ea eb)) :: Γ, st)
+    | _, _ => none
+  | .abs dst _ a _ _ _ =>
+    match absOpnd Γ a with
+    | some ea => some ((dst, .val (absE ea)) :: Γ, st)
+    | none => none
 
 def absRun (Γ : Ctx) (st : Stored) : List SInstr → Option Stored
   | [] => some st
@@ -200,6 +314,26 @@ def absRun (Γ : Ctx) (st : Stored) : List SInstr → Option Stored
     match absStep Γ st s with
     | some (Γ', st') => absRun Γ' st' ss
     | none => none
+
+/-- The obligation of one instruction. -/
+def oblOf (Γ : Ctx) : SInstr → List Obl
+  | .bin _ op a b =>
+    match absOpnd Γ a, absOpnd Γ b with
+    | some ea, some eb => if needsObl op b then [.bin op ea eb] else []
+    | _, _ => []
+  | .abs _ _ a p _ _ =>
+    match absOpnd Γ a with
+    | some ea => if p then [.notMin ea] else []
+    | none => []
+  | _ => []
+
+/-- The obligations of the abstract run, in program order. -/
+def absObl (Γ : Ctx) (st : Stored) : List SInstr → List Obl
+  | [] => []
+  | s :: ss =>
+    match absStep Γ st s with
+    | some (Γ', st') => oblOf Γ s ++ absObl Γ' st' ss
+    | none => []
 
 /-! ## Parameters -/
 
@@ -247,8 +381,9 @@ def dlOk (dl : DataLayout) : Bool :=
 
 /-! ## The analysis -/
 
-/-- **The source analysis.** -/
-def srcAnalyze (D : Definition) (dl : DataLayout) : Option EWSpec :=
+/-- **The source analysis with definedness obligations**: the specification and the
+obligations (`absObl`) under which the kernel computes it. -/
+def srcAnalyzeX (D : Definition) (dl : DataLayout) : Option (EWSpec × List Obl) :=
   if dlOk dl && !D.prototype.hasScalable && !D.prototype.isNoReturn && D.phisChoiceFree &&
       D.prototype.argAttrs.all (·.all attrOk) then
     match D.prototype.type, D.blocks with
@@ -258,11 +393,28 @@ def srcAnalyze (D : Definition) (dl : DataLayout) : Option EWSpec :=
         if D.args.length == ps.length then
           match absRun (initCtx 0 D.args ps []) none ss with
           | some (some (k, e)) =>
-            if (EWSpec.wf ⟨ps, k, e⟩) then some ⟨ps, k, e⟩ else none
+            if (EWSpec.wf ⟨ps, k, e⟩) then
+              some (⟨ps, k, e⟩, absObl (initCtx 0 D.args ps []) none ss)
+            else none
           | _ => none
         else none
       | _, _ => none
     | _, _ => none
   else none
+
+/-- **The source analysis**: `srcAnalyzeX` without obligations (every operation is defined on
+every input). -/
+def srcAnalyze (D : Definition) (dl : DataLayout) : Option EWSpec :=
+  match srcAnalyzeX D dl with
+  | some (sp, []) => some sp
+  | _ => none
+
+/-- `srcAnalyze` is `srcAnalyzeX` with no obligations. -/
+theorem srcAnalyze_X {D : Definition} {dl : DataLayout} {sp : EWSpec}
+    (h : srcAnalyze D dl = some sp) : srcAnalyzeX D dl = some (sp, []) := by
+  unfold srcAnalyze at h
+  split at h
+  · rename_i sp' h'; cases h; exact h'
+  · cases h
 
 end RjLLVM.Gen.Source

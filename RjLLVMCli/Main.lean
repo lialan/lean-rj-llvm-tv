@@ -9,6 +9,7 @@ import RjLLVMCli.Profile
 import RjLLVMCli.StrictText
 import RjLLVMCli.Env
 import RjLLVMCli.Report
+import RjLLVMCli.Scan
 
 /-!
 # `rjtv`: the certificate command-line tool (plan §5.1, §9)
@@ -659,6 +660,8 @@ def usage : String :=
   rjtv replay     --certificate <dir> --source <input.ll> --target <kernel.hsaco> [--strict]
   rjtv revalidate --certificate <dir> --source <input.ll> --target <kernel.hsaco> [--out <dir>]
   rjtv contract   --source <input.ll> --kernel <name>   (print the canonical contract)
+  rjtv scan       --source <input.ll> --kernel <name> [--body <words.json>]
+                  (print, as JSON, which analysis accepts the kernel and the first rejection)
   rjtv gen        --source <input.ll> --target <kernel.hsaco> --kernel <name> --out <dir>
                   [--profile P]   (write the generated certificate modules, without the Lean run)
 options: --root <repository root> (default: current directory), --timeout <seconds> (default 1200)
@@ -1093,4 +1096,8 @@ def main (args : List String) : IO UInt32 := do
     | "revalidate" => revalidate o root timeoutS
     | "gen" => genCmd o root
     | "contract" => contractCmd o
+    | "scan" =>
+      match o.get? "source", o.get? "kernel" with
+      | some s, some k => Scan.scan s k (o.get? "body")
+      | _, _ => usageError "scan needs --source and --kernel"
     | _ => usageError s!"unknown command {cmd}"

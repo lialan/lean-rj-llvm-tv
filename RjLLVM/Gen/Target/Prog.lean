@@ -6,6 +6,7 @@ import RjIsa.Logic.Cdna5.Auto.Ternary
 import RjIsa.Logic.Cdna5.Auto.Lanes
 import RjIsa.Logic.Cdna5.Auto.Closer
 import RjIsa.Logic.Cdna5.Auto.Vint
+import RjIsa.Logic.Cdna5.Auto.SaluLanes
 
 /-!
 # Elementwise kernels, target side: the body as a program
@@ -34,8 +35,14 @@ The supported instructions:
 | `nop` | `s_clause`, `s_delay_alu`, `s_wait_xcnt` (no write, no target) |
 | `smov` | `s_mov_b64 s[D:D+1], s[S:S+1]` |
 | `vmov` | `v_mov_b32_e32 vD, src` |
-| `vbin` | `v_xor_b32_e32`, `v_subrev_nc_u32_e32` |
-| `vtern` | `v_add3_u32`, `v_lshl_or_b32`, `v_mad_u32` |
+| `vbin (.bin _)` | `_e32` and `_e64` of `v_xor/and/or_b32`, `v_add/sub/subrev_nc_u32`, `v_lshlrev/lshrrev_b32`, `v_ashrrev_i32`, `v_min/max_i32/u32`; `v_mul_lo_u32` (`VBin`) |
+| `vbin (.un _)` | `v_not_b32_e32/e64`, `v_mov_b32_e64` (`VUn`; the second source is not read) |
+| `vbin (.s _)` | `s_mov_b32 sD, a`, `s_mul_i32 sD, a, b` (`SOp`; the destination is `sD`) |
+
+The one-source VALU and the SALU operations are operations of `vbin` (`VOp`), not constructors of
+`TI`: the proofs of `RjLLVM.Refinement` match on the constructors of `TI`, and they treat each
+ALU constructor through `InstOkW` and `postW` with an arbitrary write list.
+| `vtern` | `v_add3_u32`, `v_lshl_or_b32`, `v_mad_u32`, `v_or3_b32`, `v_xor3_b32`, `v_and_or_b32`, `v_lshl_add_u32`, `v_add_lshl_u32`, `v_bfe_u32`, `v_minmax/maxmin_i32/u32`, `v_med3_i32/u32` (`VTern`) |
 | `lload` | `global_load_b32 vD, vV, s[S:S+1] scale_offset` |
 | `lstore` | `global_store_b32 vV, vR, s[S:S+1] scale_offset` |
 -/
@@ -59,13 +66,438 @@ variable {inp : Inputs}
 
 /-! ## The VALU operations -/
 
-/-- The two-source VALU operations (VOP2 encodings). -/
-inductive VBin where
-  /-- `v_xor_b32_e32`. -/
+/-! ### Lane functions in closed form -/
+
+theorem toNat_and31' (x : BitVec 32) : (x &&& (31 : BitVec 32)).toNat = x.toNat % 32 := by
+  rw [BitVec.toNat_and, show (31 : BitVec 32).toNat = 2 ^ 5 - 1 from rfl,
+    Nat.and_two_pow_sub_one_eq_mod]
+
+theorem xor_bias2 (x : BitVec 32) : x ^^^ 2147483648#32 ^^^ 2147483648#32 = x := by
+  rw [BitVec.xor_assoc, BitVec.xor_self, BitVec.xor_zero]
+
+theorem uminimum_eq (a b : BitVec 32) : RjArith.Int.ArithBits.uminimum a b = uminV a b := by
+  unfold RjArith.Int.ArithBits.uminimum uminV
+  apply BitVec.eq_of_toNat_eq
+  by_cases h1 : b.ult a = true
+  · rw [if_pos h1]
+    have : b.toNat < a.toNat := by simpa [BitVec.ult] using h1
+    have h2 : ¬ a ≤ b := by rw [BitVec.le_def]; omega
+    rw [if_neg h2]
+  · rw [if_neg h1]
+    have : ¬ b.toNat < a.toNat := by simpa [BitVec.ult] using h1
+    by_cases h2 : a ≤ b
+    · rw [if_pos h2]
+    · rw [if_neg h2]; rw [BitVec.le_def] at h2; omega
+
+theorem umaximum_eq (a b : BitVec 32) : RjArith.Int.ArithBits.umaximum a b = umaxV a b := by
+  unfold RjArith.Int.ArithBits.umaximum umaxV
+  apply BitVec.eq_of_toNat_eq
+  by_cases h1 : a.ult b = true
+  · rw [if_pos h1]
+    have : a.toNat < b.toNat := by simpa [BitVec.ult] using h1
+    have h2 : a ≤ b := by rw [BitVec.le_def]; omega
+    rw [if_pos h2]
+  · rw [if_neg h1]
+    have : ¬ a.toNat < b.toNat := by simpa [BitVec.ult] using h1
+    by_cases h2 : a ≤ b
+    · rw [if_pos h2]; rw [BitVec.le_def] at h2; omega
+    · rw [if_neg h2]
+
+theorem xor_zero32 (x : BitVec 32) : x ^^^ (0 : BitVec 32) = x := BitVec.xor_zero
+
+theorem lane_min_i32_eq (x y : BitVec 32) : lane_min_i32 x y = sminV x y := by
+  simp [lane_min_i32, RjArith.Int.MinMax.lane, RjArith.Int.MinMax.select, uminimum_eq, sminV,
+    sbias, RjArith.Int.MinMax.Op.readsC, RjArith.Int.MinMax.Op.isAddSelect]
+
+theorem lane_max_i32_eq (x y : BitVec 32) : lane_max_i32 x y = smaxV x y := by
+  simp [lane_max_i32, RjArith.Int.MinMax.lane, RjArith.Int.MinMax.select, umaximum_eq, smaxV,
+    sbias, RjArith.Int.MinMax.Op.readsC, RjArith.Int.MinMax.Op.isAddSelect]
+
+theorem lane_min_u32_eq (x y : BitVec 32) : lane_min_u32 x y = uminV x y := by
+  simp [lane_min_u32, RjArith.Int.MinMax.lane, RjArith.Int.MinMax.select, uminimum_eq,
+    RjArith.Int.MinMax.Op.readsC, RjArith.Int.MinMax.Op.isAddSelect]
+
+theorem lane_max_u32_eq (x y : BitVec 32) : lane_max_u32 x y = umaxV x y := by
+  simp [lane_max_u32, RjArith.Int.MinMax.lane, RjArith.Int.MinMax.select, umaximum_eq,
+    RjArith.Int.MinMax.Op.readsC, RjArith.Int.MinMax.Op.isAddSelect]
+
+theorem lane_minmax_u32_eq (x y z : BitVec 32) : lane_minmax_u32 x y z = umaxV (uminV x y) z := by
+  simp [lane_minmax_u32, RjArith.Int.MinMax.lane, RjArith.Int.MinMax.select, uminimum_eq,
+    umaximum_eq, RjArith.Int.MinMax.Op.readsC, RjArith.Int.MinMax.Op.isAddSelect]
+
+theorem lane_maxmin_u32_eq (x y z : BitVec 32) : lane_maxmin_u32 x y z = uminV (umaxV x y) z := by
+  simp [lane_maxmin_u32, RjArith.Int.MinMax.lane, RjArith.Int.MinMax.select, uminimum_eq,
+    umaximum_eq, RjArith.Int.MinMax.Op.readsC, RjArith.Int.MinMax.Op.isAddSelect]
+
+theorem lane_minmax_i32_eq (x y z : BitVec 32) : lane_minmax_i32 x y z = smaxV (sminV x y) z := by
+  simp [lane_minmax_i32, RjArith.Int.MinMax.lane, RjArith.Int.MinMax.select, uminimum_eq,
+    umaximum_eq, smaxV, sminV, sbias, xor_bias2, RjArith.Int.MinMax.Op.readsC,
+    RjArith.Int.MinMax.Op.isAddSelect]
+
+theorem lane_maxmin_i32_eq (x y z : BitVec 32) : lane_maxmin_i32 x y z = sminV (smaxV x y) z := by
+  simp [lane_maxmin_i32, RjArith.Int.MinMax.lane, RjArith.Int.MinMax.select, uminimum_eq,
+    umaximum_eq, smaxV, sminV, sbias, xor_bias2, RjArith.Int.MinMax.Op.readsC,
+    RjArith.Int.MinMax.Op.isAddSelect]
+
+theorem lane_med3_u32_eq (x y z : BitVec 32) :
+    lane_med3_u32 x y z = umaxV (uminV (umaxV x y) z) (uminV x y) := by
+  simp [lane_med3_u32, RjArith.Int.MinMax.lane, RjArith.Int.MinMax.select, uminimum_eq,
+    umaximum_eq, RjArith.Int.MinMax.Op.readsC, RjArith.Int.MinMax.Op.isAddSelect]
+
+theorem lane_med3_i32_eq (x y z : BitVec 32) :
+    lane_med3_i32 x y z = smaxV (sminV (smaxV x y) z) (sminV x y) := by
+  simp [lane_med3_i32, RjArith.Int.MinMax.lane, RjArith.Int.MinMax.select, uminimum_eq,
+    umaximum_eq, smaxV, sminV, sbias, xor_bias2, RjArith.Int.MinMax.Op.readsC,
+    RjArith.Int.MinMax.Op.isAddSelect]
+
+/-- The arithmetic shift of the model (`RjArith.Int.shiftLane32`): a logical shift between two
+XORs with the sign mask. -/
+theorem ashr_sign_eq (n y : BitVec 32) :
+    ((y ^^^ (if y >>> 31 != 0#32 then 0xffffffff#32 else 0#32)) >>> n) ^^^
+      (if y >>> 31 != 0#32 then 0xffffffff#32 else 0#32) = y.sshiftRight n.toNat := by
+  have hm : (y >>> 31 != 0#32) = y.msb := by
+    rw [BitVec.msb_eq_decide]
+    have h1 : (y >>> 31).toNat = y.toNat / 2 ^ 31 := by
+      rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
+    have h2 := y.isLt
+    by_cases h : 2 ^ 31 ≤ y.toNat
+    · have : y >>> 31 ≠ 0#32 := fun h0 => by
+        have := congrArg BitVec.toNat h0; rw [h1] at this; simp at this; omega
+      simp [this, h]
+    · have : y >>> 31 = 0#32 := BitVec.eq_of_toNat_eq (by rw [h1]; simp; omega)
+      simp [this]; omega
+  rw [hm]
+  cases hy : y.msb
+  · simp [BitVec.sshiftRight_eq_of_msb_false hy]
+  · rw [BitVec.sshiftRight_eq_of_msb_true hy]
+    simp only [ite_true]
+    rw [show (0xffffffff#32) = BitVec.allOnes 32 from rfl, BitVec.xor_allOnes, BitVec.xor_allOnes,
+      BitVec.ushiftRight_eq']
+
+theorem lane_ashrrev_i32_eq (x y : BitVec 32) :
+    lane_ashrrev_i32 x y = y.sshiftRight (x.toNat % 32) := by
+  rw [← toNat_and31']
+  unfold lane_ashrrev_i32 RjArith.Int.shiftLane32
+  simp only
+  exact ashr_sign_eq _ y
+
+theorem mask_eq (w : Nat) :
+    (1 : BitVec 32) <<< (BitVec.ofNat 32 w &&& (31 : BitVec 32)) - 1 =
+      BitVec.ofNat 32 (2 ^ (w % 32) - 1) := by
+  have h : ∀ j : Fin 32, (1 : BitVec 32) <<< j.val - 1 = BitVec.ofNat 32 (2 ^ j.val - 1) := by
+    decide
+  rw [BitVec.shiftLeft_eq', toNat_and31', BitVec.toNat_ofNat]
+  have := h ⟨w % 2 ^ 32 % 32, Nat.mod_lt _ (by omega)⟩
+  simp only at this
+  rw [this, show w % 2 ^ 32 % 32 = w % 32 from by omega]
+
+/-! ### The operations -/
+
+/-- The operations of the two-source VALU instructions. -/
+inductive BOp where
+  /-- `v_xor_b32`. -/
   | xor
-  /-- `v_subrev_nc_u32_e32`: `src1 - src0`. -/
+  /-- `v_subrev_nc_u32`: `src1 - src0`. -/
   | subrev
+  /-- `v_add_nc_u32`. -/
+  | add
+  /-- `v_sub_nc_u32`: `src0 - src1`. -/
+  | sub
+  /-- `v_and_b32`. -/
+  | and
+  /-- `v_or_b32`. -/
+  | or
+  /-- `v_mul_lo_u32` (VOP3 only). -/
+  | mulLo
+  /-- `v_lshlrev_b32`: `src1 << (src0 & 31)`. -/
+  | lshlrev
+  /-- `v_lshrrev_b32`: `src1 >> (src0 & 31)`, logical. -/
+  | lshrrev
+  /-- `v_ashrrev_i32`: `src1 >> (src0 & 31)`, arithmetic. -/
+  | ashrrev
+  /-- `v_min_i32`. -/
+  | minI
+  /-- `v_max_i32`. -/
+  | maxI
+  /-- `v_min_u32`. -/
+  | minU
+  /-- `v_max_u32`. -/
+  | maxU
   deriving DecidableEq, Repr
+
+/-- A two-source VALU instruction: the operation and the encoding (`v3`: VOP3, `_e64`;
+otherwise VOP2, `_e32`). -/
+structure VBin where
+  op : BOp
+  v3 : Bool := false
+  deriving DecidableEq, Repr
+
+/-- `v_xor_b32_e32`. -/
+abbrev VBin.xor : VBin := ⟨.xor, false⟩
+/-- `v_subrev_nc_u32_e32`. -/
+abbrev VBin.subrev : VBin := ⟨.subrev, false⟩
+
+namespace BOp
+
+/-- The lane function of the model. -/
+def F : BOp → BitVec 32 → BitVec 32 → BitVec 32
+  | .xor => (· ^^^ ·)
+  | .subrev => lane_subrev_nc_u32
+  | .add => addNc
+  | .sub => lane_sub_nc_u32
+  | .and => (· &&& ·)
+  | .or => (· ||| ·)
+  | .mulLo => lane_mul_lo_u32
+  | .lshlrev => lane_lshlrev_b32
+  | .lshrrev => lane_lshrrev_b32
+  | .ashrrev => lane_ashrrev_i32
+  | .minI => lane_min_i32
+  | .maxI => lane_max_i32
+  | .minU => lane_min_u32
+  | .maxU => lane_max_u32
+
+/-- The `rj_arith` entry of the model. -/
+def m : BOp → RjArith.Mirror
+  | .xor => RjArith.Api.rj_arith_v_xor_b32_w32
+  | .subrev => RjArith.Api.rj_arith_v_subrev_nc_u32_w32
+  | .add => RjArith.Api.rj_arith_v_add_nc_u32_w32
+  | .sub => RjArith.Api.rj_arith_v_sub_nc_u32_w32
+  | .and => RjArith.Api.rj_arith_v_and_b32_w32
+  | .or => RjArith.Api.rj_arith_v_or_b32_w32
+  | .mulLo => RjArith.Api.rj_arith_v_mul_lo_u32_w32
+  | .lshlrev => RjArith.Api.rj_arith_v_lshlrev_b32_w32
+  | .lshrrev => RjArith.Api.rj_arith_v_lshrrev_b32_w32
+  | .ashrrev => RjArith.Api.rj_arith_v_ashrrev_i32_w32
+  | .minI => RjArith.Api.rj_arith_v_min_i32_w32
+  | .maxI => RjArith.Api.rj_arith_v_max_i32_w32
+  | .minU => RjArith.Api.rj_arith_v_min_u32_w32
+  | .maxU => RjArith.Api.rj_arith_v_max_u32_w32
+
+theorem mirror : ∀ op : BOp, MirrorB op.m op.F
+  | .xor => mirrorB_xor
+  | .subrev => mirrorB_subrev_nc_u32
+  | .add => mirrorB_add
+  | .sub => mirrorB_sub_nc_u32
+  | .and => mirrorB_and
+  | .or => mirrorB_or
+  | .mulLo => mirrorB_mul_lo_u32
+  | .lshlrev => mirrorB_lshlrev_b32
+  | .lshrrev => mirrorB_lshrrev_b32
+  | .ashrrev => mirrorB_ashrrev_i32
+  | .minI => mirrorB_min_i32
+  | .maxI => mirrorB_max_i32
+  | .minU => mirrorB_min_u32
+  | .maxU => mirrorB_max_u32
+
+/-- A shift by the value of `a` (the instruction reads `a & 31`): a constant amount gives the
+constant shift, a register amount the shift by the value modulo 32. -/
+def shiftE (cK : LExpr → Nat → LExpr) (vK : LExpr → LExpr → LExpr) (a b : LExpr) : LExpr :=
+  match a with
+  | .const v => if v < 2 ^ 32 then cK b (v % 32) else vK b a
+  | _ => vK b a
+
+/-- The value as an `LExpr` of the sources' values. -/
+def expr : BOp → LExpr → LExpr → Option LExpr
+  | .xor, a, b => some (.ac .xor a b)
+  | .subrev, a, b => some (.sub b a)
+  | .add, a, b => some (.ac .add a b)
+  | .sub, a, b => some (.sub a b)
+  | .and, a, b => some (.ac .and a b)
+  | .or, a, b => some (.ac .or a b)
+  | .mulLo, a, b => some (.ac .mul a b)
+  | .lshlrev, a, b => some (shiftE .shl .shlv a b)
+  | .lshrrev, a, b => some (shiftE .lshr .lshrv a b)
+  | .ashrrev, a, b => some (shiftE .ashr .ashrv a b)
+  | .minI, a, b => some (.ac .smin a b)
+  | .maxI, a, b => some (.ac .smax a b)
+  | .minU, a, b => some (.ac .umin a b)
+  | .maxU, a, b => some (.ac .umax a b)
+
+theorem toNat_const_mod {v : Nat} (hv : v < 2 ^ 32) (ρ : Env) :
+    ((LExpr.const v).eval ρ).toNat % 32 = v % 32 := by
+  show (BitVec.ofNat 32 v).toNat % 32 = v % 32
+  rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hv]
+
+theorem shiftE_eval {cK : LExpr → Nat → LExpr} {vK : LExpr → LExpr → LExpr}
+    {G : BitVec 32 → Nat → BitVec 32}
+    (hc : ∀ b k ρ, (cK b k).eval ρ = G (b.eval ρ) k)
+    (hv : ∀ b a ρ, (vK b a).eval ρ = G (b.eval ρ) ((a.eval ρ).toNat % 32)) (a b : LExpr) (ρ : Env) :
+    (shiftE cK vK a b).eval ρ = G (b.eval ρ) ((a.eval ρ).toNat % 32) := by
+  unfold shiftE
+  split
+  · rename_i v
+    split
+    · rename_i hv'
+      rw [hc, toNat_const_mod hv' ρ]
+    · exact hv _ _ _
+  · exact hv _ _ _
+
+/-- **The lane function of each two-source operation is its `LExpr`.** -/
+theorem eval_expr {op : BOp} {a b e : LExpr} (h : op.expr a b = some e) (ρ : Env) :
+    e.eval ρ = op.F (a.eval ρ) (b.eval ρ) := by
+  cases op <;> simp only [expr, Option.some.injEq] at h <;> subst h
+  · rfl
+  · show _ - _ = _
+    rw [F, lane_subrev_nc_u32_eq]
+  · show _ + _ = _
+    rw [F, addNc_eq]
+  · show _ - _ = _
+    rw [F, lane_sub_nc_u32_eq]
+  · rfl
+  · rfl
+  · show _ * _ = _
+    rw [F, lane_mul_lo_u32_eq]
+  · rw [shiftE_eval (G := fun x k => x <<< k) (fun _ _ _ => rfl) (fun _ _ _ => rfl), F,
+      lane_lshlrev_b32_eq, BitVec.shiftLeft_eq', toNat_and31']
+  · rw [shiftE_eval (G := fun x k => x >>> k) (fun _ _ _ => rfl) (fun _ _ _ => rfl), F,
+      lane_lshrrev_b32_eq, BitVec.ushiftRight_eq', toNat_and31']
+  · rw [shiftE_eval (G := fun x k => x.sshiftRight k) (fun _ _ _ => rfl) (fun _ _ _ => rfl), F,
+      lane_ashrrev_i32_eq]
+  · show sminV _ _ = _
+    rw [F, lane_min_i32_eq]
+  · show smaxV _ _ = _
+    rw [F, lane_max_i32_eq]
+  · show uminV _ _ = _
+    rw [F, lane_min_u32_eq]
+  · show umaxV _ _ = _
+    rw [F, lane_max_u32_eq]
+
+end BOp
+
+namespace VBin
+
+/-- The decoder class. -/
+def cls : VBin → Nat
+  | ⟨.xor, false⟩ => 589
+  | ⟨.xor, true⟩ => 750
+  | ⟨.subrev, false⟩ => 599
+  | ⟨.subrev, true⟩ => 755
+  | ⟨.add, false⟩ => 597
+  | ⟨.add, true⟩ => 753
+  | ⟨.sub, false⟩ => 598
+  | ⟨.sub, true⟩ => 754
+  | ⟨.and, false⟩ => 587
+  | ⟨.and, true⟩ => 748
+  | ⟨.or, false⟩ => 588
+  | ⟨.or, true⟩ => 749
+  | ⟨.mulLo, _⟩ => 957
+  | ⟨.lshlrev, false⟩ => 584
+  | ⟨.lshlrev, true⟩ => 745
+  | ⟨.lshrrev, false⟩ => 585
+  | ⟨.lshrrev, true⟩ => 746
+  | ⟨.ashrrev, false⟩ => 586
+  | ⟨.ashrrev, true⟩ => 747
+  | ⟨.minI, false⟩ => 577
+  | ⟨.minI, true⟩ => 738
+  | ⟨.maxI, false⟩ => 578
+  | ⟨.maxI, true⟩ => 739
+  | ⟨.minU, false⟩ => 579
+  | ⟨.minU, true⟩ => 740
+  | ⟨.maxU, false⟩ => 580
+  | ⟨.maxU, true⟩ => 741
+
+/-- The two-source instruction of a decoder class. -/
+def ofCls : Nat → Option VBin
+  | 589 => some ⟨.xor, false⟩
+  | 750 => some ⟨.xor, true⟩
+  | 599 => some ⟨.subrev, false⟩
+  | 755 => some ⟨.subrev, true⟩
+  | 597 => some ⟨.add, false⟩
+  | 753 => some ⟨.add, true⟩
+  | 598 => some ⟨.sub, false⟩
+  | 754 => some ⟨.sub, true⟩
+  | 587 => some ⟨.and, false⟩
+  | 748 => some ⟨.and, true⟩
+  | 588 => some ⟨.or, false⟩
+  | 749 => some ⟨.or, true⟩
+  | 957 => some ⟨.mulLo, true⟩
+  | 584 => some ⟨.lshlrev, false⟩
+  | 745 => some ⟨.lshlrev, true⟩
+  | 585 => some ⟨.lshrrev, false⟩
+  | 746 => some ⟨.lshrrev, true⟩
+  | 586 => some ⟨.ashrrev, false⟩
+  | 747 => some ⟨.ashrrev, true⟩
+  | 577 => some ⟨.minI, false⟩
+  | 738 => some ⟨.minI, true⟩
+  | 578 => some ⟨.maxI, false⟩
+  | 739 => some ⟨.maxI, true⟩
+  | 579 => some ⟨.minU, false⟩
+  | 740 => some ⟨.minU, true⟩
+  | 580 => some ⟨.maxU, false⟩
+  | 741 => some ⟨.maxU, true⟩
+  | _ => none
+
+/-- The classes of the two-source instructions. -/
+def classes : List Nat :=
+  [589, 750, 599, 755, 597, 753, 598, 754, 587, 748, 588, 749, 957, 584, 745, 585, 746, 586,
+   747, 577, 738, 578, 739, 579, 740, 580, 741]
+
+theorem ofCls_mem {c : Nat} {op : VBin} (h : ofCls c = some op) : c ∈ classes := by
+  unfold ofCls at h; split at h <;> first | (cases h; decide) | cases h
+
+/-- The lane function of the model. -/
+abbrev F (op : VBin) : BitVec 32 → BitVec 32 → BitVec 32 := op.op.F
+
+/-- The `rj_arith` entry of the model. -/
+abbrev m (op : VBin) : RjArith.Mirror := op.op.m
+
+theorem mirror (op : VBin) : MirrorB op.m op.F := op.op.mirror
+
+/-- The value as an `LExpr` of the sources' values. -/
+abbrev expr (op : VBin) : LExpr → LExpr → Option LExpr := op.op.expr
+
+theorem eval_expr {op : VBin} {a b e : LExpr} (h : op.expr a b = some e) (ρ : Env) :
+    e.eval ρ = op.F (a.eval ρ) (b.eval ρ) := BOp.eval_expr h ρ
+
+end VBin
+
+/-- The one-source VALU operations (VOP1 or VOP3 encoding). -/
+inductive VUn where
+  /-- `v_not_b32_e32`. -/
+  | not
+  /-- `v_not_b32_e64`. -/
+  | not3
+  /-- `v_mov_b32_e64`. -/
+  | mov3
+  deriving DecidableEq, Repr
+
+namespace VUn
+
+def cls : VUn → Nat
+  | .not => 338
+  | .not3 => 665
+  | .mov3 => 619
+
+def ofCls : Nat → Option VUn
+  | 338 => some .not
+  | 665 => some .not3
+  | 619 => some .mov3
+  | _ => none
+
+def F : VUn → BitVec 32 → BitVec 32
+  | .not | .not3 => lane_not_b32
+  | .mov3 => id
+
+def m : VUn → RjArith.Mirror
+  | .not | .not3 => RjArith.Api.rj_arith_v_not_b32_w32
+  | .mov3 => RjArith.Api.rj_arith_v_mov_b32_w32
+
+theorem mirror : ∀ op : VUn, MirrorU op.m op.F
+  | .not | .not3 => mirrorU_not_b32
+  | .mov3 => mirrorU_mov
+
+def expr : VUn → LExpr → LExpr
+  | .not, a => .not a
+  | .not3, a => .not a
+  | .mov3, a => a
+
+theorem eval_expr (op : VUn) (a : LExpr) (ρ : Env) : (op.expr a).eval ρ = op.F (a.eval ρ) := by
+  cases op
+  · show ~~~_ = _; rw [F, lane_not_b32_eq]
+  · show ~~~_ = _; rw [F, lane_not_b32_eq]
+  · rfl
+
+end VUn
 
 /-- The three-source VALU operations (VOP3 encodings). -/
 inductive VTern where
@@ -75,43 +507,31 @@ inductive VTern where
   | lshlOr
   /-- `v_mad_u32`: `a * b + c`. -/
   | mad
+  /-- `v_or3_b32`. -/
+  | or3
+  /-- `v_xor3_b32`. -/
+  | xor3
+  /-- `v_and_or_b32`: `(a & b) | c`. -/
+  | andOr
+  /-- `v_lshl_add_u32`: `(a << (b & 31)) + c`. -/
+  | lshlAdd
+  /-- `v_add_lshl_u32`: `(a + b) << (c & 31)`. -/
+  | addLshl
+  /-- `v_bfe_u32`: `(a >> (b & 31)) & ((1 << (c & 31)) - 1)`. -/
+  | bfeU
+  /-- `v_minmax_u32`: `umax(umin(a, b), c)`. -/
+  | minmaxU
+  /-- `v_maxmin_u32`: `umin(umax(a, b), c)`. -/
+  | maxminU
+  /-- `v_minmax_i32`. -/
+  | minmaxI
+  /-- `v_maxmin_i32`. -/
+  | maxminI
+  /-- `v_med3_u32`. -/
+  | med3U
+  /-- `v_med3_i32`. -/
+  | med3I
   deriving DecidableEq, Repr
-
-namespace VBin
-
-/-- The decoder class. -/
-def cls : VBin → Nat
-  | .xor => 589
-  | .subrev => 599
-
-/-- The lane function of the model. -/
-def F : VBin → BitVec 32 → BitVec 32 → BitVec 32
-  | .xor => (· ^^^ ·)
-  | .subrev => lane_subrev_nc_u32
-
-/-- The `rj_arith` entry of the model. -/
-def m : VBin → RjArith.Mirror
-  | .xor => RjArith.Api.rj_arith_v_xor_b32_w32
-  | .subrev => RjArith.Api.rj_arith_v_subrev_nc_u32_w32
-
-theorem mirror : ∀ op : VBin, MirrorB op.m op.F
-  | .xor => mirrorB_xor
-  | .subrev => mirrorB_subrev_nc_u32
-
-/-- The value as an `LExpr` of the sources' values. -/
-def expr : VBin → LExpr → LExpr → Option LExpr
-  | .xor, a, b => some (.ac .xor a b)
-  | .subrev, a, b => some (.sub b a)
-
-/-- **The lane function of each two-source operation is its `LExpr`.** -/
-theorem eval_expr {op : VBin} {a b e : LExpr} (h : op.expr a b = some e) (ρ : Env) :
-    e.eval ρ = op.F (a.eval ρ) (b.eval ρ) := by
-  cases op <;> simp only [expr, Option.some.injEq] at h <;> subst h
-  · rfl
-  · show _ - _ = _
-    rw [F, lane_subrev_nc_u32_eq]
-
-end VBin
 
 namespace VTern
 
@@ -120,35 +540,120 @@ def cls : VTern → Nat
   | .add3 => 836
   | .lshlOr => 837
   | .mad => 810
+  | .or3 => 839
+  | .xor3 => 818
+  | .andOr => 838
+  | .lshlAdd => 824
+  | .addLshl => 825
+  | .bfeU => 776
+  | .minmaxU => 850
+  | .maxminU => 849
+  | .minmaxI => 852
+  | .maxminI => 851
+  | .med3U => 790
+  | .med3I => 789
+
+def ofCls : Nat → Option VTern
+  | 836 => some .add3
+  | 837 => some .lshlOr
+  | 810 => some .mad
+  | 839 => some .or3
+  | 818 => some .xor3
+  | 838 => some .andOr
+  | 824 => some .lshlAdd
+  | 825 => some .addLshl
+  | 776 => some .bfeU
+  | 850 => some .minmaxU
+  | 849 => some .maxminU
+  | 852 => some .minmaxI
+  | 851 => some .maxminI
+  | 790 => some .med3U
+  | 789 => some .med3I
+  | _ => none
 
 /-- The lane function of the model. -/
 def F : VTern → BitVec 32 → BitVec 32 → BitVec 32 → BitVec 32
   | .add3 => lane_add3_u32
   | .lshlOr => lane_lshl_or_b32
   | .mad => lane_mad_u32
+  | .or3 => lane_or3_b32
+  | .xor3 => lane_xor3_b32
+  | .andOr => lane_and_or_b32
+  | .lshlAdd => lane_lshl_add_u32
+  | .addLshl => lane_add_lshl_u32
+  | .bfeU => lane_bfe_u32
+  | .minmaxU => lane_minmax_u32
+  | .maxminU => lane_maxmin_u32
+  | .minmaxI => lane_minmax_i32
+  | .maxminI => lane_maxmin_i32
+  | .med3U => lane_med3_u32
+  | .med3I => lane_med3_i32
 
 /-- The `rj_arith` entry of the model. -/
 def m : VTern → RjArith.Mirror
   | .add3 => RjArith.Api.rj_arith_v_add3_u32_w32
   | .lshlOr => RjArith.Api.rj_arith_v_lshl_or_b32_w32
   | .mad => RjArith.Api.rj_arith_v_mad_u32_w32
+  | .or3 => RjArith.Api.rj_arith_v_or3_b32_w32
+  | .xor3 => RjArith.Api.rj_arith_v_xor3_b32_w32
+  | .andOr => RjArith.Api.rj_arith_v_and_or_b32_w32
+  | .lshlAdd => RjArith.Api.rj_arith_v_lshl_add_u32_w32
+  | .addLshl => RjArith.Api.rj_arith_v_add_lshl_u32_w32
+  | .bfeU => RjArith.Api.rj_arith_v_bfe_u32_w32
+  | .minmaxU => RjArith.Api.rj_arith_v_minmax_u32_w32
+  | .maxminU => RjArith.Api.rj_arith_v_maxmin_u32_w32
+  | .minmaxI => RjArith.Api.rj_arith_v_minmax_i32_w32
+  | .maxminI => RjArith.Api.rj_arith_v_maxmin_i32_w32
+  | .med3U => RjArith.Api.rj_arith_v_med3_u32_w32
+  | .med3I => RjArith.Api.rj_arith_v_med3_i32_w32
 
 theorem mirror : ∀ op : VTern, MirrorT op.m 0 op.F
   | .add3 => mirrorT_add3_u32
   | .lshlOr => mirrorT_lshl_or_b32
   | .mad => mirrorT_mad_u32
+  | .or3 => mirrorT_or3_b32
+  | .xor3 => mirrorT_xor3_b32
+  | .andOr => mirrorT_and_or_b32
+  | .lshlAdd => mirrorT_lshl_add_u32
+  | .addLshl => mirrorT_add_lshl_u32
+  | .bfeU => mirrorT_bfe_u32
+  | .minmaxU => mirrorT_minmax_u32
+  | .maxminU => mirrorT_maxmin_u32
+  | .minmaxI => mirrorT_minmax_i32
+  | .maxminI => mirrorT_maxmin_i32
+  | .med3U => mirrorT_med3_u32
+  | .med3I => mirrorT_med3_i32
 
-/-- The value as an `LExpr` of the sources' values; `v_lshl_or_b32` needs a constant shift
-amount below `2^32`. -/
+/-- The value as an `LExpr` of the sources' values. A shift amount or a bit-field operand reads
+its low 5 bits: a constant gives the constant form; `v_bfe_u32` needs constants. -/
 def expr : VTern → LExpr → LExpr → LExpr → Option LExpr
   | .add3, a, b, c => some (.ac .add (.ac .add a b) c)
-  | .lshlOr, a, .const v, c => if v < 2 ^ 32 then some (.ac .or (.shl a (v % 32)) c) else none
-  | .lshlOr, _, _, _ => none
+  | .lshlOr, a, b, c => some (.ac .or (BOp.shiftE .shl .shlv b a) c)
   | .mad, a, b, c => some (.ac .add (.ac .mul a b) c)
+  | .or3, a, b, c => some (.ac .or (.ac .or a b) c)
+  | .xor3, a, b, c => some (.ac .xor (.ac .xor a b) c)
+  | .andOr, a, b, c => some (.ac .or (.ac .and a b) c)
+  | .lshlAdd, a, b, c => some (.ac .add (BOp.shiftE .shl .shlv b a) c)
+  | .addLshl, a, b, c => some (BOp.shiftE .shl .shlv c (.ac .add a b))
+  | .bfeU, a, .const o, .const w =>
+    if o < 2 ^ 32 ∧ w < 2 ^ 32 then some (.ac .and (.lshr a (o % 32)) (.const (2 ^ (w % 32) - 1)))
+    else none
+  | .bfeU, _, _, _ => none
+  | .minmaxU, a, b, c => some (.ac .umax (.ac .umin a b) c)
+  | .maxminU, a, b, c => some (.ac .umin (.ac .umax a b) c)
+  | .minmaxI, a, b, c => some (.ac .smax (.ac .smin a b) c)
+  | .maxminI, a, b, c => some (.ac .smin (.ac .smax a b) c)
+  | .med3U, a, b, c => some (.ac .umax (.ac .umin (.ac .umax a b) c) (.ac .umin a b))
+  | .med3I, a, b, c => some (.ac .smax (.ac .smin (.ac .smax a b) c) (.ac .smin a b))
 
 theorem toNat_and31 {v : Nat} (hv : v < 2 ^ 32) : (BitVec.ofNat 32 v &&& 31#32).toNat = v % 32 := by
   rw [BitVec.toNat_and, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hv,
     show (31#32).toNat = 2 ^ 5 - 1 from rfl, Nat.and_two_pow_sub_one_eq_mod]
+
+theorem shl_eval (a b : LExpr) (ρ : Env) :
+    (BOp.shiftE .shl .shlv b a).eval ρ = a.eval ρ <<< (b.eval ρ &&& 31) := by
+  rw [BOp.shiftE_eval (G := fun x k => x <<< k) (fun _ _ _ => rfl) (fun _ _ _ => rfl),
+    BitVec.shiftLeft_eq', toNat_and31']
 
 /-- **The lane function of each three-source operation is its `LExpr`.** -/
 theorem eval_expr {op : VTern} {a b c e : LExpr} (h : op.expr a b c = some e) (ρ : Env) :
@@ -158,25 +663,137 @@ theorem eval_expr {op : VTern} {a b c e : LExpr} (h : op.expr a b c = some e) (�
     subst h
     show _ + _ + _ = _
     rw [F, lane_add3_u32_eq]
-  · cases b with
-    | const v =>
-      simp only [expr] at h
-      split at h
-      · rename_i hv
-        simp only [Option.some.injEq] at h
-        subst h
-        show (a.eval ρ <<< (v % 32)) ||| c.eval ρ = _
-        rw [F, lane_lshl_or_b32_eq]
-        show _ = (a.eval ρ <<< (BitVec.ofNat 32 v &&& 31#32).toNat) ||| c.eval ρ
-        rw [toNat_and31 hv]
-      · cases h
-    | _ => simp [expr] at h
+  · simp only [expr, Option.some.injEq] at h
+    subst h
+    show _ ||| _ = _
+    rw [shl_eval, F, lane_lshl_or_b32_eq]
   · simp only [expr, Option.some.injEq] at h
     subst h
     show _ * _ + _ = _
     rw [F, lane_mad_u32_eq]
+  · simp only [expr, Option.some.injEq] at h; subst h; rfl
+  · simp only [expr, Option.some.injEq] at h; subst h; rfl
+  · simp only [expr, Option.some.injEq] at h; subst h; rfl
+  · simp only [expr, Option.some.injEq] at h
+    subst h
+    show _ + _ = _
+    rw [shl_eval, F, lane_lshl_add_u32_eq]
+  · simp only [expr, Option.some.injEq] at h
+    subst h
+    rw [shl_eval, F, lane_add_lshl_u32_eq]
+    rfl
+  · cases b with
+    | const o =>
+      cases c with
+      | const w =>
+        simp only [expr] at h
+        split at h
+        · rename_i hv
+          simp only [Option.some.injEq] at h
+          subst h
+          show (a.eval ρ >>> (o % 32)) &&& BitVec.ofNat 32 (2 ^ (w % 32) - 1) = _
+          rw [F, lane_bfe_u32_eq]
+          show _ = (a.eval ρ >>> (BitVec.ofNat 32 o &&& (31 : BitVec 32))) &&&
+            ((1 : BitVec 32) <<< (BitVec.ofNat 32 w &&& (31 : BitVec 32)) - 1)
+          rw [mask_eq, BitVec.ushiftRight_eq', toNat_and31', BitVec.toNat_ofNat,
+            Nat.mod_eq_of_lt hv.1]
+        · cases h
+      | _ => simp [expr] at h
+    | _ => cases c <;> simp [expr] at h
+  · simp only [expr, Option.some.injEq] at h; subst h
+    show umaxV (uminV _ _) _ = _
+    rw [F, lane_minmax_u32_eq]
+  · simp only [expr, Option.some.injEq] at h; subst h
+    show uminV (umaxV _ _) _ = _
+    rw [F, lane_maxmin_u32_eq]
+  · simp only [expr, Option.some.injEq] at h; subst h
+    show smaxV (sminV _ _) _ = _
+    rw [F, lane_minmax_i32_eq]
+  · simp only [expr, Option.some.injEq] at h; subst h
+    show sminV (smaxV _ _) _ = _
+    rw [F, lane_maxmin_i32_eq]
+  · simp only [expr, Option.some.injEq] at h; subst h
+    show umaxV (uminV (umaxV _ _) _) (uminV _ _) = _
+    rw [F, lane_med3_u32_eq]
+  · simp only [expr, Option.some.injEq] at h; subst h
+    show smaxV (sminV (smaxV _ _) _) (sminV _ _) = _
+    rw [F, lane_med3_i32_eq]
 
 end VTern
+
+/-! ## The SALU operations -/
+
+/-- The SALU operations without SCC write (`RjIsa.Logic.Cdna5.Auto.Salu`, shapes `s1`, `s2`). -/
+inductive SOp where
+  /-- `s_mov_b32 sD, a`. -/
+  | mov
+  /-- `s_mul_i32 sD, a, b`. -/
+  | mul
+  deriving DecidableEq, Repr
+
+namespace SOp
+
+def cls : SOp → Nat
+  | .mov => 1
+  | .mul => 232
+
+def ofCls : Nat → Option SOp
+  | 1 => some .mov
+  | 232 => some .mul
+  | _ => none
+
+def sh : SOp → SShape
+  | .mov => .s1
+  | .mul => .s2
+
+def m : SOp → RjArith.Mirror
+  | .mov => RjArith.Api.rj_arith_s_mov_b32
+  | .mul => RjArith.Api.rj_arith_s_mul_i32
+
+/-- The result (`.1`) and SCC word (`.2`, not written) of the entry. -/
+def K : SOp → BitVec 32 → BitVec 32 → Bool → BitVec 32 × BitVec 32
+  | .mov => fun a _ _ => (RjArith.Scalar.mov a, 0)
+  | .mul => fun a b _ => (RjArith.Scalar.mulI32 a b, 0)
+
+theorem mirror : ∀ op : SOp, MirrorS op.sh op.m op.K
+  | .mov => mirrorS_s_mov_b32
+  | .mul => mirrorS_s_mul_i32
+
+theorem hasScc (op : SOp) : op.sh.hasScc = false := by cases op <;> rfl
+theorem hasD (op : SOp) : op.sh.hasD = true := by cases op <;> rfl
+
+/-- The value as an `LExpr` of the sources' values. -/
+def expr : SOp → LExpr → LExpr → LExpr
+  | .mov, a, _ => a
+  | .mul, a, b => .ac .mul a b
+
+theorem eval_expr (op : SOp) (a b : LExpr) (ρ : Env) (c : Bool) :
+    (op.expr a b).eval ρ = (op.K (a.eval ρ) (b.eval ρ) c).1 := by
+  cases op <;> rfl
+
+end SOp
+
+/-! ## The ALU operations with at most two sources -/
+
+/-- The operation of `TI.vbin`: a two-source VALU operation into `vD`, a one-source VALU
+operation into `vD` (the second source is not read), or a SALU operation into `sD` without SCC
+write. -/
+inductive VOp where
+  | bin (o : VBin)
+  | un (o : VUn)
+  | s (o : SOp)
+  deriving DecidableEq, Repr
+
+/-- `v_xor_b32_e32`. -/
+abbrev VOp.xor : VOp := .bin VBin.xor
+/-- `v_subrev_nc_u32_e32`. -/
+abbrev VOp.subrev : VOp := .bin VBin.subrev
+
+/-- The writes of the operation into register `D` from the sources `a`, `c`. -/
+def VOp.W (D : Nat) (a c : SrcK) : VOp → WaveState cfg → List Operand.Write
+  | .bin o => wBinary D o.F a c
+  | .un o => wUnary D o.F a
+  | .s o => wSalu (some D) false o.K a c
 
 /-! ## The instructions -/
 
@@ -192,8 +809,8 @@ inductive TI where
   | smov (D S : Nat)
   /-- `v_mov_b32_e32 vD, a`. -/
   | vmov (n D : Nat) (a : SrcK)
-  /-- A two-source VALU operation into `vD`. -/
-  | vbin (op : VBin) (n D : Nat) (a b : SrcK)
+  /-- An ALU operation with at most two sources (`VOp`): VALU into `vD`, or SALU into `sD`. -/
+  | vbin (op : VOp) (n D : Nat) (a b : SrcK)
   /-- A three-source VALU operation into `vD`. -/
   | vtern (op : VTern) (n D : Nat) (a b c : SrcK)
   /-- `global_load_b32 vD, vV, s[S:S+1] scale_offset`. -/
@@ -229,7 +846,7 @@ def TI.Ok (b : BitVec 64) (code : Array (BitVec 32)) (k : Nat) : TI → Prop
   | .nop _ n => InstOkW b code k n wNone none
   | .smov D S => InstOkW b code k 1 (movW D S) none
   | .vmov n D a => InstOkW b code k n (wUnary D id a) none
-  | .vbin op n D a c => InstOkW b code k n (wBinary D op.F a c) none
+  | .vbin op n D a c => InstOkW b code k n (op.W D a c) none
   | .vtern op n D a c e => InstOkW b code k n (wTernary D op.F a c e) none
   | .lload n D S V => LLoadAt b code k n D S V 4 0
   | .lstore n S V R => LStoreAt b code k n 1 S V R 4 0
@@ -249,7 +866,7 @@ def TI.wave : TI → WaveState cfg → Bytes → WaveState cfg
   | .nop _ n, s, _ => postW s [] n none
   | .smov D S, s, _ => postW s (movW D S s) 1 none
   | .vmov n D a, s, _ => postW s (wUnary D id a s) n none
-  | .vbin op n D a c, s, _ => postW s (wBinary D op.F a c s) n none
+  | .vbin op n D a c, s, _ => postW s (op.W D a c s) n none
   | .vtern op n D a c e, s, _ => postW s (wTernary D op.F a c e s) n none
   | .lload n D S V, s, M => issuePost s (lloadW M (execOf s) (laneAddrs s S V 4 0) D) n
   | .lstore n .., s, _ => issuePost s [] n

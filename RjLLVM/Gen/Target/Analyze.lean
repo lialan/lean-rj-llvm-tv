@@ -42,17 +42,28 @@ def smemCnt : Nat → Option Nat
   | 268 => some 3
   | _ => none
 
-/-- A VALU source operand: a register (`srcK?`), or an inline integer constant (encodings
-128-192: 0..64; 193-208: -1..-16). -/
+/-- An integer constant operand: an inline constant (encodings 128-192: 0..64; 193-208:
+-1..-16) or a 32-bit literal (`simm32`). -/
+def constOf (o : Operand.Cdna5.Opnd) : Option SrcK :=
+  if (o.type = .src ∨ o.type = .ssrc) ∧ o.size = 32 ∧ o.lit64 = none then
+    if 128 ≤ o.ev ∧ o.ev ≤ 192 then some (.const (BitVec.ofNat 32 (o.ev - 128)))
+    else if 193 ≤ o.ev ∧ o.ev ≤ 208 then some (.const (0 - BitVec.ofNat 32 (o.ev - 192)))
+    else none
+  else if o.type = .simm32 ∧ o.size = 32 ∧ o.lit64 = none ∧ o.ev < 2 ^ 32 then
+    some (.const (BitVec.ofNat 32 o.ev))
+  else none
+
+/-- A VALU source operand: a register (`srcK?`), or an integer constant (`constOf`). -/
 def srcOf (o : Operand.Cdna5.Opnd) : Option SrcK :=
   match srcK? o with
   | some k => some k
-  | none =>
-    if o.type = .src ∧ o.size = 32 ∧ o.lit64 = none then
-      if 128 ≤ o.ev ∧ o.ev ≤ 192 then some (.const (BitVec.ofNat 32 (o.ev - 128)))
-      else if 193 ≤ o.ev ∧ o.ev ≤ 208 then some (.const (0 - BitVec.ofNat 32 (o.ev - 192)))
-      else none
-    else none
+  | none => constOf o
+
+/-- A SALU source operand: an SGPR `s0`-`s101` (`ssrcOf?`), or an integer constant. -/
+def ssrcOf (o : Operand.Cdna5.Opnd) : Option SrcK :=
+  match ssrcOf? o with
+  | some k => some (.sgpr k)
+  | none => constOf o
 
 /-- The `TI` of a decoded instruction of `n` words, or `none` outside the supported set. -/
 def classify (d : Decode.Cdna5.DecodedInst) (n : Nat) : Option TI :=
@@ -67,14 +78,26 @@ def classify (d : Decode.Cdna5.DecodedInst) (n : Nat) : Option TI :=
     let D ← vgprOf? (Cdna5.opnd i.dsts 0)
     let a ← srcOf (Cdna5.opnd i.srcs 0)
     some (.vmov n D a)
-  | 589 | 599 => do
-    let op : VBin := if d.cls = 589 then .xor else .subrev
+  | 1 | 232 => do
+    let op ← SOp.ofCls d.cls
+    let D ← sdstOf? (Cdna5.opnd i.dsts 0)
+    let a ← ssrcOf (Cdna5.opnd i.srcs 0)
+    let c ← if op.sh.twoSrc then ssrcOf (Cdna5.opnd i.srcs 1) else some (.const 0)
+    some (.vbin (.s op) n D a c)
+  | 338 | 665 | 619 => do
+    let op ← VUn.ofCls d.cls
+    let D ← vgprOf? (Cdna5.opnd i.dsts 0)
+    let a ← srcOf (Cdna5.opnd i.srcs 0)
+    some (.vbin (.un op) n D a (.const 0))
+  | 589 | 750 | 599 | 755 | 597 | 753 | 598 | 754 | 587 | 748 | 588 | 749 | 957 | 584 | 745
+  | 585 | 746 | 586 | 747 | 577 | 738 | 578 | 739 | 579 | 740 | 580 | 741 => do
+    let op ← VBin.ofCls d.cls
     let D ← vgprOf? (Cdna5.opnd i.dsts 0)
     let a ← srcOf (Cdna5.opnd i.srcs 0)
     let c ← srcOf (Cdna5.opnd i.srcs 1)
-    some (.vbin op n D a c)
-  | 836 | 837 | 810 => do
-    let op : VTern := if d.cls = 836 then .add3 else if d.cls = 837 then .lshlOr else .mad
+    some (.vbin (.bin op) n D a c)
+  | 836 | 837 | 810 | 839 | 818 | 838 | 824 | 825 | 776 | 850 | 849 | 852 | 851 | 790 | 789 => do
+    let op ← VTern.ofCls d.cls
     let D ← vgprOf? (Cdna5.opnd i.dsts 0)
     let a ← srcOf (Cdna5.opnd i.srcs 0)
     let c ← srcOf (Cdna5.opnd i.srcs 1)
@@ -117,6 +140,8 @@ inductive SV where
   | kHi
   /-- The kernarg dword at byte offset `o`. -/
   | karg (o : Nat)
+  /-- The value of an `LExpr` without per-lane leaves (`LExpr.uni`), the same on every lane. -/
+  | val (e : LExpr)
   | unk
   deriving DecidableEq, Repr
 
@@ -148,15 +173,24 @@ def idxAt (want : Param) (o : Nat) : List Param → List Nat → Nat → Option 
 def paramAt (ps : List Param) (want : Param) (o : Nat) : Option Nat :=
   idxAt want o ps (kargOffsets ps) 0
 
+/-- The `LExpr` of the value of an SGPR. -/
+def sgExpr (ps : List Param) : SV → Option LExpr
+  | .karg o => (paramAt ps .i32 o).map LExpr.arg
+  | .val e => some e
+  | _ => none
+
 /-- The `LExpr` of a VALU source. -/
 def srcExpr (ps : List Param) (A : AState) : SrcK → Option LExpr
   | .vgpr r => A.vg r
-  | .sgpr j =>
-    match A.sg j with
-    | .karg o => (paramAt ps .i32 o).map LExpr.arg
-    | _ => none
+  | .sgpr j => sgExpr ps (A.sg j)
   | .const v => some (.const v.toNat)
   | .execLo => none
+
+/-- The `LExpr` of a SALU source (no VGPR). -/
+def ssrcExpr (ps : List Param) (A : AState) : SrcK → Option LExpr
+  | .sgpr j => sgExpr ps (A.sg j)
+  | .const v => some (.const v.toNat)
+  | _ => none
 
 /-- The pointer parameter whose kernarg dwords `s[S:S+1]` hold. -/
 def ptrAt (ps : List Param) (A : AState) (S : Nat) : Option Nat :=
@@ -187,7 +221,16 @@ def AState.step (ps : List Param) (A : AState) : TI → Option AState
     else none
   | .vmov _ D a =>
     if D < 1024 then (srcExpr ps A a).map (A.setV D) else none
-  | .vbin op _ D a c =>
+  | .vbin (.un op) _ D a _ =>
+    if D < 1024 then (srcExpr ps A a).map (fun e => A.setV D (op.expr e)) else none
+  | .vbin (.s op) _ D a c =>
+    if D ≤ 101 then
+      match ssrcExpr ps A a, ssrcExpr ps A c with
+      | some ea, some ec =>
+        some { A with sg := fun j => if j = D then .val (op.expr ea ec) else A.sg j }
+      | _, _ => none
+    else none
+  | .vbin (.bin op) _ D a c =>
     if D < 1024 then
       match srcExpr ps A a, srcExpr ps A c with
       | some ea, some ec => (op.expr ea ec).map (A.setV D)

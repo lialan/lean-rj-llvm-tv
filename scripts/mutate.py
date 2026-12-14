@@ -102,6 +102,11 @@ MUTANTS = {
         "t_indep_alu_v0": [(0x1628, "s_clause 0x2", bytes([0x00, 0x03, 0x08, 0x7E]),
                             "v_mov_b32_e32 v4, v0")],
     },
+    "lshrc_i32": {
+        # v_ashrrev_i32 in place of v_lshrrev_b32: an arithmetic shift for the IR's `lshr`
+        "ashr_for_lshr": [(0x1638, "v_lshrrev_b32_e32 v1, 5, v1",
+                           bytes([0x85, 0x02, 0x02, 0x34]), "v_ashrrev_i32_e32 v1, 5, v1")],
+    },
     "add3_i32_O0": {
         # s_nop 0 in place of s_wait_xcnt 0: s_load_b64 s[2:3] overwrites the address of three
         # outstanding loads

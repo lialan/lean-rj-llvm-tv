@@ -146,7 +146,8 @@ theorem absAccs_of_absRun : ∀ (ss : List SInstr) (Γ : Ctx) (st : Stored) (r :
 
 theorem srcAccesses_of_analyze {D : Definition} {dl : DataLayout} {sp : EWSpec}
     (h : srcAnalyze D dl = some sp) : ∃ accs, srcAccesses D sp = some accs := by
-  unfold srcAnalyze at h
+  have h := srcAnalyze_X h
+  unfold srcAnalyzeX at h
   split at h
   · split at h
     · rename_i argTys bid code tid hty hbl
@@ -156,7 +157,8 @@ theorem srcAccesses_of_analyze {D : Definition} {dl : DataLayout} {sp : EWSpec}
         · split at h
           · rename_i k e hrun
             split at h
-            · cases h
+            · simp only [Option.some.injEq, Prod.mk.injEq] at h
+              obtain ⟨rfl, -⟩ := h
               simp only [srcAccesses, hbl, hss]
               exact absAccs_of_absRun ss _ none _ hrun
             · cases h
@@ -246,6 +248,13 @@ theorem absStep_wf {ps : List Param} {Γ : Ctx} {st : Stored} {s : SInstr} {Γ' 
     · simp only [Option.some.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, -⟩ := h
       exact hΓ
+    · cases h
+  | mm dst _ _ _ _ _ _ | abs dst _ _ _ _ _ =>
+    simp only [absStep] at h
+    split at h
+    · simp only [Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, -⟩ := h
+      exact hΓ.cons dst _ trivial
     · cases h
 
 theorem accOf_ptr {ps : List Param} {Γ : Ctx} (hΓ : CtxWf ps Γ) (s : SInstr) :
@@ -385,6 +394,11 @@ where
               · cases hs
             · cases hs
           | store => simp [absStep] at hs
+          | mm _ _ _ _ _ _ _ | abs _ _ _ _ _ _ =>
+            simp only [absStep] at hs
+            split at hs
+            · simp only [Option.some.injEq, Prod.mk.injEq] at hs; exact hs.2.symm
+            · cases hs
         rw [hst] at h
         exact absRun_some' ss Γ' x r h
       · cases h
@@ -393,7 +407,8 @@ where
 theorem srcAccesses_write {D : Definition} {dl : DataLayout} {sp : EWSpec} {accs : List Access}
     (h : srcAnalyze D dl = some sp) (ha : srcAccesses D sp = some accs) :
     ∀ a ∈ accs, a.kind = .write → a.param = sp.out := by
-  unfold srcAnalyze at h
+  have h := srcAnalyze_X h
+  unfold srcAnalyzeX at h
   split at h
   · split at h
     · rename_i argTys bid code tid hty hbl
@@ -403,7 +418,8 @@ theorem srcAccesses_write {D : Definition} {dl : DataLayout} {sp : EWSpec} {accs
         · split at h
           · rename_i k e hrun
             split at h
-            · cases h
+            · simp only [Option.some.injEq, Prod.mk.injEq] at h
+              obtain ⟨rfl, -⟩ := h
               simp only [srcAccesses, hbl, hss] at ha
               exact absAccs_write ss _ none accs (k, e) ha hrun
             · cases h
