@@ -99,7 +99,9 @@ def _root_.RjLLVM.Gen.Target.TI.rd : TI → List Reg
   | .nop .. => []
   | .smov _ S => [.s S, .s (S + 1)]
   | .vmov _ _ a => .exec :: srcRegs a
-  | .vbin _ _ _ a c => .exec :: (srcRegs a ++ srcRegs c)
+  | .vbin (.un _) _ _ a _ => .exec :: srcRegs a
+  | .vbin (.s _) _ _ a c => srcRegs a ++ srcRegs c
+  | .vbin (.bin _) _ _ a c => .exec :: (srcRegs a ++ srcRegs c)
   | .vtern _ _ _ a c e => .exec :: (srcRegs a ++ srcRegs c ++ srcRegs e)
   | .lload _ _ S V => [.exec, .s S, .s (S + 1), .v V]
   | .lstore _ S V R => [.exec, .s S, .s (S + 1), .v V, .v R]
@@ -109,7 +111,9 @@ def _root_.RjLLVM.Gen.Target.TI.wr : TI → List Reg
   | .sload _ _ D cnt _ _ => sregs D cnt
   | .smov D _ => [.s D, .s (D + 1)]
   | .vmov _ D _ => [.v D]
-  | .vbin _ _ D _ _ => [.v D]
+  | .vbin (.un _) _ D _ _ => [.v D]
+  | .vbin (.s _) _ D _ _ => [.s D]
+  | .vbin (.bin _) _ D _ _ => [.v D]
   | .vtern _ _ D _ _ _ => [.v D]
   | .lload _ D _ _ => [.v D]
   | _ => []
@@ -135,7 +139,7 @@ def _root_.RjLLVM.Gen.Target.TI.ws : TI → WaveState cfg → Bytes → List Wri
   | .nop .., _, _ => []
   | .smov D S, s, _ => movW D S s
   | .vmov _ D a, s, _ => wUnary D id a s
-  | .vbin op _ D a c, s, _ => wBinary D op.F a c s
+  | .vbin op _ D a c, s, _ => op.W D a c s
   | .vtern op _ D a c e, s, _ => wTernary D op.F a c e s
   | .lload _ D S V, s, M => lloadW M (execOf s) (laneAddrs s S V 4 0) D
   | .lstore .., _, _ => []
@@ -194,8 +198,19 @@ theorem _root_.RjLLVM.Gen.Target.TI.ws_sub (i : TI) (s : WaveState cfg) (M : Byt
     obtain ⟨l, -, -, he⟩ := mem_writeSet_vWrites h
     exact ⟨.v D, by simp [TI.wr], l, Operand.Loc.cell.inj he⟩
   | vbin op n D a c =>
-    obtain ⟨l, -, -, he⟩ := mem_writeSet_vWrites h
-    exact ⟨.v D, by simp [TI.wr], l, Operand.Loc.cell.inj he⟩
+    cases op with
+    | un op =>
+      obtain ⟨l, -, -, he⟩ := mem_writeSet_vWrites h
+      exact ⟨.v D, by simp [TI.wr], l, Operand.Loc.cell.inj he⟩
+    | s op =>
+      simp only [TI.ws, VOp.W, wSalu, sWrites, writeSet, List.flatMap_cons, List.flatMap_nil, Write.word,
+        Write.locs, List.cons_append, List.nil_append, List.append_nil, List.mem_cons,
+        Operand.Loc.cell.injEq, List.not_mem_nil, or_false, Bool.false_eq_true, ↓reduceIte] at h
+      subst h
+      exact ⟨.s D, by simp [TI.wr], rfl⟩
+    | bin op =>
+      obtain ⟨l, -, -, he⟩ := mem_writeSet_vWrites h
+      exact ⟨.v D, by simp [TI.wr], l, Operand.Loc.cell.inj he⟩
   | vtern op n D a c e =>
     obtain ⟨l, -, -, he⟩ := mem_writeSet_vWrites h
     exact ⟨.v D, by simp [TI.wr], l, Operand.Loc.cell.inj he⟩
@@ -307,12 +322,26 @@ theorem _root_.RjLLVM.Gen.Target.TI.ws_dep (i : TI) {s s' : WaveState cfg} {M M'
     funext l
     rw [srcV_congr (fun r h => hr r (by simp [TI.rd, h])) l]
   | vbin op n D a c =>
-    have he : Reg.exec.Agree s s' := hr _ (by simp [TI.rd])
-    simp only [TI.ws, wBinary, execOf_congr he]
-    congr 1
-    funext l
-    rw [srcV_congr (fun r h => hr r (by simp [TI.rd, h])) l,
-      srcV_congr (fun r h => hr r (by simp [TI.rd, h])) l]
+    cases op with
+    | un op =>
+      have he : Reg.exec.Agree s s' := hr _ (by simp [TI.rd])
+      simp only [TI.ws, VOp.W, wUnary, execOf_congr he]
+      congr 1
+      funext l
+      rw [srcV_congr (fun r h => hr r (by simp [TI.rd, h])) l]
+    | s op =>
+      have hK : ∀ x y (c c' : Bool), (op.K x y c).1 = (op.K x y c').1 := by
+        intro x y c c'; cases op <;> rfl
+      simp only [TI.ws, VOp.W, wSalu, sWrites, Bool.false_eq_true, ↓reduceIte, List.append_nil]
+      rw [srcV_congr (fun r h => hr r (by simp [TI.rd, h])) 0,
+        srcV_congr (fun r h => hr r (by simp [TI.rd, h])) 0, hK _ _ (sccOf s) (sccOf s')]
+    | bin op =>
+      have he : Reg.exec.Agree s s' := hr _ (by simp [TI.rd])
+      simp only [TI.ws, VOp.W, wBinary, execOf_congr he]
+      congr 1
+      funext l
+      rw [srcV_congr (fun r h => hr r (by simp [TI.rd, h])) l,
+        srcV_congr (fun r h => hr r (by simp [TI.rd, h])) l]
   | vtern op n D a c e =>
     have he : Reg.exec.Agree s s' := hr _ (by simp [TI.rd])
     simp only [TI.ws, wTernary, execOf_congr he]
@@ -577,6 +606,7 @@ ones (the VGPR MSBs of the operand decoding). -/
 def Op.rd : Op → List Reg
   | .ti t =>
     match t with
+    | .vbin (.s _) .. => t.rd
     | .vmov .. | .vbin .. | .vtern .. | .lload .. | .lstore .. => t.rd ++ [.mode]
     | _ => t.rd
   | .prefetch V S => [.exec, .s S, .s (S + 1), .v V, .mode]
@@ -591,7 +621,10 @@ def Op.wr : Op → List Reg
 
 theorem _root_.RjLLVM.Gen.Target.TI.rd_sub_op (t : TI) : ∀ r ∈ t.rd, r ∈ (Op.ti t).rd := by
   intro r hr
-  cases t <;> simp only [Op.rd, List.mem_append] <;> first | exact .inl hr | exact hr
+  cases t with
+  | vbin op =>
+    cases op <;> simp only [Op.rd, List.mem_append] <;> first | exact .inl hr | exact hr
+  | _ => simp only [Op.rd, List.mem_append] <;> first | exact .inl hr | exact hr
 
 /-- The wait of a row on the immediate `imm`. -/
 def WaitSpec.on (imm : Nat) : WaitSpec → WaitK

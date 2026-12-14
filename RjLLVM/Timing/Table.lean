@@ -428,7 +428,66 @@ def table : List Row :=
       capture := .none, captureEv := evAlu, counter := none, counterEv := evAlu
       writeback := .none, writebackEv := evAlu, mem := .none, memEv := evAlu
       order := .na, orderEv := evNoOrder, wait := none, waitEv := evNoWait
-      ends := false, endEv := [.assume "A-NOTEXEC"] } ]
+      ends := false, endEv := [.assume "A-NOTEXEC"] },
+    -- Rows of the coverage extension (`RjLLVM.Gen.Target.Prog`: `VBin`, `VUn`, `VTern`, `SOp`).
+    valuRow 750 "v_xor_b32_e64" "VOP3 (2 dwords)" "src0, vsrc1" "288",
+    valuRow 755 "v_subrev_nc_u32_e64" "VOP3 (2 dwords)" "src0, vsrc1" "293",
+    valuRow 597 "v_add_nc_u32_e32" "VOP2" "src0, vsrc1" "240",
+    valuRow 753 "v_add_nc_u32_e64" "VOP3 (2 dwords)" "src0, vsrc1" "291",
+    valuRow 598 "v_sub_nc_u32_e32" "VOP2" "src0, vsrc1" "241",
+    valuRow 754 "v_sub_nc_u32_e64" "VOP3 (2 dwords)" "src0, vsrc1" "292",
+    valuRow 587 "v_and_b32_e32" "VOP2" "src0, vsrc1" "232",
+    valuRow 748 "v_and_b32_e64" "VOP3 (2 dwords)" "src0, vsrc1" "286",
+    valuRow 588 "v_or_b32_e32" "VOP2" "src0, vsrc1" "233",
+    valuRow 749 "v_or_b32_e64" "VOP3 (2 dwords)" "src0, vsrc1" "287",
+    valuRow 957 "v_mul_lo_u32" "VOP3 (2 dwords)" "src0, vsrc1" "394",
+    valuRow 584 "v_lshlrev_b32_e32" "VOP2" "src0, vsrc1" "229",
+    valuRow 745 "v_lshlrev_b32_e64" "VOP3 (2 dwords)" "src0, vsrc1" "283",
+    valuRow 585 "v_lshrrev_b32_e32" "VOP2" "src0, vsrc1" "230",
+    valuRow 746 "v_lshrrev_b32_e64" "VOP3 (2 dwords)" "src0, vsrc1" "284",
+    valuRow 586 "v_ashrrev_i32_e32" "VOP2" "src0, vsrc1" "231",
+    valuRow 747 "v_ashrrev_i32_e64" "VOP3 (2 dwords)" "src0, vsrc1" "285",
+    valuRow 577 "v_min_i32_e32" "VOP2" "src0, vsrc1" "225",
+    valuRow 738 "v_min_i32_e64" "VOP3 (2 dwords)" "src0, vsrc1" "279",
+    valuRow 578 "v_max_i32_e32" "VOP2" "src0, vsrc1" "226",
+    valuRow 739 "v_max_i32_e64" "VOP3 (2 dwords)" "src0, vsrc1" "280",
+    valuRow 579 "v_min_u32_e32" "VOP2" "src0, vsrc1" "227",
+    valuRow 740 "v_min_u32_e64" "VOP3 (2 dwords)" "src0, vsrc1" "281",
+    valuRow 580 "v_max_u32_e32" "VOP2" "src0, vsrc1" "228",
+    valuRow 741 "v_max_u32_e64" "VOP3 (2 dwords)" "src0, vsrc1" "282",
+    valuRow 338 "v_not_b32_e32" "VOP1" "src0" "29",
+    valuRow 665 "v_not_b32_e64" "VOP3 (2 dwords)" "src0" "254",
+    valuRow 619 "v_mov_b32_e64" "VOP3 (2 dwords)" "src0" "248",
+    valuRow 839 "v_or3_b32" "VOP3 (2 dwords)" "src0, src1, src2" "345",
+    valuRow 818 "v_xor3_b32" "VOP3 (2 dwords)" "src0, src1, src2" "325",
+    valuRow 838 "v_and_or_b32" "VOP3 (2 dwords)" "src0, src1, src2" "344",
+    valuRow 824 "v_lshl_add_u32" "VOP3 (2 dwords)" "src0, src1, src2" "331",
+    valuRow 825 "v_add_lshl_u32" "VOP3 (2 dwords)" "src0, src1, src2" "332",
+    valuRow 776 "v_bfe_u32" "VOP3 (2 dwords)" "src0, src1, src2" "300",
+    valuRow 850 "v_minmax_u32" "VOP3 (2 dwords)" "src0, src1, src2" "356",
+    valuRow 849 "v_maxmin_u32" "VOP3 (2 dwords)" "src0, src1, src2" "355",
+    valuRow 852 "v_minmax_i32" "VOP3 (2 dwords)" "src0, src1, src2" "358",
+    valuRow 851 "v_maxmin_i32" "VOP3 (2 dwords)" "src0, src1, src2" "357",
+    valuRow 790 "v_med3_u32" "VOP3 (2 dwords)" "src0, src1, src2" "311",
+    valuRow 789 "v_med3_i32" "VOP3 (2 dwords)" "src0, src1, src2" "310",
+    { cls := 1, mnemonic := "s_mov_b32", enc := "SOP1 (+ literal)",
+      encEv := [.rj "RjIsa/Exec/Families/Cdna5/Gen/Salu.lean" "2280"]
+      reads := "sS, or none for a constant", writes := "sD"
+      regsEv := [.rj "RjIsa/Exec/Families/Cdna5/Gen/Salu.lean" "27-37",
+        .rj "RjIsa/Logic/Cdna5/Auto/Salu.lean" "263-270"]
+      capture := .none, captureEv := evAlu, counter := none, counterEv := evAlu
+      writeback := .issue, writebackEv := evAlu, mem := .none, memEv := evAlu
+      order := .na, orderEv := evNoOrder, wait := none, waitEv := evNoWait
+      ends := false, endEv := evNoEnd },
+    { cls := 232, mnemonic := "s_mul_i32", enc := "SOP2 (+ literal)",
+      encEv := [.rj "RjIsa/Exec/Families/Cdna5/Gen/Salu.lean" "2443"]
+      reads := "sA, sB (or constants)", writes := "sD"
+      regsEv := [.rj "RjIsa/Exec/Families/Cdna5/Gen/Salu.lean" "1894-1904",
+        .rj "RjIsa/Logic/Cdna5/Auto/Salu.lean" "263-270"]
+      capture := .none, captureEv := evAlu, counter := none, counterEv := evAlu
+      writeback := .issue, writebackEv := evAlu, mem := .none, memEv := evAlu
+      order := .na, orderEv := evNoOrder, wait := none, waitEv := evNoWait
+      ends := false, endEv := evNoEnd } ]
 
 /-- The row of a class. -/
 def rowOf (cls : Nat) : Option Row := table.find? (·.cls == cls)
@@ -437,6 +496,8 @@ def rowOf (cls : Nat) : Option Row := table.find? (·.cls == cls)
 wait (`Check`). rocjitsu installs a target for each (`RjIsa/Exec/Families/Cdna5/Sctrl.lean:104,
 127-133`); `s_wait_alu` (144) is a no-op body there. -/
 def unknownWaitClasses : List Nat := [144, 145, 172, 174, 176, 177, 178, 179]
+
+set_option maxRecDepth 100000
 
 /-! ## Checks of the table against lean-rj-isa -/
 

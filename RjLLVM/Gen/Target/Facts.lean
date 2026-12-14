@@ -149,6 +149,41 @@ theorem vmov_ok {b : BitVec 64} {code : Array (BitVec 32)} {k n D : Nat} {a : Sr
     TI.Ok b code k (.vmov n D a) :=
   (instOk_unary hp hk hs hd hsz hf hkern hsalu mirrorU_mov hbody hdst ha).w
 
+/-- **A one-source VALU instruction** (`instOk_unary`): the second source `c` of `TI.vbin` is not
+read. -/
+theorem vun_ok {b : BitVec 64} {code : Array (BitVec 32)} {k n D : Nat} {op : VUn} {a c : SrcK}
+    {f : Cdna5.Form} {bd : WaveConfig → Cdna5.Inst → Body} {name : String} {dst oa : Operand.Cdna5.Opnd}
+    (hp : PlainAlu op.cls = true) (hk : k < code.size) (hs : code.size < 2 ^ 32)
+    (hd : DecAt code k (dOf op.cls code k n) n) (hsz : (dOf op.cls code k n).words.size = n)
+    (hf : Table.forms5 (dOf op.cls code k n).cls = some f) (hkern : f.kernel = .body bd)
+    (hsalu : f.isSalu = false)
+    (hbody : bd cfg (Step.Cdna5.instOfDecoded (dOf op.cls code k n)) =
+      Glue.Cdna5.executeUnary32 cfg name op.m (cfg).arithmeticFlags 0 dst { o := oa } 0xF 0xF)
+    (hdst : vgprOf? dst = some D) (ha : SrcIs oa a) :
+    TI.Ok b code k (.vbin (.un op) n D a c) :=
+  (instOk_unary hp hk hs hd hsz hf hkern hsalu op.mirror hbody hdst ha).w
+
+/-- **A SALU instruction without SCC write** (`instOk_salu`). -/
+theorem salu_ok {b : BitVec 64} {code : Array (BitVec 32)} {k n D : Nat} {op : SOp}
+    {a c : SrcK} {f : Cdna5.Form} {bd : WaveConfig → Cdna5.Inst → Body}
+    {sp : Exec.Cdna5.Salu.Spec} {ops : List Operand.Cdna5.Opnd}
+    (hp : PlainAlu op.cls = true) (hk : k < code.size) (hs : code.size < 2 ^ 32)
+    (hd : DecAt code k (dOf op.cls code k n) n) (hsz : (dOf op.cls code k n).words.size = n)
+    (hf : Table.forms5 (dOf op.cls code k n).cls = some f) (hkern : f.kernel = .body bd)
+    (hbody : bd cfg (Step.Cdna5.instOfDecoded (dOf op.cls code k n)) =
+      Glue.Cdna5.Scalar.runForm cfg sp ops)
+    (hx : (ops.any fun o => RjIsa.Operand.scalarPairCrossesRegion cfg o.ev) = false)
+    (hn : noTtmp (Step.Cdna5.instOfDecoded (dOf op.cls code k n)).dsts = true)
+    (hsh : shapeOf sp = some op.sh) (hmir : sp.mirror = op.m)
+    (ha : SSrc (Exec.Cdna5.Salu.opAt ops 0) a)
+    (hc : op.sh.twoSrc = true → SSrc (Exec.Cdna5.Salu.opAt ops 1) c)
+    (hdst : op.sh.dstOf ops = some D) :
+    TI.Ok b code k (.vbin (.s op) n D a c) := by
+  have h := instOk_salu (b := b) (K := op.K) hp hk hs hd hsz hf hkern hbody hx hn hsh hmir op.mirror ha hc
+    hdst (by rw [op.hasD]; rfl)
+  rw [op.hasScc] at h
+  exact h.w
+
 theorem vbin_ok {b : BitVec 64} {code : Array (BitVec 32)} {k n D : Nat} {op : VBin}
     {a c : SrcK} {f : Cdna5.Form} {bd : WaveConfig → Cdna5.Inst → Body} {name : String}
     {dst oa oc : Operand.Cdna5.Opnd}
@@ -160,7 +195,7 @@ theorem vbin_ok {b : BitVec 64} {code : Array (BitVec 32)} {k n D : Nat} {op : V
       Glue.Cdna5.executeBinary32 cfg name op.m (cfg).arithmeticFlags 0 dst { o := oa } { o := oc }
         0xF 0xF false)
     (hdst : vgprOf? dst = some D) (ha : SrcIs oa a) (hc : SrcIs oc c) :
-    TI.Ok b code k (.vbin op n D a c) :=
+    TI.Ok b code k (.vbin (.bin op) n D a c) :=
   (instOk_binary hp hk hs hd hsz hf hkern hsalu op.mirror hbody hdst ha hc).w
 
 theorem vtern_ok {b : BitVec 64} {code : Array (BitVec 32)} {k n D : Nat} {op : VTern}
@@ -311,6 +346,47 @@ macro "tgt_fact_vmov" : tactic => `(tactic| (
   case hdst => rfl
   case ha => tgt_src))
 
+/-- The fact of one one-source VALU instruction. -/
+macro "tgt_fact_vun" : tactic => `(tactic| (
+  refine vun_ok (f := ?f) (bd := ?bd) (name := ?name) (dst := ?dst) (oa := ?oa) ?hp ?hk ?hs ?hd
+    ?hsz ?hf ?hkern ?hsalu ?hbody ?hdst ?ha
+  case hp => decide
+  case hk => decide
+  case hs => decide
+  case hd => tgt_dec
+  case hsz => rfl
+  case hf => rfl
+  case hkern => rfl
+  case hsalu => rfl
+  case hbody => body_rfl
+  case hdst => rfl
+  case ha => tgt_src))
+
+/-- A source operand of a SALU instruction: an SGPR (`ssrcOf?`), or a constant. -/
+macro "tgt_ssrc" : tactic => `(tactic| first
+  | (refine sSrc_sgpr ?_; decide +kernel)
+  | (refine sSrc_const ?_; intro _; rfl))
+
+/-- The fact of one SALU instruction. -/
+macro "tgt_fact_salu" : tactic => `(tactic| (
+  refine salu_ok (f := ?f) (bd := ?bd) (sp := ?sp) (ops := ?ops) ?hp ?hk ?hs ?hd ?hsz ?hf ?hkern
+    ?hbody ?hx ?hn ?hsh ?hmir ?ha ?hc ?hdst
+  case hp => decide
+  case hk => decide
+  case hs => decide
+  case hd => tgt_dec
+  case hsz => rfl
+  case hf => rfl
+  case hkern => rfl
+  case hbody => rfl
+  case hx => decide
+  case hn => decide
+  case hsh => decide
+  case hmir => rfl
+  case ha => tgt_ssrc
+  case hc => first | (intro _; tgt_ssrc) | (intro h; exact absurd h (by decide))
+  case hdst => decide))
+
 /-- The fact of one two-source VALU instruction. -/
 macro "tgt_fact_vbin" : tactic => `(tactic| (
   refine vbin_ok (f := ?f) (bd := ?bd) (name := ?name) (dst := ?dst) (oa := ?oa) (oc := ?oc)
@@ -400,7 +476,14 @@ elab "tgt_fact" : tactic => do
   | some ``TI.nop => evalTactic (← `(tactic| tgt_fact_nop))
   | some ``TI.smov => evalTactic (← `(tactic| tgt_fact_smov))
   | some ``TI.vmov => evalTactic (← `(tactic| tgt_fact_vmov))
-  | some ``TI.vbin => evalTactic (← `(tactic| tgt_fact_vbin))
+  | some ``TI.vbin =>
+    -- The operation (`VOp`) selects the lemma.
+    let op ← Lean.Meta.whnf args[3]!.getAppArgs[0]!
+    match op.getAppFn.constName? with
+    | some ``VOp.bin => evalTactic (← `(tactic| tgt_fact_vbin))
+    | some ``VOp.un => evalTactic (← `(tactic| tgt_fact_vun))
+    | some ``VOp.s => evalTactic (← `(tactic| tgt_fact_salu))
+    | _ => throwError "tgt_fact: the operation of `TI.vbin` is not a constructor of `VOp`"
   | some ``TI.vtern => evalTactic (← `(tactic| tgt_fact_vtern))
   | some ``TI.lload => evalTactic (← `(tactic| tgt_fact_lload))
   | some ``TI.lstore => evalTactic (← `(tactic| tgt_fact_lstore))

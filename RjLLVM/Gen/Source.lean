@@ -33,15 +33,22 @@ theorem retType_void {D : Definition} {argTys : List LlvmType}
     (h : D.prototype.type = .function .void argTys false) : D.retType? = some .void := by
   simp [Definition.retType?, h]
 
+/-- **The definedness obligations hold** (`srcAnalyzeX`): every obligation holds in the
+environment of every work-item. -/
+def OblsHold (obls : List Obl) (bufs : Nat → Fin 32 → BitVec 32) (args : Nat → BitVec 32) :
+    Prop :=
+  ∀ l : Fin 32, ∀ o ∈ obls, o.holds (laneEnv bufs args l) = true
+
 /-- **One work-item.** Work-item `l`, started from the memory whose `out` words are `w` (with
-`w l` as at the launch), halts and leaves word `l` of `out` set to `outWords sp bufs args l`. -/
-theorem lane_detHalts {D : Definition} {dl : DataLayout} {sp : EWSpec}
-    (h : srcAnalyze D dl = some sp) {bases : Nat → BitVec 64} (hB : SrcBases sp bases)
-    (bufs : Nat → Fin 32 → BitVec 32) (args : Nat → BitVec 32) (w : Fin 32 → BitVec 32)
-    (l : Fin 32) (hw : w l = bufs sp.out l) :
+`w l` as at the launch), halts and leaves word `l` of `out` set to `outWords sp bufs args l`,
+if the obligations of the analysis hold. -/
+theorem lane_detHaltsX {D : Definition} {dl : DataLayout} {sp : EWSpec} {obls : List Obl}
+    (h : srcAnalyzeX D dl = some (sp, obls)) {bases : Nat → BitVec 64} (hB : SrcBases sp bases)
+    (bufs : Nat → Fin 32 → BitVec 32) (args : Nat → BitVec 32) (hobl : OblsHold obls bufs args)
+    (w : Fin 32 → BitVec 32) (l : Fin 32) (hw : w l = bufs sp.out l) :
     DetHalts .void (memD sp bases bufs (bufOf (setW w l (outWords sp bufs args l))))
       (laneCall D dl sp bases bufs args (bufOf w) l.val) := by
-  obtain ⟨hA, argTys, bid, code, tid, ss, hS⟩ := analyzed h
+  obtain ⟨hA, argTys, bid, code, tid, ss, hS, hobls⟩ := analyzedX h
   obtain ⟨st, fr, hc, hL, hctx⟩ := entry hA hS hB bufs args (bufOf w) l
   have hout : isPtrAt sp.params sp.out = true := by
     have := hA.wf
@@ -53,7 +60,16 @@ theorem lane_detHalts {D : Definition} {dl : DataLayout} {sp : EWSpec}
     exact memOf_wf hB hout _
   rw [hc]
   exact run_detHalts (args := args) hA.phi hA.nr (retType_void hS.1) (DlFacts.of hA.dl) hB hw ss _
-    none st fr hS.2.2.2.2.2 hL hctx hwf
+    none st fr hS.2.2.2.2.2 (fun o ho => hobl l o (hobls ▸ ho)) hL hctx hwf
+
+/-- **One work-item** (`lane_detHaltsX` without obligations). -/
+theorem lane_detHalts {D : Definition} {dl : DataLayout} {sp : EWSpec}
+    (h : srcAnalyze D dl = some sp) {bases : Nat → BitVec 64} (hB : SrcBases sp bases)
+    (bufs : Nat → Fin 32 → BitVec 32) (args : Nat → BitVec 32) (w : Fin 32 → BitVec 32)
+    (l : Fin 32) (hw : w l = bufs sp.out l) :
+    DetHalts .void (memD sp bases bufs (bufOf (setW w l (outWords sp bufs args l))))
+      (laneCall D dl sp bases bufs args (bufOf w) l.val) :=
+  lane_detHaltsX (srcAnalyze_X h) hB bufs args (fun _ _ ho => by cases ho) w l hw
 
 /-! ## The kernel -/
 
@@ -67,9 +83,9 @@ inductive SeqRun (D : Definition) (dl : DataLayout) (sp : EWSpec) (bases : Nat �
       DetHalts .void (memD sp bases bufs b₁) (laneCall D dl sp bases bufs args b i) →
       SeqRun D dl sp bases bufs args is b₁ b₂ → SeqRun D dl sp bases bufs args (i :: is) b b₂
 
-theorem seqRun_of {D : Definition} {dl : DataLayout} {sp : EWSpec}
-    (h : srcAnalyze D dl = some sp) {bases : Nat → BitVec 64} (hB : SrcBases sp bases)
-    (bufs : Nat → Fin 32 → BitVec 32) (args : Nat → BitVec 32) :
+theorem seqRun_of {D : Definition} {dl : DataLayout} {sp : EWSpec} {obls : List Obl}
+    (h : srcAnalyzeX D dl = some (sp, obls)) {bases : Nat → BitVec 64} (hB : SrcBases sp bases)
+    (bufs : Nat → Fin 32 → BitVec 32) (args : Nat → BitVec 32) (hobl : OblsHold obls bufs args) :
     ∀ (is : List Nat) (w : Fin 32 → BitVec 32), (∀ i ∈ is, i < 32) → is.Nodup →
       (∀ j : Fin 32, j.val ∈ is → w j = bufs sp.out j) →
       SeqRun D dl sp bases bufs args is (bufOf w)
@@ -78,8 +94,8 @@ theorem seqRun_of {D : Definition} {dl : DataLayout} {sp : EWSpec}
   | i :: is, w, hlt, hnd, hw => by
     have hi : i < 32 := hlt i List.mem_cons_self
     have hnd' := List.nodup_cons.1 hnd
-    have hl := lane_detHalts h hB bufs args w ⟨i, hi⟩ (hw _ List.mem_cons_self)
-    have ih := seqRun_of h hB bufs args is (setW w ⟨i, hi⟩ (outWords sp bufs args ⟨i, hi⟩))
+    have hl := lane_detHaltsX h hB bufs args hobl w ⟨i, hi⟩ (hw _ List.mem_cons_self)
+    have ih := seqRun_of h hB bufs args hobl is (setW w ⟨i, hi⟩ (outWords sp bufs args ⟨i, hi⟩))
       (fun j hj => hlt j (List.mem_cons_of_mem _ hj)) hnd'.2 (fun j hj => by
         have hne : j ≠ ⟨i, hi⟩ := fun he => hnd'.1 (by subst he; exact hj)
         simp only [setW, hne, ite_false]
@@ -97,17 +113,19 @@ theorem seqRun_of {D : Definition} {dl : DataLayout} {sp : EWSpec}
     rw [heq] at ih
     exact .cons hl ih
 
-/-- **The kernel's source semantics** (`ew_kernel_source`). For a definition that `srcAnalyze`
-maps to `sp`, bases with the contract `SrcBases`, any launch content `bufs` of the pointer
-parameters (`out` included) and any `i32` arguments `args`: for every order of the 32
+/-- **The kernel's source semantics with obligations** (`ew_kernel_sourceX`). For a definition
+that `srcAnalyzeX` maps to `(sp, obls)`, bases with the contract `SrcBases`, any launch content
+`bufs` of the pointer parameters (`out` included) and any `i32` arguments `args` on which every
+obligation holds in every work-item (`OblsHold`; else the LLVM function computes poison and the
+kernel is undefined): for every order of the 32
 work-items, the sequential run, each work-item's call its only behaviour, ends with
 `out = bufOf (outWords sp bufs args)`; the other buffers keep `bufOf (bufs k)` (`SeqRun`). -/
-theorem ew_kernel_source {D : Definition} {dl : DataLayout} {sp : EWSpec}
-    (h : srcAnalyze D dl = some sp) {bases : Nat → BitVec 64} (hB : SrcBases sp bases)
-    (bufs : Nat → Fin 32 → BitVec 32) (args : Nat → BitVec 32) (order : List Nat)
-    (hperm : order.Perm (List.range 32)) :
+theorem ew_kernel_sourceX {D : Definition} {dl : DataLayout} {sp : EWSpec} {obls : List Obl}
+    (h : srcAnalyzeX D dl = some (sp, obls)) {bases : Nat → BitVec 64} (hB : SrcBases sp bases)
+    (bufs : Nat → Fin 32 → BitVec 32) (args : Nat → BitVec 32) (hobl : OblsHold obls bufs args)
+    (order : List Nat) (hperm : order.Perm (List.range 32)) :
     SeqRun D dl sp bases bufs args order (bufOf (bufs sp.out)) (bufOf (outWords sp bufs args)) := by
-  have hr := seqRun_of h hB bufs args order (bufs sp.out)
+  have hr := seqRun_of h hB bufs args hobl order (bufs sp.out)
     (fun i hi => List.mem_range.1 (hperm.subset hi)) (hperm.nodup_iff.2 List.nodup_range)
     (fun _ _ => rfl)
   have heq : (fun j : Fin 32 => if j.val ∈ order then outWords sp bufs args j
@@ -116,6 +134,15 @@ theorem ew_kernel_source {D : Definition} {dl : DataLayout} {sp : EWSpec}
     rw [ite_eq_left (hperm.mem_iff.2 (List.mem_range.2 j.isLt))]
   rw [heq] at hr
   exact hr
+
+/-- **The kernel's source semantics** for a definition that `srcAnalyze` accepts (no
+obligations): `ew_kernel_sourceX` for every input. -/
+theorem ew_kernel_source {D : Definition} {dl : DataLayout} {sp : EWSpec}
+    (h : srcAnalyze D dl = some sp) {bases : Nat → BitVec 64} (hB : SrcBases sp bases)
+    (bufs : Nat → Fin 32 → BitVec 32) (args : Nat → BitVec 32) (order : List Nat)
+    (hperm : order.Perm (List.range 32)) :
+    SeqRun D dl sp bases bufs args order (bufOf (bufs sp.out)) (bufOf (outWords sp bufs args)) :=
+  ew_kernel_sourceX (srcAnalyze_X h) hB bufs args (fun _ _ ho => by cases ho) order hperm
 
 /-- The conclusion of `ew_kernel_source` for `D`, `dl`, `sp`: the form of a kernel's source
 theorem in a certificate (`RjLLVM.Gen.Source.Examples`). -/

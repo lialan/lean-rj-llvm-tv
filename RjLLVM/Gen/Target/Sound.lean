@@ -55,17 +55,18 @@ def tgtEnv (ps : List Param) (M : Bytes) (s : WaveState cfg) (l : Nat) : Env whe
 /-! ## The relation -/
 
 /-- The value `v` of an SGPR meets its abstract value. -/
-def SVOk (M : Bytes) (s0 : WaveState cfg) : SV → BitVec 32 → Prop
+def SVOk (ps : List Param) (M : Bytes) (s0 : WaveState cfg) : SV → BitVec 32 → Prop
   | .kLo, v => v = s0.readCell (.sgpr 0)
   | .kHi, v => v = s0.readCell (.sgpr 1)
   | .karg o, v => v = wordOf M ((kernAddr s0).toNat + o)
+  | .val e, v => ∀ l < 32, v = e.eval (tgtEnv ps M s0 l)
   | .unk, _ => True
 
 /-- The wave `t` and bytes `Mt` meet the abstract state `A` (entry wave `s0`, entry bytes `M`). -/
 structure Rel (ps : List Param) (M : Bytes) (s0 : WaveState cfg) (A : AState) (t : WaveState cfg)
     (Mt : Bytes) : Prop where
   exec : execOf t = execOf s0
-  sg : ∀ j, SVOk M s0 (A.sg j) (t.readCell (.sgpr j))
+  sg : ∀ j, SVOk ps M s0 (A.sg j) (t.readCell (.sgpr j))
   vg : ∀ r e, A.vg r = some e → ∀ l < 32, t.readCell (.vgpr r l) = e.eval (tgtEnv ps M s0 l)
   mem0 : A.out = none → Mt = M
   mem1 : ∀ p e, A.out = some (p, e) → ∃ (a : Nat → Nat) (byte : Nat → Nat → BitVec 8),
@@ -179,7 +180,7 @@ theorem laneAddr_ptr {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {A : ASt
   have hS := hR.sg S
   have hS1 := hR.sg (S + 1)
   have hv : t.readCell (.vgpr V l) = BitVec.ofNat 32 l := hR.vg V .lane hV l hl
-  rcases e1 : A.sg S with _ | _ | o | _ <;> rcases e2 : A.sg (S + 1) with _ | _ | o' | _ <;>
+  rcases e1 : A.sg S with _ | _ | o | _ | _ <;> rcases e2 : A.sg (S + 1) with _ | _ | o' | _ | _ <;>
     simp [ptrAt, e1, e2] at hp
   obtain ⟨rfl, hp⟩ := hp
   have hk := paramAt_spec hp
@@ -199,6 +200,21 @@ theorem laneAddr_ptr {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {A : ASt
 
 /-! ## Sources -/
 
+theorem sgExpr_eval {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {A : AState}
+    {t : WaveState cfg} {Mt : Bytes} (hR : Rel ps M s0 A t Mt) {j : Nat} {e : LExpr}
+    (h : sgExpr ps (A.sg j) = some e) {l : Nat} (hl : l < 32) :
+    t.readCell (.sgpr j) = e.eval (tgtEnv ps M s0 l) := by
+  have hj := hR.sg j
+  rcases e1 : A.sg j with _ | _ | o | e' | _ <;> simp [sgExpr, e1] at h
+  · obtain ⟨i, hi, rfl⟩ := h
+    rw [e1] at hj
+    simp only [SVOk] at hj
+    rw [hj]
+    simp only [LExpr.eval, tgtEnv, paramAt_spec hi]
+  · subst h
+    rw [e1] at hj
+    exact hj l hl
+
 theorem srcV_eval {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {A : AState}
     {t : WaveState cfg} {Mt : Bytes} (hR : Rel ps M s0 A t Mt) {a : SrcK} {e : LExpr}
     (h : srcExpr ps A a = some e) {l : Nat} (hl : l < 32) :
@@ -206,18 +222,28 @@ theorem srcV_eval {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {A : AState
   cases a with
   | vgpr r => exact hR.vg r e h l hl
   | sgpr j =>
-    have hj := hR.sg j
-    rcases e1 : A.sg j with _ | _ | o | _ <;> simp [srcExpr, e1] at h
-    obtain ⟨i, hi, rfl⟩ := h
-    rw [e1] at hj
-    simp only [SVOk] at hj
-    rw [srcV_sgpr, hj]
-    simp only [LExpr.eval, tgtEnv, paramAt_spec hi]
+    rw [srcV_sgpr]
+    exact sgExpr_eval hR h hl
   | const v =>
     simp only [srcExpr, Option.some.injEq] at h
     subst h
     simp [LExpr.eval]
   | execLo => simp [srcExpr] at h
+
+theorem ssrcV_eval {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {A : AState}
+    {t : WaveState cfg} {Mt : Bytes} (hR : Rel ps M s0 A t Mt) {a : SrcK} {e : LExpr}
+    (h : ssrcExpr ps A a = some e) {l : Nat} (hl : l < 32) :
+    srcV t a 0 = e.eval (tgtEnv ps M s0 l) := by
+  cases a with
+  | vgpr r => simp [ssrcExpr] at h
+  | sgpr j =>
+    rw [srcV_sgpr]
+    exact sgExpr_eval hR h hl
+  | const v =>
+    simp only [ssrcExpr, Option.some.injEq] at h
+    subst h
+    simp [LExpr.eval]
+  | execLo => simp [ssrcExpr] at h
 
 /-! ## The waves after the steps -/
 
@@ -285,7 +311,7 @@ theorem rel_sload {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {A : AState
   refine ⟨?_, fun j => ?_, fun r e he l hl => ?_, hR.mem0, hR.mem1⟩
   · rw [execOf_post' n (plainW_loadW M _ hinb), hR.exec]
   · rw [readCell_issuePost_eq _ _ _ (by simp) (by simp), RjLLVM.Add3Kernel.cellAfter_loadW_sgpr]
-    show SVOk M s0 (if D ≤ j ∧ j < D + cnt then _ else _) _
+    show SVOk ps M s0 (if D ≤ j ∧ j < D + cnt then _ else _) _
     by_cases hj : D ≤ j ∧ j < D + cnt
     · have hinbj : (Cell.sgpr j).InBounds cfg := RjLLVM.Add3Kernel.sgpr_inb (by omega)
       simp only [hj, hinbj, and_self, ↓reduceIte, SVOk, hA, Nat.add_assoc]
@@ -309,7 +335,7 @@ theorem rel_smov {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {A : AState}
   · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp)]
     have hiD : (Cell.sgpr D).InBounds cfg := RjLLVM.Add3Kernel.sgpr_inb (by omega)
     have hiD1 : (Cell.sgpr (D + 1)).InBounds cfg := RjLLVM.Add3Kernel.sgpr_inb (by omega)
-    show SVOk M s0 (if j = D then _ else if j = D + 1 then _ else _) _
+    show SVOk ps M s0 (if j = D then _ else if j = D + 1 then _ else _) _
     simp only [movW, cellAfter_cons_word, cellAfter_nil, Cell.sgpr.injEq]
     by_cases h1 : j = D + 1
     · subst h1
@@ -323,6 +349,35 @@ theorem rel_smov {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {A : AState}
         exact hR.sg j
   · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp)]
     simp only [movW, cellAfter_cons_word, cellAfter_nil]
+    simp only [reduceCtorEq, false_and, ite_false]
+    exact hR.vg r e he l hl
+
+/-- A SALU write of `op` into `sD`. -/
+theorem rel_salu {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {A : AState}
+    {t : WaveState cfg} {Mt : Bytes} (hR : Rel ps M s0 A t Mt) {op : SOp} {D n : Nat}
+    (hD : D ≤ 101) {a c : SrcK} {ea ec : LExpr} (ha : ssrcExpr ps A a = some ea)
+    (hc : ssrcExpr ps A c = some ec) :
+    Rel ps M s0 { A with sg := fun j => if j = D then .val (op.expr ea ec) else A.sg j }
+      (postW t (wSalu (some D) false op.K a c t) n none) Mt := by
+  have hw : wSalu (some D) false op.K a c t =
+      [.word (.sgpr D) (op.K (srcV t a 0) (srcV t c 0) (sccOf t)).1] := by
+    simp [wSalu, sWrites]
+  have hp := plain_wSalu (d := some D) (by simpa using hD) false op.K a c t
+  refine ⟨?_, fun j => ?_, fun r e he l hl => ?_, hR.mem0, hR.mem1⟩
+  · rw [RjLLVM.Fill.execOf_postW' t n none hp, hR.exec]
+  · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp), hw]
+    have hiD : (Cell.sgpr D).InBounds cfg := RjLLVM.Add3Kernel.sgpr_inb (by omega)
+    show SVOk ps M s0 (if j = D then _ else _) _
+    simp only [cellAfter_cons_word, cellAfter_nil, Cell.sgpr.injEq]
+    by_cases h0 : j = D
+    · subst j
+      simp only [hiD, and_self, ↓reduceIte, SVOk]
+      intro l hl
+      rw [SOp.eval_expr op ea ec _ (sccOf t), ssrcV_eval hR ha hl, ssrcV_eval hR hc hl]
+    · simp only [h0, Ne.symm h0, false_and, ↓reduceIte]
+      exact hR.sg j
+  · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp), hw]
+    simp only [cellAfter_cons_word, cellAfter_nil]
     simp only [reduceCtorEq, false_and, ite_false]
     exact hR.vg r e he l hl
 
@@ -361,13 +416,28 @@ theorem step_le {ps : List Param} {i : TI} {A A' : AState} (h : A.step ps i = so
       exact le_setV _ _ _
     · cases h
   | vbin op n D a c =>
-    simp only [AState.step] at h
-    split at h
-    · split at h
+    cases op with
+    | un op =>
+      simp only [AState.step] at h
+      split at h
       · obtain ⟨e, -, rfl⟩ := Option.map_eq_some_iff.mp h
         exact le_setV _ _ _
       · cases h
-    · cases h
+    | s op =>
+      simp only [AState.step] at h
+      split at h
+      · split at h
+        · cases h; exact ⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩
+        · cases h
+      · cases h
+    | bin op =>
+      simp only [AState.step] at h
+      split at h
+      · split at h
+        · obtain ⟨e, -, rfl⟩ := Option.map_eq_some_iff.mp h
+          exact le_setV _ _ _
+        · cases h
+      · cases h
   | vtern op n D a c e =>
     simp only [AState.step] at h
     split at h
@@ -453,16 +523,38 @@ theorem step_sound {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {L : Layou
       exact ⟨trivial, rel_vW hR hex hD (fun l hl => srcV_eval hR he hl) n none⟩
     · cases h
   | vbin op n D a c =>
-    simp only [AState.step] at h
-    split at h
-    · rename_i hD
+    cases op with
+    | un op =>
+      simp only [AState.step] at h
       split at h
-      · rename_i ea ec ha hc
+      · rename_i hD
         obtain ⟨e, he, rfl⟩ := Option.map_eq_some_iff.mp h
+        dsimp only [TI.wave, TI.mem, VOp.W]
         refine ⟨trivial, rel_vW hR hex hD (fun l hl => ?_) n none⟩
-        rw [VBin.eval_expr he, srcV_eval hR ha hl, srcV_eval hR hc hl]
+        rw [VUn.eval_expr, srcV_eval hR he hl]
       · cases h
-    · cases h
+    | s op =>
+      simp only [AState.step] at h
+      split at h
+      · rename_i hD
+        split at h
+        · rename_i ea ec ha hc
+          cases h
+          exact ⟨trivial, rel_salu hR hD ha hc⟩
+        · cases h
+      · cases h
+    | bin op =>
+      simp only [AState.step] at h
+      split at h
+      · rename_i hD
+        split at h
+        · rename_i ea ec ha hc
+          obtain ⟨e, he, rfl⟩ := Option.map_eq_some_iff.mp h
+          dsimp only [TI.wave, TI.mem, VOp.W]
+          refine ⟨trivial, rel_vW hR hex hD (fun l hl => ?_) n none⟩
+          rw [VBin.eval_expr he, srcV_eval hR ha hl, srcV_eval hR hc hl]
+        · cases h
+      · cases h
   | vtern op n D a c e =>
     simp only [AState.step] at h
     split at h

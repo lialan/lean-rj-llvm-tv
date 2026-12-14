@@ -33,11 +33,41 @@ theorem isWid_eq {f : RawId} (h : isWid f = true) : f = widName := by
   | name s => simp only [isWid] at h; rw [eq_of_strEq h]; rfl
   | anonymous _ => cases h
 
+theorem isAbs_eq {f : RawId} (h : isAbs f = true) : f = absName := by
+  cases f with
+  | name s => simp only [isAbs] at h; rw [eq_of_strEq h]; rfl
+  | anonymous _ => cases h
+
+theorem MM.ofId_sound {f : RawId} {k : MM} (h : MM.ofId f = some k) : f = .name k.name := by
+  cases f with
+  | name s =>
+    simp only [MM.ofId] at h
+    split at h
+    · cases h; rename_i hs; rw [eq_of_strEq hs]; rfl
+    split at h
+    · cases h; rename_i hs; rw [eq_of_strEq hs]; rfl
+    split at h
+    · cases h; rename_i hs; rw [eq_of_strEq hs]; rfl
+    split at h
+    · cases h; rename_i hs; rw [eq_of_strEq hs]; rfl
+    cases h
+  | anonymous _ => cases h
+
 theorem decode_sound {x : InstructionId × Instruction} {s : SInstr} (h : decode x = some s) :
     s.enc = x := by
   unfold decode at h
   split at h
   · split at h <;> cases h; rename_i hw; rw [isWid_eq hw]; rfl
+  · split at h
+    · rename_i k a' b' h1 h2 h3
+      cases h; simp [SInstr.enc, decodeOpnd_sound h2, decodeOpnd_sound h3, MM.ofId_sound h1]
+    · cases h
+  · split at h
+    · rename_i hf
+      cases hv' : decodeOpnd _ with
+      | none => rw [hv'] at h; cases h
+      | some o => rw [hv'] at h; cases h; simp [SInstr.enc, decodeOpnd_sound hv', isAbs_eq hf]
+    · cases h
   · split at h <;> cases h; rfl
   · cases h; rfl
   · cases h; rfl
@@ -89,6 +119,11 @@ theorem absStep_some {Γ : Ctx} {x : Nat × LExpr} {s : SInstr} {Γ' : Ctx} {st'
       · cases h
     · cases h
   | store => simp [absStep] at h
+  | mm _ _ _ _ _ _ _ | abs _ _ _ _ _ _ =>
+    simp only [absStep] at h
+    split at h
+    · cases h; rfl
+    · cases h
 
 theorem absRun_some : ∀ (ss : List SInstr) (Γ : Ctx) (x : Nat × LExpr) (r : Stored),
     absRun Γ (some x) ss = some r → r = some x
@@ -268,6 +303,27 @@ theorem ncf_wid {st : MachineState} {fr : CallFrame} {rest : Code} {dst : RawId}
   simp [Config.nextChoiceFree, hf, hc, SInstr.enc, hphi, Instruction.choiceFreeSyn,
     callArgsChoiceFree, bundlesChoiceFree, freezeChoiceFree, h1, h2]
 
+theorem ncf_mm {st : MachineState} {fr : CallFrame} {rest : Code} {dst : RawId} {k : MM}
+    {fmf : FastMathFlags} {a b : Opnd} {nr : Bool} {site : CallSiteInfo}
+    (hf : st.frames = [fr]) (hc : fr.remainingCode = (SInstr.mm dst k fmf a b nr site).enc :: rest)
+    (hphi : fr.defn.phisChoiceFree = true) : (Config.running st).nextChoiceFree = true := by
+  have h1 : isAllocLibcall (RawId.toString (.name k.name)) = false := by cases k <;> decide
+  have h2 : strHasPrefix (RawId.toString (.name k.name)) "llvm.speculative.load" = false := by
+    cases k <;> decide
+  cases a <;> cases b <;>
+  simp [Config.nextChoiceFree, hf, hc, SInstr.enc, hphi, Instruction.choiceFreeSyn,
+    callArgsChoiceFree, bundlesChoiceFree, freezeChoiceFree, h1, h2, Opnd.exp, Exp.choiceFree]
+
+theorem ncf_abs {st : MachineState} {fr : CallFrame} {rest : Code} {dst : RawId}
+    {fmf : FastMathFlags} {a : Opnd} {p : Bool} {nr : Bool} {site : CallSiteInfo}
+    (hf : st.frames = [fr]) (hc : fr.remainingCode = (SInstr.abs dst fmf a p nr site).enc :: rest)
+    (hphi : fr.defn.phisChoiceFree = true) : (Config.running st).nextChoiceFree = true := by
+  have h1 : isAllocLibcall (RawId.toString absName) = false := by decide
+  have h2 : strHasPrefix (RawId.toString absName) "llvm.speculative.load" = false := by decide
+  cases a <;>
+  simp [Config.nextChoiceFree, hf, hc, SInstr.enc, hphi, Instruction.choiceFreeSyn,
+    callArgsChoiceFree, bundlesChoiceFree, freezeChoiceFree, h1, h2, Opnd.exp, Exp.choiceFree]
+
 theorem bindWildcard_concrete (m : MemoryState) (k a : Nat) :
     m.bindWildcard (.concrete k) a = m := by
   rcases m with ⟨⟩; rfl
@@ -323,11 +379,12 @@ theorem run_detHalts {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : N
     (hw : w l = bufs sp.out l) :
     ∀ (ss : List SInstr) (Γ : Ctx) (stored : Stored) (st : MachineState) (fr : CallFrame),
       absRun Γ stored ss = some (some (sp.out, sp.expr)) →
+      (∀ o ∈ absObl Γ stored ss, o.holds (laneEnv bufs args l) = true) →
       LaneSt D dl l.val st fr ss (memAt sp bases bufs args w l stored) →
       CtxOk sp.params (laneEnv bufs args l) bases l.val Γ fr.registers →
       Config.WellFormed (.running st) →
       DetHalts .void (memAt sp bases bufs args w l (some (sp.out, sp.expr))) (.running st)
-  | [], Γ, stored, st, fr, hrun, hS, hΓ, hwf => by
+  | [], Γ, stored, st, fr, hrun, _, hS, hΓ, hwf => by
     simp only [absRun, Option.some.injEq] at hrun
     subst hrun
     have hiff := Step.retVoid_top_iff (tid := fr.terminator.1) hS.frames
@@ -336,13 +393,18 @@ theorem run_detHalts {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : N
     refine detHalts_next hiff hwf fun _ => ?_
     rw [hS.allocas, freeAllocaList, hS.mem]
     exact .halted
-  | s :: ss, Γ, stored, st, fr, hrun, hS, hΓ, hwf => by
+  | s :: ss, Γ, stored, st, fr, hrun, hobl, hS, hΓ, hwf => by
     simp only [absRun] at hrun
     cases hs : absStep Γ stored s with
     | none => rw [hs] at hrun; cases hrun
     | some p =>
     obtain ⟨Γ', st'⟩ := p
     rw [hs] at hrun
+    have hobl' : (∀ o ∈ oblOf Γ s, o.holds (laneEnv bufs args l) = true) ∧
+        ∀ o ∈ absObl Γ' st' ss, o.holds (laneEnv bufs args l) = true := by
+      simp only [absObl, hs] at hobl
+      exact ⟨fun o ho => hobl o (List.mem_append_left _ ho),
+        fun o ho => hobl o (List.mem_append_right _ ho)⟩
     have hphi' : fr.defn.phisChoiceFree = true := by rw [hS.defn]; exact hphi
     cases s with
     | wid dst fmf nr site =>
@@ -352,7 +414,7 @@ theorem run_detHalts {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : N
         rw [exec_wid o hS.frames hS.code hS.allocas hS.fns hS.decls (by rw [hS.cfg]; rfl)
           (by omega)]
         exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
-      exact run_detHalts hphi hnr hret hdl hB hw ss _ stored _ _ hrun (hS.step _ hS.mem)
+      exact run_detHalts hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2 (hS.step _ hS.mem)
         (by rw [advance_regs]; exact hΓ.cons dst (.val .lane) trivial) hwf'
     | ext dst op src =>
       simp only [absStep] at hs
@@ -365,7 +427,7 @@ theorem run_detHalts {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : N
         have hiff := Step.conversionOp_leaf_iff hS.frames hS.code (leaf_reg (hΓ.get src _ hsrc))
           (fun o => conv_ok _ _ _ op hop l.val l.isLt o)
         refine detHalts_next hiff hwf fun hwf' => ?_
-        exact run_detHalts hphi hnr hret hdl hB hw ss _ stored _ _ hrun (hS.step _ hS.mem)
+        exact run_detHalts hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2 (hS.step _ hS.mem)
           (by rw [advance_regs]; exact hΓ.cons dst .idx trivial) hwf'
       · cases hs
     | gep dst flags bt p it i =>
@@ -392,13 +454,13 @@ theorem run_detHalts {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : N
               rw [exec_gep o hS.frames hS.code (hΓ.get p _ hp) (hΓ.get i _ hi)
                 (hgep 64 _ (can64 flags l.val))]
               exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
-            exact run_detHalts hphi hnr hret hdl hB hw ss _ stored _ _ hrun (hS.step _ hS.mem)
+            exact run_detHalts hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2 (hS.step _ hS.mem)
               (by rw [advance_regs]; exact hΓ.cons dst (.slot k) hk) hwf'
           · refine detHalts_exec (ncf_gep hS.frames hS.code hphi') (fun o => by
               rw [exec_gep o hS.frames hS.code (hΓ.get p _ hp) (hΓ.get i _ hi)
                 (hgep 32 _ (can32 flags l.val l.isLt))]
               exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
-            exact run_detHalts hphi hnr hret hdl hB hw ss _ stored _ _ hrun (hS.step _ hS.mem)
+            exact run_detHalts hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2 (hS.step _ hS.mem)
               (by rw [advance_regs]; exact hΓ.cons dst (.slot k) hk) hwf'
         · cases hs
       · cases hs
@@ -420,7 +482,7 @@ theorem run_detHalts {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : N
             read_at sp bases bufs w l hw k]
           exact bytesToValue_int_concrete _ _ _ 32 _ o hdl.bits32 (by decide)
             (getLogicalBit_valBytes hdl _)
-        · exact run_detHalts hphi hnr hret hdl hB hw ss _ none _ _ hrun
+        · exact run_detHalts hphi hnr hret hdl hB hw ss _ none _ _ hrun hobl'.2
             (hS.step _ (by rw [hS.mem]; exact bindWildcard_concrete _ _ _))
             (by rw [advance_regs]; exact hΓ.cons dst (.val (.buf k)) trivial) hwf'
       · cases hs
@@ -435,14 +497,15 @@ theorem run_detHalts {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : N
           have hiff := Step.intBinaryOp_leaf_iff hS.frames hS.code (absOpnd_leaf hΓ ha)
             (absOpnd_leaf hΓ hb)
           have hbin := bin_ok op ea eb e b (laneEnv bufs args l) he
-            (shift_eval hb (laneEnv bufs args l))
+            (shift_eval hb (laneEnv bufs args l)) (fun hn => hobl'.1 (.bin op ea eb)
+              (by simp [oblOf, ha, hb, hn]))
           have hlift : liftBinaryPure (LlvmType.int 32).scalarType
               (.bv 32 (.value (ea.eval (laneEnv bufs args l))))
               (.bv 32 (.value (eb.eval (laneEnv bufs args l)))) (evalIntBinaryScalarPure op) =
               .ok (.bv 32 (.value (e.eval (laneEnv bufs args l)))) := hbin
           rw [hlift] at hiff
           refine detHalts_next hiff hwf fun hwf' => ?_
-          exact run_detHalts hphi hnr hret hdl hB hw ss _ stored _ _ hrun (hS.step _ hS.mem)
+          exact run_detHalts hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2 (hS.step _ hS.mem)
             (by rw [advance_regs]; exact hΓ.cons dst (.val e) trivial) hwf'
         · cases hs
       · cases hs
@@ -462,7 +525,7 @@ theorem run_detHalts {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : N
           (hB.align _ hk) (hB.fits _ hk) l.isLt
         refine detHalts_store hS.frames hS.code (absOpnd_leaf hΓ hv) (leaf_reg (hΓ.get q _ hq))
           (by rw [hS.dl, hdl.store32]; exact hver) hwf fun hwf' => ?_
-        refine run_detHalts hphi hnr hret hdl hB hw ss _ _ _ _ hrun (hS.step _ ?_)
+        refine run_detHalts hphi hnr hret hdl hB hw ss _ _ _ _ hrun hobl'.2 (hS.step _ ?_)
           (by rw [advance_regs]; exact hΓ) hwf'
         simp only [slotP, bufObj]
         rw [hS.mem, bindWildcard_concrete, hS.dl, valueToBytes_i32 hdl, memOf_write]
@@ -471,6 +534,38 @@ theorem run_detHalts {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : N
         by_cases hj : j = sp.out
         · subst hj; simp only [ite_true, outAt]; exact wr_bufOf w l _
         · simp only [hj, ite_false]
+      · cases hs
+    | mm dst k fmf a b nr site =>
+      simp only [absStep] at hs
+      split at hs
+      · rename_i ea eb ha hb
+        simp only [Option.some.injEq, Prod.mk.injEq] at hs
+        obtain ⟨rfl, rfl⟩ := hs
+        refine detHalts_exec (ncf_mm hS.frames hS.code hphi') (fun o => by
+          rw [exec_mm o hS.frames hS.code hS.allocas hS.fns hS.decls
+            (fun _ _ _ => absOpnd_leaf hΓ ha) (fun _ _ _ => absOpnd_leaf hΓ hb)]
+          exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
+        exact run_detHalts hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2
+          (hS.step _ hS.mem) (by rw [advance_regs]; exact hΓ.cons dst (.val (.ac k.op ea eb)) trivial)
+          hwf'
+      · cases hs
+    | abs dst fmf a p nr site =>
+      simp only [absStep] at hs
+      split at hs
+      · rename_i ea ha
+        simp only [Option.some.injEq, Prod.mk.injEq] at hs
+        obtain ⟨rfl, rfl⟩ := hs
+        have hx : p = true → ea.eval (laneEnv bufs args l) ≠ BitVec.intMin 32 := by
+          intro hp
+          have := hobl'.1 (.notMin ea) (by simp [oblOf, ha, hp])
+          simpa [Obl.holds] using this
+        refine detHalts_exec (ncf_abs hS.frames hS.code hphi') (fun o => by
+          rw [exec_abs o hS.frames hS.code hS.allocas hS.fns hS.decls
+            (fun _ _ _ => absOpnd_leaf hΓ ha) hx]
+          exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
+        exact run_detHalts hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2
+          (hS.step _ hS.mem) (by rw [advance_regs]; exact hΓ.cons dst (.val (absE ea)) trivial)
+          hwf'
       · cases hs
 
 end RjLLVM.Gen.Source

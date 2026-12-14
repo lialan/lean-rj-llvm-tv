@@ -54,14 +54,20 @@ def SrcK.toLean : SrcK → String
   | .const v => s!"(.const {v.toNat}#32)"
   | .execLo => "(.execLo)"
 
-def VBin.toLean : VBin → String
-  | .xor => ".xor"
-  | .subrev => ".subrev"
+def VBin.toLean (op : VBin) : String :=
+  let o := (reprStr op.op).replace "RjLLVM.Gen.Target.BOp" ""
+  s!"⟨{o}, {op.v3}⟩"
 
-def VTern.toLean : VTern → String
-  | .add3 => ".add3"
-  | .lshlOr => ".lshlOr"
-  | .mad => ".mad"
+def VTern.toLean (op : VTern) : String := (reprStr op).replace "RjLLVM.Gen.Target.VTern" ""
+
+def VUn.toLean (op : VUn) : String := (reprStr op).replace "RjLLVM.Gen.Target.VUn" ""
+
+def SOp.toLean (op : SOp) : String := (reprStr op).replace "RjLLVM.Gen.Target.SOp" ""
+
+def VOp.toLean : VOp → String
+  | .bin o => s!"(.bin {VBin.toLean o})"
+  | .un o => s!"(.un {VUn.toLean o})"
+  | .s o => s!"(.s {SOp.toLean o})"
 
 def TI.toLean : TI → String
   | .sload cls n D cnt S off => s!"(.sload {cls} {n} {D} {cnt} {S} {off})"
@@ -69,7 +75,7 @@ def TI.toLean : TI → String
   | .nop cls n => s!"(.nop {cls} {n})"
   | .smov D S => s!"(.smov {D} {S})"
   | .vmov n D a => s!"(.vmov {n} {D} {SrcK.toLean a})"
-  | .vbin op n D a b => s!"(.vbin {VBin.toLean op} {n} {D} {SrcK.toLean a} {SrcK.toLean b})"
+  | .vbin op n D a b => s!"(.vbin {VOp.toLean op} {n} {D} {SrcK.toLean a} {SrcK.toLean b})"
   | .vtern op n D a b c =>
     s!"(.vtern {VTern.toLean op} {n} {D} {SrcK.toLean a} {SrcK.toLean b} {SrcK.toLean c})"
   | .lload n D S V => s!"(.lload {n} {D} {S} {V})"

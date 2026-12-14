@@ -119,6 +119,276 @@ theorem exec_wid {st : MachineState} {fr : CallFrame} {rest : Code} {dst : RawId
     ite_false, specLoad_wid, List.map_nil, hint, ite_self, execAssumeBundles, applyRet_bv,
     finishCallResult]
 
+/-! ## The minimum, maximum and absolute value intrinsics -/
+
+/-- The pure part of a minimum or maximum intrinsic. -/
+theorem mm_pure (cfg : SemanticsConfig) (fmf : FastMathFlags) (o : OracleState) (k : MM)
+    (x y : BitVec 32) :
+    evalPureIntrinsicExec? cfg k.name (.ret (.int 32)) fmf [.bv 32 (.value x), .bv 32 (.value y)] o =
+      some (.ok (.bv 32 (.value (k.op.f x y)), o)) := by
+  cases k <;>
+  · unfold evalPureIntrinsicExec?
+    simp (config := { decide := true }) only [MM.name, ite_false, ite_true]
+    simp [liftBinaryPure, ACOp.f, MM.op, smaxV_eq, sminV_eq, umaxV_eq, uminV_eq]
+    rfl
+
+
+/-- The pure part of `llvm.abs.i32`. -/
+theorem abs_pure (cfg : SemanticsConfig) (fmf : FastMathFlags) (o : OracleState) (p : Bool)
+    (x : BitVec 32) (hx : p = true → x ≠ BitVec.intMin 32) :
+    evalPureIntrinsicExec? cfg "llvm.abs.i32" (.ret (.int 32)) fmf
+      [.bv 32 (.value x), .bv 1 (.value (BitVec.ofBool p))] o =
+      some (.ok (.bv 32 (.value (smaxV (0 - x) x)), o)) := by
+  unfold evalPureIntrinsicExec?
+  simp (config := { decide := true }) only [ite_false, ite_true]
+  rw [abs_eq]
+  cases p
+  · simp [liftUnaryPure]; rfl
+  · have hne := hx rfl
+    simp only [BitVec.ofBool_true]
+    split
+    · rename_i v ip heq
+      simp only [List.cons.injEq, and_true] at heq
+      obtain ⟨rfl, hip⟩ := heq
+      cases hip
+      have hb : (x == BitVec.intMin 32) = false := by simpa using hne
+      simp only [liftUnaryPure, hb, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+      rfl
+    · rename_i h
+      exact absurd rfl (h _ _)
+
+theorem mm_intr_smin (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState)
+    (fmf : FastMathFlags) (o : OracleState) (allow : Bool) (attrs : List (List ValueAttr))
+    (x y : BitVec 32) :
+    evalNonAllocIntrinsicExec? dl cfg mem "llvm.smin.i32" (.ret (.int 32)) fmf
+      [.bv 32 (.value x), .bv 32 (.value y)] o allow attrs =
+      some (.ok (.bv 32 (.value (MM.smin.op.f x y)), mem, o)) := by
+  have h4 : evalPureIntrinsicExec? cfg "llvm.smin.i32" (.ret (.int 32)) fmf
+      [.bv 32 (.value x), .bv 32 (.value y)] o = some (.ok (.bv 32 (.value (MM.smin.op.f x y)), o)) :=
+    mm_pure cfg fmf o .smin x y
+  have h1 : evalVecMemRead? dl cfg mem "llvm.smin.i32" (.ret (.int 32))
+      [.bv 32 (.value x), .bv 32 (.value y)] o attrs = none := by
+    unfold evalVecMemRead?; rfl
+  have h2 : evalVecMemWrite? dl cfg mem "llvm.smin.i32" [.bv 32 (.value x), .bv 32 (.value y)]
+      attrs = none := by
+    unfold evalVecMemWrite?; rfl
+  have h3 : evalNonAllocLibcall? dl mem "llvm.smin.i32" [.bv 32 (.value x), .bv 32 (.value y)] =
+      none := by
+    unfold evalNonAllocLibcall?; rfl
+  unfold evalNonAllocIntrinsicExec?
+  simp (config := { decide := true }) only [h1, h2, h3, h4, ite_false]
+  cases allow <;> rfl
+
+theorem mm_intr_smax (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState)
+    (fmf : FastMathFlags) (o : OracleState) (allow : Bool) (attrs : List (List ValueAttr))
+    (x y : BitVec 32) :
+    evalNonAllocIntrinsicExec? dl cfg mem "llvm.smax.i32" (.ret (.int 32)) fmf
+      [.bv 32 (.value x), .bv 32 (.value y)] o allow attrs =
+      some (.ok (.bv 32 (.value (MM.smax.op.f x y)), mem, o)) := by
+  have h4 : evalPureIntrinsicExec? cfg "llvm.smax.i32" (.ret (.int 32)) fmf
+      [.bv 32 (.value x), .bv 32 (.value y)] o = some (.ok (.bv 32 (.value (MM.smax.op.f x y)), o)) :=
+    mm_pure cfg fmf o .smax x y
+  have h1 : evalVecMemRead? dl cfg mem "llvm.smax.i32" (.ret (.int 32))
+      [.bv 32 (.value x), .bv 32 (.value y)] o attrs = none := by
+    unfold evalVecMemRead?; rfl
+  have h2 : evalVecMemWrite? dl cfg mem "llvm.smax.i32" [.bv 32 (.value x), .bv 32 (.value y)]
+      attrs = none := by
+    unfold evalVecMemWrite?; rfl
+  have h3 : evalNonAllocLibcall? dl mem "llvm.smax.i32" [.bv 32 (.value x), .bv 32 (.value y)] =
+      none := by
+    unfold evalNonAllocLibcall?; rfl
+  unfold evalNonAllocIntrinsicExec?
+  simp (config := { decide := true }) only [h1, h2, h3, h4, ite_false]
+  cases allow <;> rfl
+
+theorem mm_intr_umin (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState)
+    (fmf : FastMathFlags) (o : OracleState) (allow : Bool) (attrs : List (List ValueAttr))
+    (x y : BitVec 32) :
+    evalNonAllocIntrinsicExec? dl cfg mem "llvm.umin.i32" (.ret (.int 32)) fmf
+      [.bv 32 (.value x), .bv 32 (.value y)] o allow attrs =
+      some (.ok (.bv 32 (.value (MM.umin.op.f x y)), mem, o)) := by
+  have h4 : evalPureIntrinsicExec? cfg "llvm.umin.i32" (.ret (.int 32)) fmf
+      [.bv 32 (.value x), .bv 32 (.value y)] o = some (.ok (.bv 32 (.value (MM.umin.op.f x y)), o)) :=
+    mm_pure cfg fmf o .umin x y
+  have h1 : evalVecMemRead? dl cfg mem "llvm.umin.i32" (.ret (.int 32))
+      [.bv 32 (.value x), .bv 32 (.value y)] o attrs = none := by
+    unfold evalVecMemRead?; rfl
+  have h2 : evalVecMemWrite? dl cfg mem "llvm.umin.i32" [.bv 32 (.value x), .bv 32 (.value y)]
+      attrs = none := by
+    unfold evalVecMemWrite?; rfl
+  have h3 : evalNonAllocLibcall? dl mem "llvm.umin.i32" [.bv 32 (.value x), .bv 32 (.value y)] =
+      none := by
+    unfold evalNonAllocLibcall?; rfl
+  unfold evalNonAllocIntrinsicExec?
+  simp (config := { decide := true }) only [h1, h2, h3, h4, ite_false]
+  cases allow <;> rfl
+
+theorem mm_intr_umax (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState)
+    (fmf : FastMathFlags) (o : OracleState) (allow : Bool) (attrs : List (List ValueAttr))
+    (x y : BitVec 32) :
+    evalNonAllocIntrinsicExec? dl cfg mem "llvm.umax.i32" (.ret (.int 32)) fmf
+      [.bv 32 (.value x), .bv 32 (.value y)] o allow attrs =
+      some (.ok (.bv 32 (.value (MM.umax.op.f x y)), mem, o)) := by
+  have h4 : evalPureIntrinsicExec? cfg "llvm.umax.i32" (.ret (.int 32)) fmf
+      [.bv 32 (.value x), .bv 32 (.value y)] o = some (.ok (.bv 32 (.value (MM.umax.op.f x y)), o)) :=
+    mm_pure cfg fmf o .umax x y
+  have h1 : evalVecMemRead? dl cfg mem "llvm.umax.i32" (.ret (.int 32))
+      [.bv 32 (.value x), .bv 32 (.value y)] o attrs = none := by
+    unfold evalVecMemRead?; rfl
+  have h2 : evalVecMemWrite? dl cfg mem "llvm.umax.i32" [.bv 32 (.value x), .bv 32 (.value y)]
+      attrs = none := by
+    unfold evalVecMemWrite?; rfl
+  have h3 : evalNonAllocLibcall? dl mem "llvm.umax.i32" [.bv 32 (.value x), .bv 32 (.value y)] =
+      none := by
+    unfold evalNonAllocLibcall?; rfl
+  unfold evalNonAllocIntrinsicExec?
+  simp (config := { decide := true }) only [h1, h2, h3, h4, ite_false]
+  cases allow <;> rfl
+
+/-- **The minimum and maximum intrinsics** on `i32` values. -/
+theorem mm_intr (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState) (fmf : FastMathFlags)
+    (o : OracleState) (allow : Bool) (attrs : List (List ValueAttr)) (k : MM) (x y : BitVec 32) :
+    evalNonAllocIntrinsicExec? dl cfg mem k.name (.ret (.int 32)) fmf
+      [.bv 32 (.value x), .bv 32 (.value y)] o allow attrs =
+      some (.ok (.bv 32 (.value (k.op.f x y)), mem, o)) := by
+  cases k
+  · exact mm_intr_smin dl cfg mem fmf o allow attrs x y
+  · exact mm_intr_smax dl cfg mem fmf o allow attrs x y
+  · exact mm_intr_umin dl cfg mem fmf o allow attrs x y
+  · exact mm_intr_umax dl cfg mem fmf o allow attrs x y
+
+theorem abs_intr (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState) (fmf : FastMathFlags)
+    (o : OracleState) (allow : Bool) (attrs : List (List ValueAttr)) (p : Bool) (x : BitVec 32)
+    (hx : p = true → x ≠ BitVec.intMin 32) :
+    evalNonAllocIntrinsicExec? dl cfg mem "llvm.abs.i32" (.ret (.int 32)) fmf
+      [.bv 32 (.value x), .bv 1 (.value (BitVec.ofBool p))] o allow attrs =
+      some (.ok (.bv 32 (.value (smaxV (0 - x) x)), mem, o)) := by
+  have h4 := abs_pure cfg fmf o p x hx
+  have h1 : evalVecMemRead? dl cfg mem "llvm.abs.i32" (.ret (.int 32))
+      [.bv 32 (.value x), .bv 1 (.value (BitVec.ofBool p))] o attrs = none := by
+    unfold evalVecMemRead?; rfl
+  have h2 : evalVecMemWrite? dl cfg mem "llvm.abs.i32"
+      [.bv 32 (.value x), .bv 1 (.value (BitVec.ofBool p))] attrs = none := by
+    unfold evalVecMemWrite?; rfl
+  have h3 : evalNonAllocLibcall? dl mem "llvm.abs.i32"
+      [.bv 32 (.value x), .bv 1 (.value (BitVec.ofBool p))] = none := by
+    unfold evalNonAllocLibcall?; rfl
+  unfold evalNonAllocIntrinsicExec?
+  simp (config := { decide := true }) only [h1, h2, h3, h4, ite_false]
+  cases allow <;> rfl
+
+
+/-- An operand's expression evaluates to its leaf value. -/
+theorem opnd_exec {dl : DataLayout} {cfg : SemanticsConfig} {regs : AssocMap Identifier RegisterValue}
+    {mem : MemoryState} {a : Opnd} {v : RegisterValue} (o : OracleState)
+    (h : evalPureLeafExp? dl cfg regs mem (.int 32) a.exp = some (.ok v)) :
+    execExp dl cfg regs mem (.int 32) a.exp o = .ok (v, mem, o) := by
+  cases a with
+  | reg r =>
+    simp only [Opnd.exp, evalPureLeafExp?] at h ⊢
+    unfold execExp
+    split at h <;> simp_all
+  | imm x =>
+    simp only [Opnd.exp, evalPureLeafExp?, Option.some.injEq, Except.ok.injEq] at h ⊢
+    subst h
+    rfl
+
+
+/-- **A minimum or maximum call** `%dst = call i32 @llvm.<k>.i32(a, b)`: binds `k.op.f x y`, in
+any function tables where the call is the semantics' intrinsic (`hal`: the tables neither define
+the name nor declare it `nobuiltin`). -/
+theorem exec_mmL {st : MachineState} {fr : CallFrame} {rest : Code} {dst : RawId} {k : MM}
+    {fmf : FastMathFlags} {a b : Opnd} {nr : Bool} {site : CallSiteInfo} {x y : BitVec 32}
+    (o : OracleState)
+    (hf : st.frames = [fr]) (hc : fr.remainingCode = (SInstr.mm dst k fmf a b nr site).enc :: rest)
+    (hfa : fr.frameAllocas = []) (hal : st.allowLibcallsFor (.name k.name) = true)
+    (ha : ∀ dl cfg mem, evalPureLeafExp? dl cfg fr.registers mem (.int 32) a.exp =
+      some (.ok (.bv 32 (.value x))))
+    (hb : ∀ dl cfg mem, evalPureLeafExp? dl cfg fr.registers mem (.int 32) b.exp =
+      some (.ok (.bv 32 (.value y)))) :
+    execStep o (.running st) = (none, .running (st.withFramesAndMemory
+      [fr.advance rest (fr.registers.insert (.local_id dst) (.bv 32 (.value (k.op.f x y))))
+        fr.frameAllocas] st.memory), o) := by
+  have hint := mm_intr st.dataLayout (frameDenormalCfg st fr) st.memory fmf o true [[], []] k x y
+  have hn : RawId.toString (.name k.name) = k.name := rfl
+  have hia : isAllocLibcall k.name = false := by cases k <;> decide
+  have hsl : specLoadOracleCall? st st.memory k.name
+      [.bv 32 (.value x), .bv 32 (.value y)] = none := by
+    cases k <;> (unfold specLoadOracleCall?; rfl)
+  have hat : ∀ m v, applyValueAttrsPure st.dataLayout m (.int 32) v (byvalDeferredAttrs []) =
+      .ok v := fun _ _ => rfl
+  rcases site with ⟨isTail, cc, fnTy, nw⟩
+  cases isTail <;>
+  simp only [execStep, hf, hc, SInstr.enc, execInstr, tailHidden, hfa, MemoryState.hide,
+    MemoryState.unhide, execCallArgs, opnd_exec o (ha _ _ _), opnd_exec o (hb _ _ _), hat,
+    execCallee, hn, hal, hia,
+    Bool.and_false, Bool.false_eq_true, ite_false, hsl, List.map_cons, List.map_nil, hint, ite_self,
+    execAssumeBundles, applyRet_bv, finishCallResult]
+
+/-- `exec_mmL` with empty function tables. -/
+theorem exec_mm {st : MachineState} {fr : CallFrame} {rest : Code} {dst : RawId} {k : MM}
+    {fmf : FastMathFlags} {a b : Opnd} {nr : Bool} {site : CallSiteInfo} {x y : BitVec 32}
+    (o : OracleState)
+    (hf : st.frames = [fr]) (hc : fr.remainingCode = (SInstr.mm dst k fmf a b nr site).enc :: rest)
+    (hfa : fr.frameAllocas = []) (hfn : st.functions = ∅) (hdc : st.declarations = ∅)
+    (ha : ∀ dl cfg mem, evalPureLeafExp? dl cfg fr.registers mem (.int 32) a.exp =
+      some (.ok (.bv 32 (.value x))))
+    (hb : ∀ dl cfg mem, evalPureLeafExp? dl cfg fr.registers mem (.int 32) b.exp =
+      some (.ok (.bv 32 (.value y)))) :
+    execStep o (.running st) = (none, .running (st.withFramesAndMemory
+      [fr.advance rest (fr.registers.insert (.local_id dst) (.bv 32 (.value (k.op.f x y))))
+        fr.frameAllocas] st.memory), o) :=
+  exec_mmL o hf hc hfa (by simp [MachineState.allowLibcallsFor, hfn, hdc]) ha hb
+
+
+/-- **An absolute value call** `%dst = call i32 @llvm.abs.i32(a, i1 p)`: binds `smax (0 - x) x`,
+when `p` is false or `x` is not the minimum, in any function tables where the call is the
+semantics' intrinsic (`hal`). -/
+theorem exec_absL {st : MachineState} {fr : CallFrame} {rest : Code} {dst : RawId}
+    {fmf : FastMathFlags} {a : Opnd} {p : Bool} {nr : Bool} {site : CallSiteInfo} {x : BitVec 32}
+    (o : OracleState)
+    (hf : st.frames = [fr]) (hc : fr.remainingCode = (SInstr.abs dst fmf a p nr site).enc :: rest)
+    (hfa : fr.frameAllocas = []) (hal : st.allowLibcallsFor absName = true)
+    (ha : ∀ dl cfg mem, evalPureLeafExp? dl cfg fr.registers mem (.int 32) a.exp =
+      some (.ok (.bv 32 (.value x))))
+    (hx : p = true → x ≠ BitVec.intMin 32) :
+    execStep o (.running st) = (none, .running (st.withFramesAndMemory
+      [fr.advance rest (fr.registers.insert (.local_id dst) (.bv 32 (.value (smaxV (0 - x) x))))
+        fr.frameAllocas] st.memory), o) := by
+  have hint := abs_intr st.dataLayout (frameDenormalCfg st fr) st.memory fmf o true [[], []] p x hx
+  have hn : RawId.toString absName = "llvm.abs.i32" := rfl
+  have hia : isAllocLibcall "llvm.abs.i32" = false := by decide
+  have hsl : specLoadOracleCall? st st.memory "llvm.abs.i32"
+      [.bv 32 (.value x), .bv 1 (.value (BitVec.ofBool p))] = none := by
+    unfold specLoadOracleCall?; rfl
+  have hat : ∀ m v, applyValueAttrsPure st.dataLayout m (.int 32) v (byvalDeferredAttrs []) =
+      .ok v := fun _ _ => rfl
+  have hat1 : ∀ m v, applyValueAttrsPure st.dataLayout m (.int 1) v (byvalDeferredAttrs []) =
+      .ok v := fun _ _ => rfl
+  have hb : ∀ m, execExp st.dataLayout st.config fr.registers m (.int 1) (.bool p) o =
+      .ok (.bv 1 (.value (BitVec.ofBool p)), m, o) := fun _ => rfl
+  rcases site with ⟨isTail, cc, fnTy, nw⟩
+  cases isTail <;>
+  simp only [execStep, hf, hc, SInstr.enc, execInstr, tailHidden, hfa, MemoryState.hide,
+    MemoryState.unhide, execCallArgs, opnd_exec o (ha _ _ _), hb, hat, hat1,
+    execCallee, hn, hal, hia,
+    Bool.and_false, Bool.false_eq_true, ite_false, hsl, List.map_cons, List.map_nil, hint, ite_self,
+    execAssumeBundles, applyRet_bv, finishCallResult]
+
+/-- `exec_absL` with empty function tables. -/
+theorem exec_abs {st : MachineState} {fr : CallFrame} {rest : Code} {dst : RawId}
+    {fmf : FastMathFlags} {a : Opnd} {p : Bool} {nr : Bool} {site : CallSiteInfo} {x : BitVec 32}
+    (o : OracleState)
+    (hf : st.frames = [fr]) (hc : fr.remainingCode = (SInstr.abs dst fmf a p nr site).enc :: rest)
+    (hfa : fr.frameAllocas = []) (hfn : st.functions = ∅) (hdc : st.declarations = ∅)
+    (ha : ∀ dl cfg mem, evalPureLeafExp? dl cfg fr.registers mem (.int 32) a.exp =
+      some (.ok (.bv 32 (.value x))))
+    (hx : p = true → x ≠ BitVec.intMin 32) :
+    execStep o (.running st) = (none, .running (st.withFramesAndMemory
+      [fr.advance rest (fr.registers.insert (.local_id dst) (.bv 32 (.value (smaxV (0 - x) x))))
+        fr.frameAllocas] st.memory), o) :=
+  exec_absL o hf hc hfa (by simp [MachineState.allowLibcallsFor, hfn, hdc]) ha hx
+
 /-! ## The slot `getelementptr` -/
 
 /-- Pointer parameter `k` at base `B` (allocation `k + 1`). -/
@@ -235,42 +505,233 @@ theorem shiftAmt_lt {bo : Opnd} {k : Nat} (h : shiftAmt bo = some k) : k < 32 :=
     · cases h; omega
     · cases h
 
+/-- A defined `if … then poison else w` is `w`. -/
+theorem pv_ite {α : Type} {c : Prop} [Decidable c] {w : PoisonOr α} {v : α}
+    (h : (if c then PoisonOr.poison else w) = PoisonOr.value v) : w = PoisonOr.value v := by
+  split at h
+  · exact absurd h (PoisonOr.poison_ne_value _)
+  · exact h
+
+theorem amt_lt {y : BitVec 32} (h : ¬ (y ≥ BitVec.ofNat 32 32)) : y.toNat < 32 := by
+  simp only [ge_iff_le, BitVec.le_def, BitVec.toNat_ofNat] at h; omega
+
+theorem add_res {x y v : BitVec 32} {f : NoWrapFlags}
+    (h : add (.value x) (.value y) f = .value v) : v = x + y := by
+  simp only [add, PoisonOr.value_bind] at h
+  exact (PoisonOr.value_inj.mp (pv_ite (pv_ite h))).symm
+
+theorem sub_res {x y v : BitVec 32} {f : NoWrapFlags}
+    (h : sub (.value x) (.value y) f = .value v) : v = x - y := by
+  simp only [sub, PoisonOr.value_bind] at h
+  exact (PoisonOr.value_inj.mp (pv_ite (pv_ite h))).symm
+
+theorem mul_res {x y v : BitVec 32} {f : NoWrapFlags}
+    (h : mul (.value x) (.value y) f = .value v) : v = x * y := by
+  simp only [mul, PoisonOr.value_bind] at h
+  exact (PoisonOr.value_inj.mp (pv_ite (pv_ite h))).symm
+
+theorem or_res {x y v : BitVec 32} {f : DisjointFlag}
+    (h : LeanNanoLlvm.Semantics.or (.value x) (.value y) f = .value v) : v = x ||| y := by
+  simp only [LeanNanoLlvm.Semantics.or, PoisonOr.value_bind] at h
+  exact (PoisonOr.value_inj.mp (pv_ite h)).symm
+
+theorem shl_res {x y v : BitVec 32} {f : NoWrapFlags}
+    (h : shl (.value x) (.value y) f = .value v) : y.toNat < 32 ∧ v = x <<< y.toNat := by
+  simp only [shl, PoisonOr.value_bind] at h
+  split at h
+  · exact absurd h (PoisonOr.poison_ne_value _)
+  · rename_i hy
+    exact ⟨amt_lt hy, (PoisonOr.value_inj.mp (pv_ite (pv_ite h))).symm.trans
+      BitVec.shiftLeft_eq'⟩
+
+theorem lshr_res {x y v : BitVec 32} {f : ExactFlag}
+    (h : lshr (.value x) (.value y) f = .value v) : y.toNat < 32 ∧ v = x >>> y.toNat := by
+  simp only [lshr, PoisonOr.value_bind] at h
+  split at h
+  · exact absurd h (PoisonOr.poison_ne_value _)
+  · rename_i hy
+    exact ⟨amt_lt hy, (PoisonOr.value_inj.mp (pv_ite h)).symm.trans
+      (BitVec.ushiftRight_eq' _ _)⟩
+
+theorem ashr_res {x y v : BitVec 32} {f : ExactFlag}
+    (h : ashr (.value x) (.value y) f = .value v) : y.toNat < 32 ∧ v = x.sshiftRight y.toNat := by
+  simp only [ashr, PoisonOr.value_bind] at h
+  split at h
+  · exact absurd h (PoisonOr.poison_ne_value _)
+  · rename_i hy
+    exact ⟨amt_lt hy, (PoisonOr.value_inj.mp (pv_ite h)).symm⟩
+
+theorem shl_nf {x y : BitVec 32} (hy : y.toNat < 32) :
+    shl (.value x) (.value y) {} = .value (x <<< y.toNat) := by
+  have : ¬ (y ≥ BitVec.ofNat 32 32) := by
+    simp only [ge_iff_le, BitVec.le_def, BitVec.toNat_ofNat]; omega
+  simp [shl, this, BitVec.shiftLeft_eq']; rfl
+
+theorem lshr_nf {x y : BitVec 32} (hy : y.toNat < 32) :
+    lshr (.value x) (.value y) {} = .value (x >>> y.toNat) := by
+  have : ¬ (y ≥ BitVec.ofNat 32 32) := by
+    simp only [ge_iff_le, BitVec.le_def, BitVec.toNat_ofNat]; omega
+  simp [lshr, this, BitVec.ushiftRight_eq']; rfl
+
+theorem ashr_nf {x y : BitVec 32} (hy : y.toNat < 32) :
+    ashr (.value x) (.value y) {} = .value (x.sshiftRight y.toNat) := by
+  have : ¬ (y ≥ BitVec.ofNat 32 32) := by
+    simp only [ge_iff_le, BitVec.le_def, BitVec.toNat_ofNat]; omega
+  simp [ashr, this, BitVec.sshiftRight']; rfl
+
+/-- A defined result is the value of `r`: the `IntW` is a value. -/
+theorem defOk_val {op : IntBinaryOp} {x y : BitVec 32} {r : IntW 32}
+    (he : evalIntBinaryScalarPure op (.bv 32 (.value x)) (.bv 32 (.value y)) = .ok (.bv 32 r))
+    (hd : defOk op x y = true) : ∃ v, r = .value v := by
+  unfold defOk at hd
+  rw [he] at hd
+  cases r using PoisonOr.casesOn' with
+  | value v => exact ⟨v, rfl⟩
+  | poison => simp at hd
+
+/-- The shift amount of an accepted shift is below 32 when the operation is defined, or when
+the amount is a constant. -/
+theorem amt_imm {bo : Opnd} {k : Nat} {y : BitVec 32} (hk : shiftAmt bo = some k)
+    (hbo : ∀ k, shiftAmt bo = some k → y = BitVec.ofNat 32 k) : y.toNat = k := by
+  have := shiftAmt_lt hk
+  rw [hbo k hk, BitVec.toNat_ofNat]; omega
+
+/-- The value of an accepted shift expression `e`, for an amount `y < 32`. -/
+theorem shift_e (mk : LExpr → Nat → LExpr) (mkv : LExpr → LExpr → LExpr)
+    (g : BitVec 32 → Nat → BitVec 32) {ea eb e : LExpr} {bo : Opnd} {ρ : Env}
+    (hk : ∀ a k, (mk a k).eval ρ = g (a.eval ρ) k)
+    (hv : ∀ a b, (mkv a b).eval ρ = g (a.eval ρ) ((b.eval ρ).toNat % 32))
+    (h : (match bo with
+      | .imm _ => (shiftAmt bo).map (mk ea ·)
+      | .reg _ => some (mkv ea (LExpr.stripMask eb))) = some e)
+    (hbo : ∀ k, shiftAmt bo = some k → eb.eval ρ = BitVec.ofNat 32 k)
+    (hy : (eb.eval ρ).toNat < 32) : e.eval ρ = g (ea.eval ρ) (eb.eval ρ).toNat := by
+  cases bo with
+  | imm x =>
+    simp only at h
+    obtain ⟨k, hk', rfl⟩ := Option.map_eq_some_iff.mp h
+    rw [hk, amt_imm hk' hbo]
+  | reg r =>
+    simp only [Option.some.injEq] at h; subst h
+    rw [hv, LExpr.stripMask_mod, Nat.mod_eq_of_lt hy]
+
+/-- An accepted shift without an obligation has a constant amount below 32. -/
+theorem shift_amt_nf {mk : LExpr → Nat → LExpr} {mkv : LExpr → LExpr → LExpr} {ea eb e : LExpr}
+    {bo : Opnd} {ρ : Env}
+    (h : (match bo with
+      | .imm _ => (shiftAmt bo).map (mk ea ·)
+      | .reg _ => some (mkv ea (LExpr.stripMask eb))) = some e)
+    (hbo : ∀ k, shiftAmt bo = some k → eb.eval ρ = BitVec.ofNat 32 k)
+    (hreg : ∀ r, bo ≠ .reg r) : (eb.eval ρ).toNat < 32 := by
+  cases bo with
+  | imm x =>
+    simp only at h
+    obtain ⟨k, hk', rfl⟩ := Option.map_eq_some_iff.mp h
+    rw [amt_imm hk' hbo]; exact shiftAmt_lt hk'
+  | reg r => exact absurd rfl (hreg r)
+
 theorem bin_ok (op : IntBinaryOp) (ea eb e : LExpr) (bo : Opnd) (ρ : Env)
     (h : absBin op ea eb bo = some e)
-    (hbo : ∀ k, shiftAmt bo = some k → eb.eval ρ = BitVec.ofNat 32 k) :
+    (hbo : ∀ k, shiftAmt bo = some k → eb.eval ρ = BitVec.ofNat 32 k)
+    (hdef : needsObl op bo = true → defOk op (ea.eval ρ) (eb.eval ρ) = true) :
     evalIntBinaryScalarPure op (.bv 32 (.value (ea.eval ρ))) (.bv 32 (.value (eb.eval ρ))) =
       .ok (.bv 32 (.value (e.eval ρ))) := by
   cases op with
-  | add nuw nsw => cases nuw <;> cases nsw <;> simp [absBin] at h; subst h; rfl
-  | sub nuw nsw => cases nuw <;> cases nsw <;> simp [absBin] at h; subst h; rfl
-  | mul nuw nsw => cases nuw <;> cases nsw <;> simp [absBin] at h; subst h; rfl
+  | add nuw nsw =>
+    simp only [absBin, Option.some.injEq] at h; subst h
+    have hev : evalIntBinaryScalarPure (.add nuw nsw) (.bv 32 (.value (ea.eval ρ)))
+        (.bv 32 (.value (eb.eval ρ))) = .ok (.bv 32 (add (.value (ea.eval ρ)) (.value (eb.eval ρ))
+          { nuw := nuw, nsw := nsw })) := by simp [evalIntBinaryScalarPure]
+    rw [hev]
+    by_cases hn : (nuw || nsw) = true
+    · obtain ⟨v, hv⟩ := defOk_val hev (hdef (by simpa [needsObl] using hn))
+      rw [hv, add_res hv]; rfl
+    · cases nuw <;> cases nsw <;> simp at hn; rfl
+  | sub nuw nsw =>
+    simp only [absBin, Option.some.injEq] at h; subst h
+    have hev : evalIntBinaryScalarPure (.sub nuw nsw) (.bv 32 (.value (ea.eval ρ)))
+        (.bv 32 (.value (eb.eval ρ))) = .ok (.bv 32 (sub (.value (ea.eval ρ)) (.value (eb.eval ρ))
+          { nuw := nuw, nsw := nsw })) := by simp [evalIntBinaryScalarPure]
+    rw [hev]
+    by_cases hn : (nuw || nsw) = true
+    · obtain ⟨v, hv⟩ := defOk_val hev (hdef (by simpa [needsObl] using hn))
+      rw [hv, sub_res hv]; rfl
+    · cases nuw <;> cases nsw <;> simp at hn; rfl
+  | mul nuw nsw =>
+    simp only [absBin, Option.some.injEq] at h; subst h
+    have hev : evalIntBinaryScalarPure (.mul nuw nsw) (.bv 32 (.value (ea.eval ρ)))
+        (.bv 32 (.value (eb.eval ρ))) = .ok (.bv 32 (mul (.value (ea.eval ρ)) (.value (eb.eval ρ))
+          { nuw := nuw, nsw := nsw })) := by simp [evalIntBinaryScalarPure]
+    rw [hev]
+    by_cases hn : (nuw || nsw) = true
+    · obtain ⟨v, hv⟩ := defOk_val hev (hdef (by simpa [needsObl] using hn))
+      rw [hv, mul_res hv]; rfl
+    · cases nuw <;> cases nsw <;> simp at hn; rfl
   | and => simp [absBin] at h; subst h; rfl
-  | or d => cases d <;> simp [absBin] at h; subst h; rfl
+  | or d =>
+    simp only [absBin, Option.some.injEq] at h; subst h
+    have hev : evalIntBinaryScalarPure (.or d) (.bv 32 (.value (ea.eval ρ)))
+        (.bv 32 (.value (eb.eval ρ))) = .ok (.bv 32 (LeanNanoLlvm.Semantics.or
+          (.value (ea.eval ρ)) (.value (eb.eval ρ)) { disjoint := d })) := by
+      simp [evalIntBinaryScalarPure]
+    rw [hev]
+    cases d
+    · rfl
+    · obtain ⟨v, hv⟩ := defOk_val hev (hdef rfl)
+      rw [hv, or_res hv]; rfl
   | xor => simp [absBin] at h; subst h; rfl
   | shl nuw nsw =>
-    cases nuw <;> cases nsw <;> simp [absBin] at h
-    obtain ⟨k, hk, rfl⟩ := h
-    have hk32 := shiftAmt_lt hk
-    rw [hbo k hk]
-    have hm : k % 4294967296 = k := Nat.mod_eq_of_lt (by omega)
-    simp [evalIntBinaryScalarPure, shl, LExpr.eval, bind, Option.bind, hm]
-    simp only [show ¬ (32 ≤ k) by omega, ↓reduceIte]
+    simp only [absBin] at h
+    have hev : evalIntBinaryScalarPure (.shl nuw nsw) (.bv 32 (.value (ea.eval ρ)))
+        (.bv 32 (.value (eb.eval ρ))) = .ok (.bv 32 (shl (.value (ea.eval ρ)) (.value (eb.eval ρ))
+          { nuw := nuw, nsw := nsw })) := by simp [evalIntBinaryScalarPure]
+    rw [hev]
+    have he := shift_e LExpr.shl LExpr.shlv (fun x k => x <<< k)
+      (fun _ _ => rfl) (fun _ _ => rfl) h hbo
+    by_cases hn : needsObl (.shl nuw nsw) bo = true
+    · obtain ⟨v, hv⟩ := defOk_val hev (hdef hn)
+      obtain ⟨hy, rfl⟩ := shl_res hv
+      rw [hv, he hy]
+    · have hreg : ∀ r, bo ≠ .reg r := by rintro r rfl; simp [needsObl] at hn
+      have hy := shift_amt_nf h hbo hreg
+      have hf : nuw = false ∧ nsw = false := by
+        cases nuw <;> cases nsw <;> cases bo <;> simp_all [needsObl]
+      obtain ⟨rfl, rfl⟩ := hf
+      rw [shl_nf hy, he hy]
   | lshr ex =>
-    cases ex <;> simp [absBin] at h
-    obtain ⟨k, hk, rfl⟩ := h
-    have hk32 := shiftAmt_lt hk
-    rw [hbo k hk]
-    have hm : k % 4294967296 = k := Nat.mod_eq_of_lt (by omega)
-    simp [evalIntBinaryScalarPure, lshr, LExpr.eval, bind, Option.bind, hm]
-    simp only [show ¬ (32 ≤ k) by omega, ↓reduceIte]
+    simp only [absBin] at h
+    have hev : evalIntBinaryScalarPure (.lshr ex) (.bv 32 (.value (ea.eval ρ)))
+        (.bv 32 (.value (eb.eval ρ))) = .ok (.bv 32 (lshr (.value (ea.eval ρ)) (.value (eb.eval ρ))
+          { exact := ex })) := by simp [evalIntBinaryScalarPure]
+    rw [hev]
+    have he := shift_e LExpr.lshr LExpr.lshrv (fun x k => x >>> k)
+      (fun _ _ => rfl) (fun _ _ => rfl) h hbo
+    by_cases hn : needsObl (.lshr ex) bo = true
+    · obtain ⟨v, hv⟩ := defOk_val hev (hdef hn)
+      obtain ⟨hy, rfl⟩ := lshr_res hv
+      rw [hv, he hy]
+    · have hreg : ∀ r, bo ≠ .reg r := by rintro r rfl; simp [needsObl] at hn
+      have hy := shift_amt_nf h hbo hreg
+      have hf : ex = false := by cases ex <;> cases bo <;> simp_all [needsObl]
+      subst hf
+      rw [lshr_nf hy, he hy]
   | ashr ex =>
-    cases ex <;> simp [absBin] at h
-    obtain ⟨k, hk, rfl⟩ := h
-    have hk32 := shiftAmt_lt hk
-    rw [hbo k hk]
-    have hm : k % 4294967296 = k := Nat.mod_eq_of_lt (by omega)
-    simp [evalIntBinaryScalarPure, ashr, LExpr.eval, bind, Option.bind, hm, BitVec.sshiftRight']
-    simp only [show ¬ (32 ≤ k) by omega, ↓reduceIte]
+    simp only [absBin] at h
+    have hev : evalIntBinaryScalarPure (.ashr ex) (.bv 32 (.value (ea.eval ρ)))
+        (.bv 32 (.value (eb.eval ρ))) = .ok (.bv 32 (ashr (.value (ea.eval ρ)) (.value (eb.eval ρ))
+          { exact := ex })) := by simp [evalIntBinaryScalarPure]
+    rw [hev]
+    have he := shift_e LExpr.ashr LExpr.ashrv (fun x k => x.sshiftRight k)
+      (fun _ _ => rfl) (fun _ _ => rfl) h hbo
+    by_cases hn : needsObl (.ashr ex) bo = true
+    · obtain ⟨v, hv⟩ := defOk_val hev (hdef hn)
+      obtain ⟨hy, rfl⟩ := ashr_res hv
+      rw [hv, he hy]
+    · have hreg : ∀ r, bo ≠ .reg r := by rintro r rfl; simp [needsObl] at hn
+      have hy := shift_amt_nf h hbo hreg
+      have hf : ex = false := by cases ex <;> cases bo <;> simp_all [needsObl]
+      subst hf
+      rw [ashr_nf hy, he hy]
   | udiv _ | sdiv _ | urem | srem => simp [absBin] at h
 
 

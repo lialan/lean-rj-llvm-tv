@@ -19,6 +19,10 @@ def ACOp.toLean : ACOp → String
   | .and => ".and"
   | .or => ".or"
   | .xor => ".xor"
+  | .smin => ".smin"
+  | .smax => ".smax"
+  | .umin => ".umin"
+  | .umax => ".umax"
 
 def LExpr.toLean : LExpr → String
   | .buf b => s!"(.buf {b})"
@@ -31,6 +35,9 @@ def LExpr.toLean : LExpr → String
   | .shl a k => s!"(.shl {LExpr.toLean a} {k})"
   | .lshr a k => s!"(.lshr {LExpr.toLean a} {k})"
   | .ashr a k => s!"(.ashr {LExpr.toLean a} {k})"
+  | .shlv a b => s!"(.shlv {LExpr.toLean a} {LExpr.toLean b})"
+  | .lshrv a b => s!"(.lshrv {LExpr.toLean a} {LExpr.toLean b})"
+  | .ashrv a b => s!"(.ashrv {LExpr.toLean a} {LExpr.toLean b})"
 
 def Param.toLean : Param → String
   | .ptr => ".ptr"

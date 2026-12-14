@@ -80,6 +80,9 @@ theorem LExpr.eval_congr {ps : List Param} {ρ ρ' : Env}
   | not a ih => intro h; simp only [LExpr.wf] at h; simp only [LExpr.eval, ih h]
   | shl a k ih | lshr a k ih | ashr a k ih =>
     intro h; simp only [LExpr.wf, Bool.and_eq_true] at h; simp only [LExpr.eval, ih h.1]
+  | shlv a b iha ihb | lshrv a b iha ihb | ashrv a b iha ihb =>
+    intro h; simp only [LExpr.wf, Bool.and_eq_true] at h
+    simp only [LExpr.eval, iha h.1, ihb h.2]
 
 /-! ## Parameters -/
 

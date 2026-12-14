@@ -8,7 +8,7 @@
 #   heavy   the ELF-parse checks (`*/Parse.lean`): 42-63 GB each. Built RJTV_MEM_GB / 64 at a
 #           time. They belong to the frozen ELF library `RjLLVMElf` (not a default target): only
 #           with RJTV_ELF=1.
-#   medium  the body-fact and instance modules (`Gen/Target/Examples`, the generated `Tgt`
+#   medium  the body-fact and instance modules (`Gen/Target/Examples`, `Gen/SeqExamples` (6 GB), the generated `Tgt`
 #           modules; with RJTV_ELF=1 also `Refinement/Examples`): up to 25 GB each. Built
 #           RJTV_MEM_GB / 26 at a time.
 #   rest    every other module: below 4 GB each. Built with RJTV_THREADS (default 50).
@@ -32,13 +32,14 @@ elf=${RJTV_ELF:-0}
 if [ "$elf" = 1 ]; then
   heavy=$(find RjLLVM -name Parse.lean | mods)
   medium=$( { echo RjLLVM/Gen/Target/Examples.lean; echo RjLLVM/Refinement/Examples.lean;
+              echo RjLLVM/Gen/SeqExamples.lean;
               find RjLLVM/Gen/Kernels -name Tgt.lean; } | mods)
   # `lake build` without a target builds the default targets; name them next to RjLLVMElf.
   [ $# -gt 0 ] || set -- RjLLVM RjLLVMTest tvlint
   set -- "$@" RjLLVMElf
 else
   heavy=""
-  medium=$( { echo RjLLVM/Gen/Target/Examples.lean; find RjLLVM/Gen/Kernels -name Tgt.lean; } | mods)
+  medium=$( { echo RjLLVM/Gen/Target/Examples.lean; echo RjLLVM/Gen/SeqExamples.lean; find RjLLVM/Gen/Kernels -name Tgt.lean; } | mods)
 fi
 
 stamp() { date +%s; }
