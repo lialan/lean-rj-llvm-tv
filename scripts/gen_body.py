@@ -16,7 +16,8 @@ PROLOGUE = [0xB9800641, 0x00000001, 0xBEC00180, 0x7E000000,
             0xEE174040, 0x00040000, 0x00000000]
 ENDPGM = 0xBFB00000
 
-LINE = re.compile(r"^\s+(\S+).*//\s*[0-9A-Fa-f]+:\s*((?:[0-9A-Fa-f]{8}\s*)+)$")
+# A branch has its target after the encoding (`<kernel+0x60>`).
+LINE = re.compile(r"^\s+(\S+).*//\s*[0-9A-Fa-f]+:\s*((?:[0-9A-Fa-f]{8}\s*)+)(?:<[^>]*>)?\s*$")
 
 
 def kernel_words(path):
