@@ -59,9 +59,10 @@ theorem cf_lane_detHalts {D : Definition} {dl : DataLayout} {sp : CFSpec}
     rw [hL.mem]
     exact memOf_wf hB hout _
   rw [hc]
+  obtain ⟨lp, hrun⟩ := hS.run
   exact code_ok (args := args) hA.phi hA.nr (retType_void hS.type) (DlFacts.of hA.dl) hB hw
-    (walk_ok hA.phi hA.nr (retType_void hS.type) (DlFacts.of hA.dl) hB hw _) (walk_k D _) cs _ []
-    none st fr sp.val hS.run hL hctx (DOk.nil _ _) hwf
+    (walk_ok hA.phi hA.nr (retType_void hS.type) (DlFacts.of hA.dl) hB hw lp _ args)
+    (walk_k D lp _) cs _ [] none st fr sp.val hrun hL hctx (DOk.nil _ _) hwf
 
 /-! ## The kernel -/
 

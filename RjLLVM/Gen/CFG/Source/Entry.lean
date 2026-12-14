@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
-import RjLLVM.Gen.CFG.Source.Walk
+import RjLLVM.Gen.CFG.Source.Loop
 import RjLLVM.Gen.Source.Entry
 
 /-!
@@ -31,7 +31,7 @@ structure CFShaped (D : Definition) (sp : CFSpec) (argTys : List LlvmType) (blk 
   params : paramsOf argTys = some sp.params
   code : decodeAllC blk.code = some cs
   len : D.args.length = sp.params.length
-  run : runCode (walk D (cfFuel D)) blk.id blk.terminator.2 cs
+  run : ∃ lp, runCode (walk D lp (cfFuel D)) blk.id blk.terminator.2 cs
     (initCtx 0 D.args sp.params []) [] none = some (sp.out, sp.val)
   wf : sp.wf = true
 
@@ -58,8 +58,18 @@ theorem cf_analyzed {D : Definition} {dl : DataLayout} {sp : CFSpec}
             split at h
             · rename_i hwf
               cases h
+              have hrun' : ∃ lp, runCode (walk D lp (cfFuel D)) blk.id blk.terminator.2 cs
+                  (initCtx 0 D.args ps []) [] none = some (k, v) := by
+                cases h1 : runCode (walk D false (cfFuel D)) blk.id blk.terminator.2 cs
+                    (initCtx 0 D.args ps []) [] none with
+                | some r =>
+                  rw [h1] at hrun
+                  exact ⟨false, by rw [h1]; exact hrun⟩
+                | none =>
+                  rw [h1] at hrun
+                  exact ⟨true, hrun⟩
               exact ⟨⟨hdl, hsc, hnr, hphi, hat, toEW_wf hwf⟩, argTys, blk, cs,
-                ⟨hty, ⟨rest, hbl⟩, hps, hcs, by simpa using hlen, hrun, hwf⟩⟩
+                ⟨hty, ⟨rest, hbl⟩, hps, hcs, by simpa using hlen, hrun', hwf⟩⟩
             · cases h
           · cases h
         · cases h

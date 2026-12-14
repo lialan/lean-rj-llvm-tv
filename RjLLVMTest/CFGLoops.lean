@@ -70,8 +70,6 @@ def body : Array (BitVec 32) :=
     0xBF078000#32, 0xBFA2FFF9#32, 0xEE068004#32, 0x00810000#32,
     0x00000000#32]
 
-theorem src_none : cfSrcAnalyze sum_n_i32_def sum_n_i32_dl = none := by decide +kernel
-
 theorem tgt_none : cfTgtAnalyze [.ptr, .ptr, .i32] body = none := by decide +kernel
 
 end RjLLVMTest.CFGLoops

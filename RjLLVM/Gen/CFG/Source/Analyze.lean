@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT
 import RjLLVM.Gen.CFG.Source.Spec
+import RjLLVM.Gen.CFG.Fold
 import RjLLVM.Gen.Source.Analyze
 
 /-!
@@ -234,15 +235,174 @@ def pushUps (Γ : Ctx) : List (RawId × LExpr) → Ctx
   | [] => Γ
   | (r, e) :: ups => pushUps ((r, .val e) :: Γ) ups
 
-/-- The paths from a jump, with at most `fuel` jumps. -/
-def walk (D : Definition) : Nat → Jump
+/-! ## Loops with a trip count that is an argument
+
+A block `B` that ends with `br i1 %c, B, X` (or `br i1 %c, X, B`) is a single-block loop. When
+`walk` (with `lp = true`) jumps to such a block, `loopSum` describes all iterations at once:
+
+* the phis of `B` take the placeholder forms of iteration `j` (`loopForms`): the phi `acc` (at
+  most one) the accumulator `arg accIx`, every other phi `e0 + arg idxIx` with `e0` its value on
+  entry (an induction variable);
+* the body (`bodyRun`: straight-line shapes without a store, and `icmp`) runs once on these
+  forms; at the back edge each induction variable must be `e0 + (arg idxIx + 1)` (ring normal
+  form), and the accumulator's incoming value is the step;
+* the continue test (`%c`, or `¬%c`) gives the trip count `eqCount E` and a bound `U` of it
+  (`cntOf`); the obligations of the body hold in every iteration `j < U` (`oblLoop`);
+* at the exit the registers whose value reads a placeholder are dropped, except the step, which
+  becomes `arg xBase`; the result of the exit path `v` becomes `fold ⟨xBase, E, init, step⟩ v`.
+
+The registers and conditions before the loop must not read the placeholders (`argsAll`), and
+their names must be distinct (`Nodup`), so that dropping a binding never uncovers an older one. -/
+
+/-- The arguments a value after a loop may read: not the placeholders, not the loop result. -/
+def okX (i : Nat) : Bool := noLV i && i != xBase
+
+/-- The bound placeholders of an abstract register allow `f`. -/
+def _root_.RjLLVM.Gen.Source.AVal.argsAll (f : Nat → Bool) : AVal → Bool
+  | .val e => e.argsAll f
+  | _ => true
+
+/-- An `add` with flags on `e0 + j` and the constant `c` that does not wrap for `j < U`. -/
+def addIdxOk (U : Nat) (a : LExpr) (c : Nat) : Bool :=
+  match affIdx a with
+  | some (e0, true) =>
+    e0.isGround && decide ((e0.eval env0).toNat + (U - 1) + c % 2 ^ 32 < 2 ^ 31)
+  | _ => false
+
+/-- **An obligation in every iteration `j < U`** of a loop: ground and true, or an `add` with
+flags of an induction variable and a constant that stays below `2^31`. -/
+def oblLoop (U : Nat) : Obl → Bool
+  | .bin (.add nuw nsw) a (.const c) =>
+    (Obl.bin (.add nuw nsw) a (.const c)).groundOk || addIdxOk U a c
+  | o => o.groundOk
+
+/-- The body of a loop: straight-line shapes that define a register (no store), and `icmp`; the
+registers and conditions at the terminator. -/
+def bodyRun (ok : Obl → Bool) : List CInstr → Ctx → Conds → Stored → Option (Ctx × Conds)
+  | [], Γ, Δ, _ => some (Γ, Δ)
+  | .base s :: cs, Γ, Δ, st =>
+    if (sdst s).isSome && freshIn Δ (sdst s) && (oblOf Γ s).all ok then
+      match absStep Γ st s with
+      | some (Γ', st') => if st' = st then bodyRun ok cs Γ' Δ st else none
+      | none => none
+    else none
+  | .icmp dst ss p a b :: cs, Γ, Δ, st =>
+    match absOpnd Γ a, absOpnd Γ b with
+    | some ea, some eb =>
+      if (look Γ dst).isNone && (!ss || (nonneg ea && nonneg eb)) then
+        bodyRun ok cs Γ ((dst, .cmp (cmpOf p) ea eb) :: Δ) st
+      else none
+    | _, _ => none
+  | .sel .. :: _, _, _, _ => none
+
+/-- A single-block loop: the condition register, the exit block, and whether `true` continues. -/
+def selfLoop (B : Block) : Option (RawId × BlockId × Bool) :=
+  match B.terminator.2 with
+  | .condBr (.identifier (.local_id c)) t f =>
+    if t = B.id ∧ f ≠ B.id then some (c, f, true)
+    else if f = B.id ∧ t ≠ B.id then some (c, t, false)
+    else none
+  | _ => none
+
+/-- The forms of the phis in iteration `j`: `acc` is `arg accIx`, the others `e0 + arg idxIx`. -/
+def loopForms (acc : Option RawId) (ups : List (RawId × LExpr)) : List (RawId × LExpr) :=
+  ups.map fun u => (u.1, if acc = some u.1 then .arg accIx else .ac .add u.2 (.arg idxIx))
+
+/-- The back-edge values agree with the forms: an induction variable `e0 + (arg idxIx + 1)`. -/
+def backOk (acc : Option RawId) : List (RawId × LExpr) → List (RawId × LExpr) → Bool
+  | [], [] => true
+  | u :: us, b :: bs =>
+    u.1 == b.1 &&
+      (acc == some u.1 ||
+        LExpr.beq (rnormE b.2) (rnormE (.ac .add u.2 (.ac .add (.arg idxIx) (.const 1))))) &&
+      backOk acc us bs
+  | _, _ => false
+
+/-- The step of the accumulator: its back-edge value (`arg accIx` without an accumulator). -/
+def stepOf (acc : Option RawId) (bs : List (RawId × LExpr)) : LExpr :=
+  match acc with
+  | some r => (bs.lookup r).getD (.arg accIx)
+  | none => .arg accIx
+
+/-- The initial value of the accumulator. -/
+def initOf (acc : Option RawId) (ups : List (RawId × LExpr)) : LExpr :=
+  match acc with
+  | some r => (ups.lookup r).getD (.const 0)
+  | none => .const 0
+
+/-- The registers after the loop: the step becomes the loop result `arg xBase`; a register that
+reads a placeholder (or an older loop result) is dropped. -/
+def exitCtx (step : LExpr) : Ctx → Ctx
+  | [] => []
+  | (r, a) :: Γ =>
+    if a.argsAll okX then (r, a) :: exitCtx step Γ
+    else if a = .val step then (r, .val (.arg xBase)) :: exitCtx step Γ
+    else exitCtx step Γ
+
+/-- The stored value does not read the placeholders or the loop result. -/
+def storedOk : Stored → Bool
+  | some (_, e) => e.argsAll okX
+  | none => true
+
+/-- **One single-block loop** `blk` entered from `pred`, with the accumulator `acc`: the
+continuation `J` from the exit, the result wrapped in the fold. -/
+def loopSumAcc (J : Jump) (blk : Block) (pred : BlockId) (Γ : Ctx) (Δ : Conds) (st : Stored)
+    (acc : Option RawId) : PRes :=
+  match selfLoop blk, phiUps Γ Δ pred (splitPhis blk.code).1,
+      decodeAllC (splitPhis blk.code).2 with
+  | some (c, X, pos), some ups, some cs =>
+    let Γh := pushUps Γ (loopForms acc ups)
+    if Γ.all (fun x => x.2.argsAll noLV) && Δ.all (fun x => x.2.argsAll okX) &&
+        ups.all (fun u => u.2.argsAll noLV) && (ups.map (·.1)).Nodup &&
+        storedOk st then
+      match bodyRun (fun _ => true) cs Γh Δ st with
+      | none => none
+      | some (_, Δ1) =>
+        match Δ1.lookup c with
+        | none => none
+        | some bc =>
+          match cntOf (if pos then bc else .not bc) with
+          | none => none
+          | some (E, U) =>
+            match bodyRun (oblLoop U) cs Γh Δ st with
+            | none => none
+            | some (Γ2, Δ2) =>
+              match phiUps Γ2 Δ2 blk.id (splitPhis blk.code).1 with
+              | none => none
+              | some bs =>
+                let step := stepOf acc bs
+                if Δ2.lookup c == some bc && backOk acc ups bs && (Γ2.map (·.1)).Nodup &&
+                    (Δ2.map (·.1)).Nodup then
+                  match J blk.id X (exitCtx step Γ2) (Δ2.filter (fun x => x.2.argsAll okX)) st with
+                  | some (k, v) => some (k, .fold ⟨xBase, E, initOf acc ups, step⟩ v)
+                  | none => none
+                else none
+    else none
+  | _, _, _ => none
+
+/-- The candidates for the accumulator: no phi, or one of the phis. -/
+def accCands (blk : Block) : List (Option RawId) :=
+  none :: ((splitPhis blk.code).1.filterMap fun x => (decodePhi x).map fun p => some p.1)
+
+/-- **A single-block loop**: the first candidate accumulator that `loopSumAcc` accepts. -/
+def loopSum (J : Jump) (blk : Block) (pred : BlockId) (Γ : Ctx) (Δ : Conds) (st : Stored) :
+    PRes :=
+  (accCands blk).findSome? fun acc => loopSumAcc J blk pred Γ Δ st acc
+
+/-- The paths from a jump, with at most `fuel` jumps; with `lp`, a single-block loop with an
+undecided exit test is summarised by `loopSum`. -/
+def walk (D : Definition) (lp : Bool) : Nat → Jump
   | 0 => fun _ _ _ _ _ => none
   | n + 1 => fun pred dest Γ Δ st =>
     match D.findBlock? dest with
     | some blk =>
-      match phiUps Γ Δ pred (splitPhis blk.code).1, decodeAllC (splitPhis blk.code).2 with
-      | some ups, some cs => runCode (walk D n) blk.id blk.terminator.2 cs (pushUps Γ ups) Δ st
-      | _, _ => none
+      match (if lp then loopSum (walk D lp n) blk pred Γ Δ st else none) with
+      | some r => some r
+      | none =>
+        match phiUps Γ Δ pred (splitPhis blk.code).1, decodeAllC (splitPhis blk.code).2 with
+        | some ups, some cs =>
+          runCode (walk D lp n) blk.id blk.terminator.2 cs (pushUps Γ ups) Δ st
+        | _, _ => none
     | none => none
 
 /-! ## The analysis -/
@@ -256,7 +416,9 @@ def cfSrcAnalyze (D : Definition) (dl : DataLayout) : Option CFSpec :=
       match paramsOf argTys, decodeAllC blk.code with
       | some ps, some cs =>
         if D.args.length == ps.length then
-          match runCode (walk D (cfFuel D)) blk.id blk.terminator.2 cs
+          match runCode (walk D false (cfFuel D)) blk.id blk.terminator.2 cs
+              (initCtx 0 D.args ps []) [] none <|>
+              runCode (walk D true (cfFuel D)) blk.id blk.terminator.2 cs
               (initCtx 0 D.args ps []) [] none with
           | some (k, v) => if CFSpec.wf ⟨ps, k, v⟩ then some ⟨ps, k, v⟩ else none
           | none => none

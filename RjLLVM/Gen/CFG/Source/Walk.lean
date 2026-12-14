@@ -109,16 +109,6 @@ theorem runCode_k {J : Jump} (hJ : KOk J) {cur : BlockId} {term : Terminator} :
       · cases h
     · cases h
 
-theorem walk_k (D : Definition) : ∀ n, KOk (walk D n)
-  | 0 => fun _ _ _ _ _ _ _ h => by simp [walk] at h
-  | n + 1 => fun pred dest Γ Δ k e r h => by
-    simp only [walk] at h
-    split at h
-    · split at h
-      · exact runCode_k (walk_k D n) _ _ _ _ _ _ h
-      · cases h
-    · cases h
-
 /-! ## Phis -/
 
 theorem decodePhi_sound {x : InstructionId × Instruction} {rid : RawId}
@@ -365,32 +355,6 @@ theorem code_ok (hphi : D.phisChoiceFree = true) (hnr : D.prototype.isNoReturn =
           exact code_ok hphi hnr hret hdl hB hw hJ hJk cs _ Δ stored st' fr' v₂ h₂ hS' hΓ' hΔ' hwf'
         · simp only [hcv, ite_true] at hΓ' ⊢
           exact code_ok hphi hnr hret hdl hB hw hJ hJk cs _ Δ stored st' fr' v₁ h₁ hS' hΓ' hΔ' hwf'
-      · cases h
-    · cases h
-
-/-- **The jumps with fuel `n`.** -/
-theorem walk_ok (hphi : D.phisChoiceFree = true) (hnr : D.prototype.isNoReturn = false)
-    (hret : D.retType? = some .void) (hdl : DlFacts dl) (hB : SrcBases sp bases)
-    (hw : w l = bufs sp.out l) : ∀ n, JumpOk D dl sp bases bufs args w l (walk D n)
-  | 0 => by
-    intro pred dest Γ Δ stored v h
-    simp [walk] at h
-  | n + 1 => by
-    intro pred dest Γ Δ stored v h st fr term hS hΓ hΔ
-    simp only [walk] at h
-    split at h
-    · rename_i blk hfind
-      split at h
-      · rename_i ups cs hups hcs
-        obtain ⟨hphis, hfr⟩ := phiUps_sound (dl := st.dataLayout) (cfg := st.config)
-          (mem := st.memory) hΓ _ ups hups
-        refine ⟨blk, upsConc (laneEnv bufs args l) bases l.val ups, hfind, ?_, fun hwf => ?_⟩
-        · rw [hS.cur]; exact hphis
-        · obtain ⟨hS', hregs⟩ := hS.jump blk (decodeAllC_sound hcs)
-            (commitPhiUpdates fr.registers (upsConc (laneEnv bufs args l) bases l.val ups))
-          exact code_ok hphi hnr hret hdl hB hw (walk_ok hphi hnr hret hdl hB hw n) (walk_k D n)
-            cs _ Δ stored _ _ v h hS' (by rw [hregs]; exact pushUps_ok ups Γ _ hΓ)
-            (by rw [hregs]; exact commit_DOk ups _ hΔ hfr) hwf
       · cases h
     · cases h
 
