@@ -199,8 +199,10 @@ target side (`cfTgtAnalyze`). The straight-line shapes inside it:
 * An instruction flag is accepted only in the class whose analysis handles it
   (`AttrPolicy.Obligation.flagClass`): `icmp samesign` in the control-flow class
   (`cfSrcAnalyze` accepts it only when both operands are non-negative), `nsw`, `nuw`, `exact`,
-  `disjoint` in the class with obligations. In another class the flag gives UNKNOWN
-  (unsupported).
+  `disjoint` in the class with obligations and in the control-flow class (`cfSrcAnalyze`
+  accepts the obligation of such a flag only on ground operands, and checks that it holds:
+  `Obl.groundOk`, for example `add nuw nsw` on a loop counter). In the straight-line class the
+  flag gives UNKNOWN (unsupported).
 * The obligations of the class with obligations are the precondition of the contract
   (`ContractDesc.pre`, `ContractDesc.ofSpecX`). `rjtv contract` writes them in the field `pre`
   (`docs/certificates.md`); `rjtv prove` gives INVALID INPUT if the contract does not state

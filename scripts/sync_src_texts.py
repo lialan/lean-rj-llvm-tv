@@ -20,6 +20,8 @@ TABLE = [
     ("RjLLVM/Gen/Source/Examples.lean", "xorsub_i32_src", "fixtures/xorsub_i32/input.ll"),
     ("RjLLVM/Gen/Source/Examples.lean", "shlor_i32_src", "fixtures/shlor_i32/input.ll"),
     ("RjLLVM/Gen/Source/Examples.lean", "madd_i32_src", "fixtures/madd_i32/input.ll"),
+    ("RjLLVM/Gen/CFG/ExamplesU.lean", "uniform_i32_src", "fixtures/uniform_i32/input.ll"),
+    ("RjLLVM/Gen/CFG/ExamplesU.lean", "sum4_i32_src", "fixtures/sum4_i32/input.ll"),
 ]
 
 

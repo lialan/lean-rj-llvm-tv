@@ -8,7 +8,8 @@ import RjLLVMCli.Gen
 
 Printers for the certificate modules of the control-flow class (`RjLLVM.Gen.CFG`): the source
 specification `CFSpec` (`CExpr`, `BExpr`, `CmpP`) and the result of the body analysis
-`CTgtResult` (the items `CI`, the EXEC writers `XK`, the mask operations `SOp`). As for the other
+`CTgtResult` (the items `CI`, the EXEC writers `XK`, the mask operations `SOp`, the SALU operations
+`SAOp`). As for the other
 printers (`RjLLVMCli.Emit`), the certificate states its facts about these terms and the kernel
 checks them: a wrong printer gives a failed check (UNKNOWN), never a wrong VERIFIED.
 -/
@@ -43,6 +44,14 @@ RjLLVM.Gen.CFG.CFSpec)"
 def CSOp.toLean : RjLLVM.Gen.CFG.Target.SOp → String
   | .mov => ".mov" | .and => ".and" | .or => ".or" | .xor => ".xor" | .andn1 => ".andn1"
 
+def SAOp.toLean : SAOp → String
+  | .addI => ".addI" | .subI => ".subI" | .addU => ".addU" | .subU => ".subU"
+  | .minI => ".minI" | .maxI => ".maxI" | .minU => ".minU" | .maxU => ".maxU"
+
+def boolLean : Bool → String
+  | true => "true"
+  | false => "false"
+
 def XK.toLean : XK → String
   | .cmpx p a c => s!"(.cmpx {CmpP.toLean p} {SrcK.toLean a} {SrcK.toLean c})"
   | .saven1 D S => s!"(.saven1 {D} {SrcK.toLean S})"
@@ -60,6 +69,10 @@ def CI.toLean : CI → String
   | .vcmp p n D a c =>
     s!"(.vcmp {CmpP.toLean p} {n} {optNatLean D} {SrcK.toLean a} {SrcK.toLean c})"
   | .cnd n r a c x => s!"(.cnd {n} {r} {SrcK.toLean a} {SrcK.toLean c} {optNatLean x})"
+  | .scmp p sg n a c =>
+    s!"(.scmp {CmpP.toLean p} {boolLean sg} {n} {SrcK.toLean a} {SrcK.toLean c})"
+  | .sarith op n D a c => s!"(.sarith {SAOp.toLean op} {n} {D} {SrcK.toLean a} {SrcK.toLean c})"
+  | .brc cls n j t => s!"(.brc {cls} {n} {j} {t})"
 
 def CTgtResult.toLean (r : CTgtResult) : String :=
   let prog := ",\n      ".intercalate (r.prog.map CI.toLean)

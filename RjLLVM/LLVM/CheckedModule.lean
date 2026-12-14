@@ -50,7 +50,9 @@ The checks run in this order (so the first failing check gives the reason):
    access outside `memory(...)` is undefined behaviour (UNKNOWN, `sourceUndefined`); a wrong
    `target-cpu` or `target-features` contradicts the contract (INVALID INPUT); an instruction
    flag is accepted only in the class whose analysis handles it (`flagClass`: `icmp samesign`
-   in the control-flow class; `nsw`, `nuw`, `exact`, `disjoint` in the class with obligations).
+   in the control-flow class; `nsw`, `nuw`, `exact`, `disjoint` in the class with obligations,
+   and in the control-flow class, whose analysis accepts an obligation only on ground operands
+   that it checks (`Obl.groundOk`)).
 
 `widDeclOk` and `envOk` are the decidable facts about the parsed declaration and the module's
 function tables that `RjLLVM.LLVM.Projection` uses (`full_source_defined`,
@@ -504,11 +506,12 @@ does not allow: undefined behaviour")
         throw (.unsupported s!"@{kernel} calls a function other than @{widText} and the pure \
 intrinsics of the source analysis")
     | .flagClass op f =>
-      let ok := if f == "samesign" then cls == .cf else cls == .obl
+      let ok := if f == "samesign" then cls == .cf else cls == .obl || cls == .cf
       unless ok do
         throw (.unsupported s!"{op} {f}: the flag is accepted only in the \
 {if f == "samesign" then "control-flow class (cfSrcAnalyze)" else "class with definedness \
-obligations (srcAnalyzeX)"}; @{kernel} is in the {cls.name} class")
+obligations (srcAnalyzeX) and in the control-flow class (cfSrcAnalyze, obligations on ground \
+operands)"}; @{kernel} is in the {cls.name} class")
     | .noCall intr =>
       if called.contains s!"llvm.amdgcn.{intr}" then
         throw (.undefined s!"@{kernel} calls llvm.amdgcn.{intr} and has the hint that it does \

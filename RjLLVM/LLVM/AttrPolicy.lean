@@ -328,7 +328,8 @@ def classifyFlag (op f : String) : Decision :=
   | "add", "nsw" | "add", "nuw" | "sub", "nsw" | "sub", "nuw" | "mul", "nsw" | "mul", "nuw"
   | "shl", "nsw" | "shl", "nuw" | "lshr", "exact" | "ashr", "exact" | "or", "disjoint" =>
     .accept .modelled [.flagClass op f] s!"{op} {f}: a definedness obligation of the kernel \
-(srcAnalyzeX), stated as a precondition of the contract (ContractDesc.pre)"
+(srcAnalyzeX), stated as a precondition of the contract (ContractDesc.pre); in the control-flow \
+class an obligation on ground operands that cfSrcAnalyze checks (Obl.groundOk)"
   | "icmp", "samesign" =>
     .accept .modelled [.flagClass op f] "icmp samesign: cfSrcAnalyze accepts it only when both \
 operands are non-negative, so the flag does not make the result poison"
@@ -343,6 +344,8 @@ def classifyMetadata (kind : String) : Decision :=
   match kind with
   | "noundef" => .accept .modelled [] "the loaded bytes are defined (loadValueChecks)"
   | "dbg" => .accept .irrelevant [] "debug location"
+  | "llvm.loop" => .accept .irrelevant [] "a loop hint for the optimizer (llvm.loop.unroll.disable): \
+the parsed terminator has no metadata, so the semantics does not read it"
   | _ => .unknown s!"the metadata !{kind}"
 
 /-- The decision for an attribute at a position. -/
