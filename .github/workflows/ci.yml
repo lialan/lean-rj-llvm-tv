@@ -9,16 +9,16 @@ name: CI
 #   check the proofs"). It runs the upstream checks,
 #   builds everything, runs every test with the proofs, tvlint, records build/metrics.json, and
 #   runs the regression matrix (scripts/matrix.sh: build/matrix.md, build/matrix.json).
-#   The workspace and its .lake stay between runs, so a push rebuilds only what changed.
+#   The workspace and its .lake stay between runs, so a run rebuilds only what changed.
 # * `light` is the fallback when RJTV_FULL_RUNNER is empty. It runs on a GitHub-hosted runner
 #   (16 GB): the dependency pins, the upstream checks, the tools (`rjtv`, `rjdiff`), the unit
 #   tests, and the rjtv and regression tests and the matrix without a Lean proof run
 #   (RJTV_TEST_NO_PROOF, RJTV_REGRESS_NO_PROOF, RJTV_MATRIX_NO_PROOF).
 
+# Manual only. Start it once on the branch to land, when everything is in place:
+#   gh workflow run ci.yml --ref <branch>
+# and fast-forward main only after it passes. No run per push or per commit.
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 # One self-hosted runner: a newer push to the same branch cancels the older run.
