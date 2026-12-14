@@ -208,7 +208,8 @@ theorem base_step {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : Nat 
     {s : SInstr} {cs : List CInstr} {Γ Γ' : Ctx} {Δ : Conds} {stored stored' : Stored}
     {st : MachineState} {fr : CallFrame} {cur : BlockId} {term : Terminator}
     (hs : absStep Γ stored s = some (Γ', stored'))
-    (hfresh : freshIn Δ (sdst s) = true) (hobl : oblOf Γ s = [])
+    (hfresh : freshIn Δ (sdst s) = true)
+    (hobl : ∀ o ∈ oblOf Γ s, o.holds (laneEnv bufs args l) = true)
     (hout : ∀ k e, stored' = some (k, e) → k = sp.out)
     (hS : CSt D dl l.val st fr cur term (.base s :: cs) (memAt sp bases bufs args w l stored))
     (hΓ : CtxOk sp.params (laneEnv bufs args l) bases l.val Γ fr.registers)
@@ -315,7 +316,8 @@ theorem base_step {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : Nat 
           (absOpnd_leaf hΓ hb)
         have hbin := bin_ok op ea eb e b (laneEnv bufs args l) he
           (shift_eval hb (laneEnv bufs args l)) (fun hn => by
-            simp [oblOf, ha, hb, hn] at hobl)
+            have := hobl (.bin op ea eb) (by simp [oblOf, ha, hb, hn])
+            simpa [Obl.holds] using this)
         have hlift : liftBinaryPure (LlvmType.int 32).scalarType
             (.bv 32 (.value (ea.eval (laneEnv bufs args l))))
             (.bv 32 (.value (eb.eval (laneEnv bufs args l)))) (evalIntBinaryScalarPure op) =
@@ -373,7 +375,8 @@ theorem base_step {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : Nat 
       obtain ⟨rfl, rfl⟩ := hs
       have hx : p = true → ea.eval (laneEnv bufs args l) ≠ BitVec.intMin 32 := by
         intro hp
-        simp [oblOf, ha, hp] at hobl
+        have := hobl (.notMin ea) (by simp [oblOf, ha, hp])
+        simpa [Obl.holds] using this
       refine detHalts_exec (ncf_abs hS.frames hc hphi') (fun o => by
         rw [exec_abs o hS.frames hc hS.allocas hS.fns hS.decls
           (fun _ _ _ => absOpnd_leaf hΓ ha) hx]

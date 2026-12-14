@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
-import RjLLVM.Gen.CFG.Target.Isa
+import RjLLVM.Gen.CFG.Target.IsaU
 
 /-!
 # Control flow, target side: the body as a program with EXEC masks and branches
@@ -127,6 +127,13 @@ inductive CI where
   | vcmp (p : CmpP) (n : Nat) (D : Option Nat) (a c : SrcK)
   /-- `v_cndmask_b32 v[r], a, c, mcell x` of `n` words. -/
   | cnd (n r : Nat) (a c : SrcK) (x : Option Nat)
+  /-- `s_cmp_<p>_{i32,u32} a, c` (signed forms when `sg`) of `n` words: SCC := `p a c`. -/
+  | scmp (p : CmpP) (sg : Bool) (n : Nat) (a c : SrcK)
+  /-- A SALU operation `op` into `s[D]` that writes SCC (`SAOp`). -/
+  | sarith (op : SAOp) (n D : Nat) (a c : SrcK)
+  /-- A SOPP branch of class `cls` (`s_branch`, `s_cbranch_scc0`, `s_cbranch_scc1`) of `n` words
+  with SIMM16 `j` and target word `t`. -/
+  | brc (cls n j t : Nat)
   deriving DecidableEq, Repr
 
 /-- The size in words. -/
@@ -137,6 +144,9 @@ def CI.size : CI → Nat
   | .brz n .. => n
   | .vcmp _ n .. => n
   | .cnd n .. => n
+  | .scmp _ _ n .. => n
+  | .sarith _ n .. => n
+  | .brc _ n .. => n
 
 /-- **The fact of an item** at word `k` of `code` at `b`. -/
 def CI.Ok (b : BitVec 64) (code : Array (BitVec 32)) (k : Nat) : CI → Prop
@@ -146,6 +156,9 @@ def CI.Ok (b : BitVec 64) (code : Array (BitVec 32)) (k : Nat) : CI → Prop
   | .brz n j t => BrOkT b code k n j t
   | .vcmp p n D a c => InstOkW b code k n (wCmpF (mcell D) D.isNone p.f a c) none
   | .cnd n r a c x => InstOkW b code k n (wCnd r a c (mcell x)) none
+  | .scmp p sg n a c => InstOkW b code k n (wSalu none true (scmpK p sg) a c) none
+  | .sarith op n D a c => InstOkW b code k n (wSalu (some D) true op.K a c) none
+  | .brc cls n j t => BrOkC b code k n j t cls
 
 /-- The facts of a list of items from word `k`, ending at the code's end. -/
 inductive CFacts (b : BitVec 64) (code : Array (BitVec 32)) : Nat → List CI → Prop

@@ -5,8 +5,8 @@ import RjLLVM.Gen.Source.Analyze
 /-!
 # The source analysis with control flow: from an LLVM definition to a `CFSpec`
 
-`cfSrcAnalyze D dl` extends `srcAnalyze` (`RjLLVM.Gen.Source.Analyze`) from one block to an
-acyclic control-flow graph, and from the straight-line instructions to `icmp` and `select`. It
+`cfSrcAnalyze D dl` extends `srcAnalyze` (`RjLLVM.Gen.Source.Analyze`) from one block to a
+control-flow graph whose loops have a constant trip count, and from the straight-line instructions to `icmp` and `select`. It
 returns the `CFSpec` of the kernel, or `none`. It is a plain structural function: a certificate
 checks `cfSrcAnalyze D dl = some sp` by `decide`, and `cf_kernel_source`
 (`RjLLVM.Gen.CFG.Source`) turns that check into the source semantics of the kernel.
@@ -34,8 +34,13 @@ alternatives and joins the two results as `ite c r₁ r₂` (`joinRes`, with `CE
   (`phiUps`), then bound in order (`pushUps`), as `EvalPhis` and `commitPhiUpdates` do.
 * `ret void` ends the path; the path must have stored exactly once (`Stored`), and the result is
   the stored parameter and value.
-* A path takes at most `fuel` jumps, with `fuel` the number of blocks; a path that returns to a
-  block (a loop) runs out of fuel and the analysis gives `none`.
+* At a `br i1 %c` whose condition is ground (`BExpr.decide?`: its compares read only
+  constants), the analysis follows the one successor; so a loop whose counter is a constant on
+  the path is walked iteration by iteration.
+* A path takes at most `fuel` jumps (`cfFuel`: the number of blocks plus 256); a loop whose exit
+  test is not ground runs out of fuel and the analysis gives `none`.
+* A straight-line shape with a definedness obligation is accepted when every obligation is on
+  ground operands and holds (`Obl.groundOk`), as `add nuw nsw %k, 1` on a loop counter.
 * The two results of a join must store to the same parameter.
 
 A straight-line instruction must not need a definedness obligation (`oblOf Γ s = []`): the
@@ -129,6 +134,24 @@ def joinRes (c : BExpr) : PRes → PRes → PRes
   | some (k₁, v₁), some (k₂, v₂) => if k₁ = k₂ then some (k₁, CExpr.mkIte c v₁ v₂) else none
   | _, _ => none
 
+/-- An obligation on ground operands that holds: it holds in every work-item. -/
+def _root_.RjLLVM.Gen.Source.Obl.groundOk : Obl → Bool
+  | .bin op a b => a.isGround && b.isGround && defOk op (a.eval env0) (b.eval env0)
+  | .notMin a => a.isGround && a.eval env0 != BitVec.intMin 32
+
+theorem _root_.RjLLVM.Gen.Source.Obl.holds_of_groundOk {o : Obl} (h : o.groundOk = true) (ρ : Env) : o.holds ρ = true := by
+  cases o with
+  | bin op a b =>
+    simp only [Obl.groundOk, Bool.and_eq_true] at h
+    simp only [Obl.holds, LExpr.eval_ground h.1.1 ρ env0, LExpr.eval_ground h.1.2 ρ env0, h.2]
+  | notMin a =>
+    simp only [Obl.groundOk, Bool.and_eq_true] at h
+    simp only [Obl.holds, LExpr.eval_ground h.1 ρ env0, h.2]
+
+/-- The number of jumps a path may take: the blocks, and 256 more for the iterations of loops
+whose branch conditions are decided (`BExpr.decide?`). -/
+def cfFuel (D : Definition) : Nat := D.blocks.length + 256
+
 /-- The register a straight-line shape defines. -/
 def sdst : SInstr → Option RawId
   | .wid d .. | .ext d .. | .gep d .. | .load d .. | .bin d .. | .mm d .. | .abs d .. => some d
@@ -148,7 +171,11 @@ def runTerm (J : Jump) (cur : BlockId) : Terminator → Ctx → Conds → Stored
   | .br dest, Γ, Δ, st => J cur dest Γ Δ st
   | .condBr (.identifier (.local_id c)) t f, Γ, Δ, st =>
     match Δ.lookup c with
-    | some bc => joinRes bc (J cur t Γ Δ st) (J cur f Γ Δ st)
+    | some bc =>
+      match bc.decide? with
+      | some true => J cur t Γ Δ st
+      | some false => J cur f Γ Δ st
+      | none => joinRes bc (J cur t Γ Δ st) (J cur f Γ Δ st)
     | none => none
   | _, _, _, _ => none
 
@@ -157,7 +184,7 @@ def runCode (J : Jump) (cur : BlockId) (term : Terminator) :
     List CInstr → Ctx → Conds → Stored → PRes
   | [], Γ, Δ, st => runTerm J cur term Γ Δ st
   | .base s :: cs, Γ, Δ, st =>
-    if freshIn Δ (sdst s) && (oblOf Γ s).isEmpty then
+    if freshIn Δ (sdst s) && (oblOf Γ s).all Obl.groundOk then
       match absStep Γ st s with
       | some (Γ', st') => runCode J cur term cs Γ' Δ st'
       | none => none
@@ -229,7 +256,7 @@ def cfSrcAnalyze (D : Definition) (dl : DataLayout) : Option CFSpec :=
       match paramsOf argTys, decodeAllC blk.code with
       | some ps, some cs =>
         if D.args.length == ps.length then
-          match runCode (walk D D.blocks.length) blk.id blk.terminator.2 cs
+          match runCode (walk D (cfFuel D)) blk.id blk.terminator.2 cs
               (initCtx 0 D.args ps []) [] none with
           | some (k, v) => if CFSpec.wf ⟨ps, k, v⟩ then some ⟨ps, k, v⟩ else none
           | none => none

@@ -31,6 +31,15 @@ them describes the wave at the target
 A compare (`CI.vcmp`) sets its mask cell to `g ∧ compare`; `v_cndmask_b32` (`CI.cnd`) writes
 `ite m c a` under `g`, where `m` is the mask cell's lane condition.
 
+Uniform control flow (`runF`, `stepR`; used when `CState.run` fails): the state also has a path
+condition `pc` and the abstract SCC `scc` (set by `s_cmp_*`, `CI.scmp`). `s_branch`,
+`s_cbranch_scc0` and `s_cbranch_scc1` (`CI.brc`) branch on `takenC`. A decided condition
+(`BExpr.decide?`, for example on a loop counter that is a ground value) is followed, backward
+too, so a loop with a constant trip count is unrolled; an undecided branch must be forward, and
+the target gets the state under `pc ∧ c` in a list of pending states, which joins the state of
+the fall-through path at the target word (`mergeAt`, `CState.merge`). `CI.sarith`
+(`s_add_co_*`, `s_sub_co_*`, `s_{min,max}_*`) writes the uniform value `SAOp.exprN`.
+
 The SGPRs the analysis tracks are `s0`-`s101`; any other SGPR gives `none`. All functions are
 structurally recursive, so the kernel evaluates `cfTgtAnalyze ps body = some r`.
 -/
@@ -96,6 +105,27 @@ def cmpE64P : Nat → Option CmpP
   | 1054 => some .uge
   | _ => none
 
+/-- The predicate and signedness of a `s_cmp_*` class (91-102). -/
+def scmpP : Nat → Option (CmpP × Bool)
+  | 91 => some (.eq, true)
+  | 92 => some (.ne, true)
+  | 93 => some (.sgt, true)
+  | 94 => some (.sge, true)
+  | 95 => some (.slt, true)
+  | 96 => some (.sle, true)
+  | 97 => some (.eq, false)
+  | 98 => some (.ne, false)
+  | 99 => some (.ugt, false)
+  | 100 => some (.uge, false)
+  | 101 => some (.ult, false)
+  | 102 => some (.ule, false)
+  | _ => none
+
+/-- The target word of a SOPP branch at word `k` of `n` words with SIMM16 `j`. -/
+def brTgt (k n j : Nat) : Option Nat :=
+  if j < 32768 then some (k + n + j)
+  else if 65536 - j ≤ k + n then some (k + n - (65536 - j)) else none
+
 /-- A SALU source: `exec_lo`, an SGPR, or an inline constant. -/
 def ssrcOf (o : Operand.Cdna5.Opnd) : Option SrcK :=
   if o.ev = 126 ∧ o.lit64 = none then some .execLo else srcOf o
@@ -119,7 +149,21 @@ def cclassify (d : Decode.Cdna5.DecodedInst) (n k : Nat) : Option CI :=
   | 157 =>
     let j := (d.words.getD 0 0).toNat % 65536
     if j < 32768 then some (.brz n j (k + n + j)) else none
+  | 152 | 153 | 154 =>
+    let j := (d.words.getD 0 0).toNat % 65536
+    (brTgt k n j).map (.brc d.cls n j)
   | c =>
+    match scmpP c, SAOp.ofCls c with
+    | some (p, sg), _ => do
+      let a ← ssrcOf (Cdna5.opnd i.srcs 0)
+      let b ← ssrcOf (Cdna5.opnd i.srcs 1)
+      some (.scmp p sg n a b)
+    | none, some op => do
+      let D ← sdstOf (Cdna5.opnd i.dsts 0)
+      let a ← ssrcOf (Cdna5.opnd i.srcs 0)
+      let b ← ssrcOf (Cdna5.opnd i.srcs 1)
+      some (.sarith op n D a b)
+    | none, none =>
     match salu2 c with
     | some op => do
       let a ← ssrcOf (Cdna5.opnd i.srcs 0)
@@ -194,6 +238,10 @@ structure CState where
   kmax : Nat
   loads : List Nat
   out : Option (Nat × CExpr)
+  /-- The path condition: a uniform condition that holds on the path the analysis follows. -/
+  pc : BExpr := .tt
+  /-- SCC, when the last SCC write was a compare: the compare (the same on every lane). -/
+  scc : Option BExpr := none
 
 /-- The entry state: EXEC all lanes, `s[0:1]` the kernarg pointer, `v0` the lane id. -/
 def CState.init : CState where
@@ -338,9 +386,16 @@ def CState.step (ps : List Param) (A : CState) (k : Nat) (P : List CI) : CI → 
   | .ti i => A.stepTI ps i
   | .smask op _ D a c =>
     if D ≤ 101 then
-      match maskOf A a, maskOf A c with
-      | some x, some y => some (A.setS D (op.B x y))
-      | _, _ => none
+      if op = .mov then
+        match maskOf A a, ssrcC ps A a with
+        | none, none => none
+        | m, e =>
+          some { A with sg := fun j => if j = D then (e.map SV.val).getD .unk else A.sg j,
+                        sm := fun j => if j = D then m else A.sm j }
+      else
+        match maskOf A a, maskOf A c with
+        | some x, some y => some (A.setS D (op.B x y))
+        | _, _ => none
     else none
   | .xe _ (.cmpx p a c) =>
     match srcL ps A a, srcL ps A c with
@@ -375,6 +430,21 @@ def CState.step (ps : List Param) (A : CState) (k : Nat) (P : List CI) : CI → 
       | some ea, some ec, some m => some (A.setV r (CExpr.mkIte m ec ea))
       | _, _, _ => none
     else none
+  | .scmp p sg _ a c =>
+    if scmpSg p sg then
+      match ssrcC ps A a, ssrcC ps A c with
+      | some ea, some ec => some { A with scc := some (.cmp p ea ec) }
+      | _, _ => none
+    else none
+  | .sarith op _ D a c =>
+    if D ≤ 101 then
+      match ssrcC ps A a, ssrcC ps A c with
+      | some ea, some ec =>
+        some { A with sg := fun j => if j = D then .val (op.exprN ea ec) else A.sg j,
+                      sm := fun j => if j = D then none else A.sm j }
+      | _, _ => none
+    else none
+  | .brc .. => none
 
 /-- A list of items from word `k`. -/
 def CState.run (ps : List Param) : CState → Nat → List CI → Option CState
@@ -383,6 +453,138 @@ def CState.run (ps : List Param) : CState → Nat → List CI → Option CState
     match A.step ps k P i with
     | some A' => A'.run ps (k + i.size) P
     | none => none
+
+/-! ## Control flow between items -/
+
+/-- The items after which SCC is the SCC before them, or the compare they set. -/
+def CI.keepsScc : CI → Bool
+  | .scmp .. | .ti (.wait ..) | .ti (.nop ..) => true
+  | _ => false
+
+/-- One item that is not a SOPP branch: `CState.step`, the path condition kept, SCC forgotten
+unless the item keeps it. -/
+def CState.stepF (ps : List Param) (A : CState) (k : Nat) (P : List CI) (i : CI) :
+    Option CState :=
+  (A.step ps k P i).map fun A' => { A' with pc := A.pc, scc := if i.keepsScc then A'.scc else none }
+
+/-- The join of two states at a word, on two paths whose path conditions exclude each other:
+each register selects on `A.pc`; scalar values that differ become unknown. -/
+def CState.merge (A B : CState) : Option CState :=
+  if A.out = B.out then
+    some { g := BExpr.bite A.pc A.g B.g
+           sg := fun j => if A.sg j = B.sg j then A.sg j else .unk
+           sm := fun j =>
+             match A.sm j, B.sm j with
+             | some x, some y => some (BExpr.bite A.pc x y)
+             | _, _ => none
+           vcc :=
+             match A.vcc, B.vcc with
+             | some x, some y => some (BExpr.bite A.pc x y)
+             | _, _ => none
+           vg := fun r => CExpr.mkIte A.pc (A.vg r) (B.vg r)
+           kmax := max A.kmax B.kmax
+           loads := A.loads ++ B.loads
+           out := A.out
+           pc := .or A.pc B.pc
+           scc :=
+             match A.scc, B.scc with
+             | some x, some y => some (BExpr.bite A.pc x y)
+             | _, _ => none }
+  else none
+
+/-- The path conditions of `A` and `B` exclude each other. -/
+def exclOk (A B : CState) : Bool :=
+  let e := BExpr.not (.and A.pc B.pc)
+  taut e.atoms e
+
+/-- Join the pending states at word `k` into the current state. -/
+def mergeAt (k : Nat) : Option CState → List (Nat × CState) →
+    Option (Option CState × List (Nat × CState))
+  | cur, [] => some (cur, [])
+  | cur, (w, B) :: rest =>
+    if w = k then
+      match cur with
+      | none => mergeAt k (some B) rest
+      | some A =>
+        if exclOk A B then
+          match A.merge B with
+          | some C => mergeAt k (some C) rest
+          | none => none
+        else none
+    else (mergeAt k cur rest).map fun x => (x.1, (w, B) :: x.2)
+
+/-- The condition under which a SOPP branch of class `cls` is taken. -/
+def takenC (A : CState) : Nat → Option BExpr
+  | 152 => some .tt
+  | 153 => A.scc.map .not
+  | 154 => A.scc
+  | _ => none
+
+/-- The result of one step of `runF`: the end with a result, or the next word, state and pending
+states. -/
+inductive SR where
+  | done (r : Option CState)
+  | next (k : Nat) (cur : Option CState) (pend : List (Nat × CState))
+
+/-- **One step of the analysis with uniform branches.** At word `k` with the current state `cur`
+(`none`: no path reaches `k` from the item before it) and the pending states `pend` of the
+forward branches to later words: the pending states of word `k` join the current state, then the
+item at `k` runs. A branch whose condition is decided (`BExpr.decide?`) is followed (a backward
+branch too: the analysis then unrolls the loop); an undecided branch must be forward, the target
+gets the state with the path condition `pc ∧ c`, the fall-through `pc ∧ ¬c`. An EXEC branch
+(`brz`) is not accepted here (`CState.run` accepts it). -/
+def stepR (ps : List Param) (Pall : List CI) (k : Nat) (cur : Option CState)
+    (pend : List (Nat × CState)) : SR :=
+  if pend.all (fun e => k ≤ e.1) then
+    match mergeAt k cur pend with
+    | none => .done none
+    | some (cur', pend') =>
+      match skipW Pall k with
+      | none => .done none
+      | some (_, []) => .done (if pend' = [] then cur' else none)
+      | some (_, i :: P) =>
+        if 0 < i.size then
+          match cur' with
+          | none => .next (k + i.size) none pend'
+          | some A =>
+            match i with
+            | .brc cls n _ t =>
+              match takenC A cls with
+              | none => .done none
+              | some c =>
+                match c.decide? with
+                | some true =>
+                  if t ≤ k then .next t (some A) pend'
+                  else .next (k + n) none ((t, A) :: pend')
+                | some false => .next (k + n) (some A) pend'
+                | none =>
+                  if k < t then
+                    .next (k + n) (some { A with pc := BExpr.mkAnd A.pc (.not c) })
+                      ((t, { A with pc := BExpr.mkAnd A.pc c }) :: pend')
+                  else .done none
+            | .brz .. => .done none
+            | _ =>
+              match A.stepF ps k P i with
+              | some A' => .next (k + i.size) (some A') pend'
+              | none => .done none
+        else .done none
+  else .done none
+
+/-- **The analysis with uniform branches**: `stepR` until the end, at most `fuel` steps. -/
+def runF (ps : List Param) (Pall : List CI) :
+    Nat → Nat → Option CState → List (Nat × CState) → Option CState
+  | 0, _, _, _ => none
+  | fuel + 1, k, cur, pend =>
+    match stepR ps Pall k cur pend with
+    | .done r => r
+    | .next k' cur' pend' => runF ps Pall fuel k' cur' pend'
+
+/-- The analysis of a list of items: `CState.run` (EXEC branches), else `runF` (uniform
+branches and loops with a decided trip count). -/
+def runAll (ps : List Param) (P : List CI) (fuel : Nat) : Option CState :=
+  match CState.init.run ps 0 P with
+  | some A => some A
+  | none => runF ps P fuel 0 (some CState.init) []
 
 /-! ## The result -/
 
@@ -406,7 +608,7 @@ def cfTgtAnalyze (ps : List Param) (body : Array (BitVec 32)) : Option CTgtResul
     match decodeC body with
     | none => none
     | some P =>
-      match CState.init.run ps 0 P with
+      match runAll ps P (2 * body.size + 256) with
       | none => none
       | some A =>
         match A.out with
