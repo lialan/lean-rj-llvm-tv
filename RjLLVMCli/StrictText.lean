@@ -67,14 +67,16 @@ def strListLean (xs : List String) : String :=
 
 def ModelVersion.toLean (m : ModelVersion) : String :=
   let deps := ", ".intercalate (m.deps.map fun (n, r) => s!"({n.quote}, {r.quote})")
-  s!"\{ timingTable := {m.timingTable.quote},
+  s!"\{ claim := {m.claim},
+      timingTable := {m.timingTable.quote},
       timingAssumptions := {strListLean m.timingAssumptions},
       environment := {strListLean m.environment},
       toolchain := {m.toolchain.quote},
       deps := [{deps}] }"
 
 def modelJson (m : ModelVersion) : Json :=
-  Json.mkObj [("timing_table", Json.str m.timingTable),
+  Json.mkObj [("claim_version", toJson m.claim),
+    ("timing_table", Json.str m.timingTable),
     ("timing_assumptions", toJson m.timingAssumptions),
     ("environment", toJson m.environment),
     ("toolchain", Json.str m.toolchain),

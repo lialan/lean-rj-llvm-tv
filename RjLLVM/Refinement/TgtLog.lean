@@ -37,7 +37,8 @@ complete, and each of its bytes may be used by its operation (a write only to th
 buffer, a read only from the kernarg segment or a read buffer). `ew_log_permitted`: for every
 input of the contract and every machine environment, every run from the launch to a halt appends
 only `EntryPermitted` entries and reports no new fault. `EWTV3.log_permitted` adds this to the
-halt of an `EWTV3` instance.
+halt of an `EWTV3` instance. `EWLogPermitted F` is its statement; it is the field `accessLog` of
+the certificate evidence `RjLLVM.Strict.SyncEvidence` (`EWLogPermitted.of_ewtv3`).
 -/
 
 set_option maxRecDepth 100000
@@ -490,6 +491,30 @@ theorem EWTV3.log_permitted {D : LeanNanoLlvm.AST.Definition}
   intro i hi inp hrel
   obtain ⟨v, hv, hu, -⟩ := (h.2 i.bases i.bufs i.args hi).2.2.2 inp hrel
   exact ⟨v, hv, hu, ew_log_permitted F htgt hfacts hkr hloads hout hptr i hi inp hrel v hv⟩
+
+/-- **The access log of the launched machine is permitted** (the statement of
+`EWTV3.log_permitted`, as a field of `RjLLVM.Strict.SyncEvidence`): for every input of the
+contract and every environment of the model, the launched machine halts in a unique `v`, and
+`v` appends to the launched log only `EntryPermitted` entries and reports no new fault. -/
+def EWLogPermitted (F : ObjFacts B name sp.params body) : Prop :=
+  ∀ i, ewC sp i → ∀ inp : Inputs, NoExternalReleases inp →
+    ∃ v, Reach (mstep cfg Table.forms5 inp) noExit (stR F i.bases i.bufs i.args) (.halt v) ∧
+      (∀ o, Reach (mstep cfg Table.forms5 inp) noExit (stR F i.bases i.bufs i.args) o →
+        o.Done → o = .halt v) ∧
+      ∃ es : List Access,
+        v.cu.mem.vm.log = (stR F i.bases i.bufs i.args).cu.mem.vm.log ++ es.toArray ∧
+        v.cu.mem.vm.faults = (stR F i.bases i.bufs i.args).cu.mem.vm.faults ∧
+        ∀ e ∈ es, EntryPermitted sp.params i.bases sp.out (key e)
+
+/-- `EWLogPermitted` of an `EWTV3` instance (`EWTV3.log_permitted`). -/
+theorem EWLogPermitted.of_ewtv3 {D : LeanNanoLlvm.AST.Definition}
+    {dl : LeanNanoLlvm.AST.DataLayout} {F : ObjFacts B name sp.params body}
+    (h : EWTV3 D dl B name sp F) (hptr : isPtrAt sp.params sp.out = true) {r : TgtResult}
+    (htgt : tgtAnalyze sp.params body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog)
+    (hkr : r.kargRead ≤ 4096)
+    (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out) (hout : r.out = sp.out) :
+    EWLogPermitted F :=
+  EWTV3.log_permitted h hptr htgt hfacts hkr hloads hout
 
 end EW
 

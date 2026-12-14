@@ -96,6 +96,7 @@ import RjLLVM.Refinement.Deterministic
 import RjLLVM.Refinement.Observation
 import RjLLVM.Refinement.Refines
 import RjLLVM.Refinement.TV3
+import RjLLVM.Refinement.FullModule
 import RjLLVM.Refinement.TgtAccess
 import RjLLVM.Refinement.TgtTrace
 import RjLLVM.Refinement.TgtLog

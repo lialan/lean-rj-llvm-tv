@@ -9,6 +9,8 @@ import RjLLVM.Refinement.StrictExamples
   (`add3_O0_O3_bytes_differ`).
 * A certificate is about the model of the library: a type with another model has no proof
   (`no_other_model`).
+* A type of the claim of PR 07 has no proof (`no_old_claim`); the claim version is pinned
+  (`claim_version`). The module check of `fill_i32` holds (`fill_module`).
 * The contract descriptor is bound to the source: `fill_i32` with a `read` buffer instead of the
   canonical `write` buffer has no proof, in any profile (`fill_wrong_access`).
 * `ll_source%` gives the same source as the library constants (`ll_source_fill`); it rejects a
@@ -22,11 +24,13 @@ namespace RjLLVMTest.StrictTV3
 
 open RjLLVM.Gen RjLLVM.Gen.Source RjLLVM.Gen.Source.Examples RjLLVM.Strict
 
-example : StrictTV3 ⟨fill_i32_src, fill_i32_def, fill_i32_dl⟩ Kernels.FillI32.hsaco "fill_i32"
+example : StrictTV3 ⟨fill_i32_src, fill_i32_def, fill_i32_dl, Examples.fill_i32_top⟩
+    Kernels.FillI32.hsaco "fill_i32"
     Examples.FillI32.contract .checkedSync ModelVersion.current :=
   Examples.FillI32.sync
 
-example : StrictTV3 ⟨add3_i32_src, add3_i32_def, add3_i32_dl⟩ Kernels.Add3I32O0.hsaco "add3_i32"
+example : StrictTV3 ⟨add3_i32_src, add3_i32_def, add3_i32_dl, Examples.add3_i32_top⟩
+    Kernels.Add3I32O0.hsaco "add3_i32"
     Examples.add3Contract .checkedAsync ModelVersion.current :=
   Examples.Add3I32O0.async
 
@@ -46,6 +50,25 @@ theorem no_other_model {src : Source} {B : ByteArray} {e : String} {c : Contract
   revert this
   decide +kernel
 
+/-- The claim version of this checkout (`RjLLVM.Strict.claimVersion`): 2, the claim with the
+full module `ewFull`, the module check `ModuleEnv` and the access log. -/
+theorem claim_version : ModelVersion.current.claim = 2 := rfl
+
+/-- A certificate type of the claim of PR 07 (version 1, with the hypothesis `fidelity`) has no
+proof. -/
+theorem no_old_claim {src : Source} {B : ByteArray} {e : String} {c : ContractDesc}
+    {p : Profile} : ¬ StrictTV3 src B e c p { ModelVersion.current with claim := 1 } := by
+  intro h
+  have := congrArg ModelVersion.claim h.model_current
+  revert this
+  decide +kernel
+
+/-- The module check of `fill_i32`: `initModuleExec` of the parsed module gives tables that pass
+`envOk`, no inaccessible object, and the definition of `@fill_i32` is `fill_i32_def`. -/
+theorem fill_module : ModuleEnv ⟨fill_i32_src, fill_i32_def, fill_i32_dl, Examples.fill_i32_top⟩
+    "fill_i32" :=
+  ModuleEnv.of_checks (by decide +kernel) (by kernel_rfl)
+
 /-- `fill_i32` with a `read` output buffer. -/
 def wrongContract : ContractDesc :=
   { kernel := "fill_i32", args := [⟨.ptr, some .read⟩, ⟨.i32, none⟩] }
@@ -56,8 +79,10 @@ theorem fill_accesses : srcAccesses fill_i32_def fill_i32_spec = some [⟨0, .wr
 /-- The contract descriptor is the canonical one of the source: a wrong permission has no
 proof, in any profile. -/
 theorem fill_wrong_access {B : ByteArray} {p : Profile} {m : ModelVersion} :
-    ¬ StrictTV3 ⟨fill_i32_src, fill_i32_def, fill_i32_dl⟩ B "fill_i32" wrongContract p m := by
-  have key : ∀ sp, ¬ Bound ⟨fill_i32_src, fill_i32_def, fill_i32_dl⟩ "fill_i32" wrongContract sp := by
+    ¬ StrictTV3 ⟨fill_i32_src, fill_i32_def, fill_i32_dl, Examples.fill_i32_top⟩ B "fill_i32"
+      wrongContract p m := by
+  have key : ∀ sp, ¬ Bound ⟨fill_i32_src, fill_i32_def, fill_i32_dl, Examples.fill_i32_top⟩
+      "fill_i32" wrongContract sp := by
     rintro sp ⟨hs, accs, ha, hc⟩
     rw [RjLLVM.Refinement.TV3.Examples.FillI32.src_ok] at hs
     cases hs
@@ -70,6 +95,7 @@ theorem fill_wrong_access {B : ByteArray} {p : Profile} {m : ModelVersion} :
 
 /-- `ll_source%` elaborates the library's source. -/
 theorem ll_source_fill :
-    (ll_source% fill_i32_src "fill_i32") = ⟨fill_i32_src, fill_i32_def, fill_i32_dl⟩ := rfl
+    (ll_source% fill_i32_src "fill_i32") =
+      ⟨fill_i32_src, fill_i32_def, fill_i32_dl, Examples.fill_i32_top⟩ := rfl
 
 end RjLLVMTest.StrictTV3

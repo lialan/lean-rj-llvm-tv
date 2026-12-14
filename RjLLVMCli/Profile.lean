@@ -57,16 +57,23 @@ def claim : Profile → String
 attributes, the projected source environment, and the ISA model in which memory accesses complete \
 at issue. It does not prove that the full LLVM module is defined, that every target run \
 terminates, or anything about other memory timings."
-  | .checkedSync => "StrictTV3 ... .checkedSync: EWCheckedSync (source defined, a target run \
-exists, every target run completes, Refines over the common observation, access permissions, \
-NoExternalReleases) against the projected source; the per-work-item theorems of PR 03; and \
-EWCheckedSync against every full-module behaviour that satisfies the named hypothesis \
-`fidelity`. Synchronous memory model only."
+  | .checkedSync => "StrictTV3 ... .checkedSync: ModuleEnv (initModuleExec of the parsed module \
+gives tables that pass envOk, the entry's definition is the analysed one, no inaccessible object; \
+checked by the kernel) and SyncEvidence: EWCheckedSync (source defined, a target run exists, \
+every target run completes, Refines over the common observation, access permissions, \
+NoExternalReleases) against the projected source; the per-work-item theorems of PR 03; \
+SourceFidelity of the full module ewFull (ewFull_fidelity, proved); EWCheckedSync against the \
+full module ewFull fns decls for every table with envOk and every layout with LayoutsWf \
+(StrictTV3.checkedSync_module: the module's own tables and layout); layout_exists; and the \
+access log (EWLogPermitted: every logged entry from the launch to the halt is EntryPermitted, \
+the faults do not change). Synchronous memory model only."
   | .checkedAsync => "StrictTV3 ... .checkedAsync: the checked-sync claim and EWCheckedAsync \
-(PR 06) against the projected source and under `fidelity`: every reachable state of the \
-asynchronous wave machine issues safely, every halted run has the final state and the \
-observation of the synchronous run, a halting run exists, and every Fair run halts; under the \
-named model assumptions A-ASYNC, A-CAPTURE, A-WAIT0, A-STORE-VIS, A-PREFETCH, A-END."
+(PR 06) against the projected source and against the full module ewFull fns decls for every \
+table with envOk and every layout with LayoutsWf (StrictTV3.checkedAsync_module): every \
+reachable state of the asynchronous wave machine issues safely, every halted run has the final \
+state and the observation of the synchronous run, a halting run exists, and every Fair run \
+halts; under the named model assumptions A-ASYNC, A-CAPTURE, A-WAIT0, A-STORE-VIS, A-PREFETCH, \
+A-END."
 
 /-- The Lean constructor of `RjLLVM.Strict.Profile`. -/
 def leanCtor : Profile → String
@@ -88,18 +95,20 @@ scheduler that never completes a request is not covered",
     "the asynchronous machine (RjLLVM.Timing.Async) is defined in this repository over the decoded \
 instructions; it is not derived from lean-rj-isa"]
 
-/-- The boundaries of PR 03 that a `checked-sync` theorem keeps as named hypotheses or trusted
-checks (`RjLLVM.Strict.SyncEvidence`). -/
+/-- The boundaries of the source side that a `checked-sync` theorem keeps (`RjLLVM.Strict.Source`,
+`RjLLVM.Strict.ModuleEnv`). The full-module fidelity (`SyncEvidence.fidelity`, `ewFull_fidelity`),
+`envOk` of the module's tables (`ModuleTables.envOk`, kernel-checked) and the layouts
+(`SyncEvidence.layout_exists`, `ModuleTables.layoutsWf`) are proved, not boundaries. -/
 def fidelityBoundaries : List String := [
-    "fidelity (StrictTV3.claim, SyncEvidence.full): SourceFidelity of the kernel-level full-module \
-behaviour Full over EWIn is a hypothesis; PR 03 proves the per-work-item theorems \
-(SyncEvidence.lane), not their lift to the 32 work-items",
-    "envOk (SyncEvidence.lane): the module's function and declaration tables pass envOk; rjtv and \
-ll_source% check this on the text (RjLLVM.CheckedModule.check), the kernel does not",
-    "layoutsWf (SyncEvidence.lane): the layouts Lf of the full module's buffers have well-formed \
-memories; a hypothesis",
-    "parser-trusted: the definition and the DataLayout come from the text through the parser of \
-lean-nano-llvm at elaboration time (ll_source%); the kernel does not check the parse"]
+    "parser-trusted (RjLLVM.Strict.Source, ll_source%, RjLLVM.LLVM.Text.parse): the definition \
+src.defn, the DataLayout src.dl and the parsed module src.top come from the text through the \
+parser of lean-nano-llvm at elaboration time; the kernel does not check the parse. The full \
+module (ModuleEnv: initModuleExec src.top, envOk, the entry's definition, ewFull_fidelity) is \
+checked by the kernel from src.top",
+    "LLVM semantics (LeanNanoLlvm.Semantics.initModuleExec, Step, semantics configuration \
+.modern): the meaning of the source is lean-nano-llvm's semantics; the full module ewFull runs \
+the 32 work-items one after another in every order (the race-free launches of the contract) and \
+observes the buffers and the launch image (srcObsL), not the module's globals"]
 
 /-- What a `legacy-sync` result does not prove (plan(1).md §1, §2, §3). -/
 def legacyGaps : List String := [
@@ -112,18 +121,18 @@ equality of the outputs of one run",
     "access permissions: every source and target access is within the permission of its \
 buffer (read, write, read_write, unused)"]
 
-/-- The access log: proved outside this certificate type (audit/base), not yet a field of
-`StrictTV3`. -/
+/-- The access log: a field of the `checked-sync` and `checked-async` evidence
+(`SyncEvidence.accessLog`); not part of the `legacy-sync` claim. -/
 def accessLogNote : String :=
   "access log: every entry the machine logs from the launch to the halt is EntryPermitted and the \
-faults do not change; proved for every EWTV3 kernel by EWTV3.log_permitted / ew_log_permitted \
-(RjLLVM.Refinement.TgtLog, audit/base); not yet a field of StrictTV3 in this certificate version"
+faults do not change (RjLLVM.Refinement.TV3.EWLogPermitted, EWTV3.log_permitted); a field of \
+checked-sync and checked-async (RjLLVM.Strict.SyncEvidence.accessLog), not claimed by legacy-sync"
 
 /-- The open obligations of a result of the profile. -/
 def obligations : Profile → List String
   | .legacySync => legacyGaps ++ [asyncObligation, accessLogNote]
-  | .checkedSync => fidelityBoundaries ++ [asyncObligation, accessLogNote]
-  | .checkedAsync => fidelityBoundaries ++ asyncBoundaries ++ [accessLogNote]
+  | .checkedSync => fidelityBoundaries ++ [asyncObligation]
+  | .checkedAsync => fidelityBoundaries ++ asyncBoundaries
 
 end Profile
 

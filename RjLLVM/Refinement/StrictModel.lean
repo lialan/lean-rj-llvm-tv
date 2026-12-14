@@ -17,9 +17,9 @@ values into the certificate file `Cert.lean`. The type itself is in
   buffers, alignment 4, no null pointer, no overlap with the code object, the kernarg segment and
   the other buffers) is the definition of the contract class, `EWLaunchContract` and `ewInputs`.
   `rjtv` reads the descriptor from the user's contract JSON.
-* `ModelVersion`: the timing table version (`RjLLVM.Timing.tableVersion`), the ids of its named
-  assumptions, the environment assumptions, the Lean toolchain and the dependency pins that this
-  library was built for. `ModelVersion.current` is the value of this checkout;
+* `ModelVersion`: the version of the claim (`claimVersion`), the timing table version
+  (`RjLLVM.Timing.tableVersion`), the ids of its named assumptions, the environment assumptions,
+  the Lean toolchain and the dependency pins that this library was built for. `ModelVersion.current` is the value of this checkout;
   `scripts/check_deps.sh` checks `leanToolchain` and `depPins` against `lean-toolchain` and
   `lake-manifest.json`.
 -/
@@ -76,8 +76,20 @@ def depPins : List (String × String) :=
 def envAssumptions : List String :=
   ["NoExternalReleases", "single-wave", "contract", "no-concurrent-writer"]
 
+/-- The version of the claim of `RjLLVM.Strict.StrictTV3` (`RjLLVM.Strict.Claim`). A change of
+the certificate type increments it, so a certificate of an older claim does not check.
+
+* 1: PR 07; the full-module part of `checkedSync` and `checkedAsync` under the hypothesis
+  `fidelity : SourceFidelity …`.
+* 2: the full module `ewFull` and its `SourceFidelity` are proved (`ewFull_fidelity`); the
+  module's tables are checked in the kernel (`ModuleEnv`); `layout_exists`; the access log
+  (`SyncEvidence.accessLog`). -/
+def claimVersion : Nat := 2
+
 /-- The model a certificate is about. -/
 structure ModelVersion where
+  /-- `claimVersion`. -/
+  claim : Nat
   /-- `RjLLVM.Timing.tableVersion`. -/
   timingTable : String
   /-- The ids of the named assumptions of the timing table (`RjLLVM.Timing.assumptions`). -/
@@ -92,6 +104,7 @@ structure ModelVersion where
 
 /-- The model of this checkout. -/
 def ModelVersion.current : ModelVersion where
+  claim := claimVersion
   timingTable := RjLLVM.Timing.tableVersion
   timingAssumptions := RjLLVM.Timing.assumptions.map (·.1)
   environment := envAssumptions

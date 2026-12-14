@@ -10,8 +10,8 @@ import RjLLVMCli.Verdict
 `result.json` and the text output of `rjtv prove`, `replay` and `revalidate` list, for every
 verdict:
 
-* `source_fidelity`: the level (`parser-trusted`) and the boundaries of PR 03 that the theorem
-  keeps as named hypotheses or trusted checks (`RjLLVMCli.Profile.fidelityBoundaries`);
+* `source_fidelity`: the level (`parser-trusted`) and the boundaries of the source side that the
+  theorem keeps (`RjLLVMCli.Profile.fidelityBoundaries`);
 * `timing_model`: the memory timing model of the claim: synchronous for `legacy-sync` and
   `checked-sync`; for `checked-async` the asynchronous machine of PR 06 with its model
   assumptions (A-*, and `Fair` for completion) and its boundary (defined over the decoded
@@ -106,7 +106,8 @@ def reportFields (p : Profile) (v : Verdict) : List (String × Json) := [
 def reportLines (p : Profile) (v : Verdict) : List String :=
   let level := match p with
     | .legacySync => "parser-trusted, projected environment"
-    | _ => "parser-trusted; boundaries: fidelity, envOk, layoutsWf (named hypotheses), parser"
+    | _ => "parser-trusted; boundaries: the parser, the LLVM semantics (full-module fidelity, \
+envOk and the layouts are proved)"
   let asm := "A-ASYNC, A-CAPTURE, A-WAIT0, A-STORE-VIS, A-PREFETCH, A-END"
   let obl := openObligations p v
   [s!"  source fidelity: {level}",
