@@ -267,6 +267,16 @@ def ultLit (a b : LExpr) (neg : Bool) : Atom × Bool :=
     else (⟨.ult, rnormE a, rnormE b⟩, neg)
   | _ => (⟨.ult, rnormE a, rnormE b⟩, neg)
 
+/-- `a <s b` as a literal; a constant left operand `c` that is not the largest signed value
+turns around: `c <s b ⟺ ¬ (b <s c + 1)`. -/
+def sltLit (a b : LExpr) (neg : Bool) : Atom × Bool :=
+  match a with
+  | .const c =>
+    if c % 2 ^ 32 ≠ 2 ^ 31 - 1 then
+      (⟨.slt, rnormE b, rnormE (.const ((c % 2 ^ 32 + 1) % 2 ^ 32))⟩, !neg)
+    else (⟨.slt, rnormE a, rnormE b⟩, neg)
+  | _ => (⟨.slt, rnormE a, rnormE b⟩, neg)
+
 /-- The literal of a compare: an atom and a polarity (`true`: the negation of the atom). -/
 def lit : CmpP → LExpr → LExpr → Atom × Bool
   | .eq, a, b => (⟨.eq, rnormE a, rnormE b⟩, false)
@@ -275,10 +285,10 @@ def lit : CmpP → LExpr → LExpr → Atom × Bool
   | .uge, a, b => ultLit a b true
   | .ugt, a, b => ultLit b a false
   | .ule, a, b => ultLit b a true
-  | .slt, a, b => (⟨.slt, rnormE a, rnormE b⟩, false)
-  | .sge, a, b => (⟨.slt, rnormE a, rnormE b⟩, true)
-  | .sgt, a, b => (⟨.slt, rnormE b, rnormE a⟩, false)
-  | .sle, a, b => (⟨.slt, rnormE b, rnormE a⟩, true)
+  | .slt, a, b => sltLit a b false
+  | .sge, a, b => sltLit a b true
+  | .sgt, a, b => sltLit b a false
+  | .sle, a, b => sltLit b a true
 
 theorem ult_const_turn (c : Nat) (hc : c % 2 ^ 32 + 1 < 2 ^ 32) (x : BitVec 32) :
     (BitVec.ofNat 32 c).ult x = !(x.ult (BitVec.ofNat 32 (c % 2 ^ 32 + 1))) := by
@@ -303,12 +313,45 @@ theorem ultLit_sound (ρ : Env) (a b : LExpr) (neg : Bool) :
     · simp [Atom.eval, AK.f, rnormE_sound]
   · simp [Atom.eval, AK.f, rnormE_sound]
 
+theorem slt_const_turn (c : Nat) (hc : c % 2 ^ 32 ≠ 2 ^ 31 - 1) (x : BitVec 32) :
+    (BitVec.ofNat 32 c).slt x = !(x.slt (BitVec.ofNat 32 ((c % 2 ^ 32 + 1) % 2 ^ 32))) := by
+  have hx := x.isLt
+  unfold BitVec.slt
+  rw [BitVec.toInt_eq_toNat_cond, BitVec.toInt_eq_toNat_cond, BitVec.toInt_eq_toNat_cond]
+  simp only [BitVec.toNat_ofNat, Nat.mod_mod]
+  have hc' := Nat.mod_lt c (show 0 < 2 ^ 32 by decide)
+  generalize c % 2 ^ 32 = d at hc hc' ⊢
+  rw [Bool.eq_iff_iff]
+  simp only [decide_eq_true_eq, Bool.not_eq_true', decide_eq_false_iff_not]
+  by_cases hd : d + 1 < 2 ^ 32
+  · rw [Nat.mod_eq_of_lt hd]
+    split <;> split <;> split <;> omega
+  · have : d = 2 ^ 32 - 1 := by omega
+    subst this
+    simp only [show (2 ^ 32 - 1 + 1) % 2 ^ 32 = 0 by decide]
+    split <;> split <;> split <;> omega
+
+theorem sltLit_sound (ρ : Env) (a b : LExpr) (neg : Bool) :
+    Bool.xor (sltLit a b neg).2 ((sltLit a b neg).1.eval ρ) =
+      Bool.xor neg ((a.eval ρ).slt (b.eval ρ)) := by
+  unfold sltLit
+  split
+  · rename_i c
+    split
+    · rename_i hc
+      simp only [Atom.eval, AK.f, rnormE_sound, LExpr.eval]
+      rw [slt_const_turn c hc]
+      cases neg <;> simp
+    · simp [Atom.eval, AK.f, rnormE_sound]
+  · simp [Atom.eval, AK.f, rnormE_sound]
+
 /-- **A compare is its literal.** -/
 theorem lit_sound (ρ : Env) (p : CmpP) (a b : LExpr) :
     Bool.xor (lit p a b).2 ((lit p a b).1.eval ρ) = p.f (a.eval ρ) (b.eval ρ) := by
   cases p <;> simp only [lit, CmpP.f]
   all_goals first
     | (rw [ultLit_sound]; simp)
+    | (rw [sltLit_sound]; simp)
     | simp [Atom.eval, AK.f, rnormE_sound]
 
 /-! ## Evaluation under an assignment -/
@@ -538,5 +581,86 @@ theorem BExpr.eval_mkAnd (ρ : Env) (a b : BExpr) : (BExpr.mkAnd a b).eval ρ = 
   split
   · rename_i h; subst h; simp [BExpr.eval]
   · rfl
+
+/-! ## Ground conditions -/
+
+/-- An expression without leaves that read the environment. -/
+def _root_.RjLLVM.Gen.LExpr.isGround : LExpr → Bool
+  | .buf _ | .arg _ | .lane => false
+  | .const _ => true
+  | .ac _ a b | .sub a b | .shlv a b | .lshrv a b | .ashrv a b => a.isGround && b.isGround
+  | .not a | .shl a _ | .lshr a _ | .ashr a _ => a.isGround
+
+/-- The environment with every value `0`. -/
+def env0 : Env := ⟨fun _ => 0, fun _ => 0, 0⟩
+
+theorem _root_.RjLLVM.Gen.LExpr.eval_ground : ∀ {e : LExpr}, e.isGround = true →
+    ∀ ρ ρ' : Env, e.eval ρ = e.eval ρ'
+  | .buf _, h, _, _ | .arg _, h, _, _ | .lane, h, _, _ => by simp [LExpr.isGround] at h
+  | .const _, _, _, _ => rfl
+  | .ac _ a b, h, ρ, ρ' | .sub a b, h, ρ, ρ' | .shlv a b, h, ρ, ρ' | .lshrv a b, h, ρ, ρ'
+  | .ashrv a b, h, ρ, ρ' => by
+    simp only [LExpr.isGround, Bool.and_eq_true] at h
+    simp only [LExpr.eval, LExpr.eval_ground h.1 ρ ρ', LExpr.eval_ground h.2 ρ ρ']
+  | .not a, h, ρ, ρ' | .shl a _, h, ρ, ρ' | .lshr a _, h, ρ, ρ' | .ashr a _, h, ρ, ρ' => by
+    simp only [LExpr.isGround] at h
+    simp only [LExpr.eval, LExpr.eval_ground h ρ ρ']
+
+/-- The value of a condition that holds or fails in every lane: its compares are on ground
+operands. -/
+def BExpr.decide? : BExpr → Option Bool
+  | .tt => some true
+  | .ff => some false
+  | .cmp p a b => if a.isGround && b.isGround then some (p.f (a.eval env0) (b.eval env0)) else none
+  | .not a => a.decide?.map (!·)
+  | .and a b =>
+    match a.decide?, b.decide? with
+    | some x, some y => some (x && y)
+    | _, _ => none
+  | .or a b =>
+    match a.decide?, b.decide? with
+    | some x, some y => some (x || y)
+    | _, _ => none
+  | .xor a b =>
+    match a.decide?, b.decide? with
+    | some x, some y => some (Bool.xor x y)
+    | _, _ => none
+
+theorem BExpr.decide?_sound : ∀ {c : BExpr} {v : Bool}, c.decide? = some v → ∀ ρ, c.eval ρ = v
+  | .tt, v, h, _ | .ff, v, h, _ => by simp only [BExpr.decide?, Option.some.injEq] at h; subst h; rfl
+  | .cmp p a b, v, h, ρ => by
+    simp only [BExpr.decide?] at h
+    split at h
+    · rename_i hg
+      simp only [Bool.and_eq_true] at hg
+      simp only [Option.some.injEq] at h
+      subst h
+      simp only [BExpr.eval, LExpr.eval_ground hg.1 ρ env0, LExpr.eval_ground hg.2 ρ env0]
+    · cases h
+  | .not a, v, h, ρ => by
+    simp only [BExpr.decide?, Option.map_eq_some_iff] at h
+    obtain ⟨x, hx, rfl⟩ := h
+    simp only [BExpr.eval, BExpr.decide?_sound hx ρ]
+  | .and a b, v, h, ρ | .or a b, v, h, ρ | .xor a b, v, h, ρ => by
+    simp only [BExpr.decide?] at h
+    split at h
+    · rename_i x y hx hy
+      simp only [Option.some.injEq] at h
+      subst h
+      simp only [BExpr.eval, BExpr.decide?_sound hx ρ, BExpr.decide?_sound hy ρ]
+    · cases h
+
+/-! ## Selections of conditions -/
+
+/-- `c ? a : b` on conditions. -/
+def BExpr.bite (c a b : BExpr) : BExpr := if a = b then a else .or (.and c a) (.and (.not c) b)
+
+theorem BExpr.eval_bite (ρ : Env) (c a b : BExpr) :
+    (BExpr.bite c a b).eval ρ = if c.eval ρ then a.eval ρ else b.eval ρ := by
+  unfold BExpr.bite
+  split
+  · rename_i h; subst h; split <;> rfl
+  · simp only [BExpr.eval]
+    cases c.eval ρ <;> simp
 
 end RjLLVM.Gen.CFG

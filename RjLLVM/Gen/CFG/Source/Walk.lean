@@ -74,7 +74,10 @@ theorem runTerm_k {J : Jump} (hJ : KOk J) {cur : BlockId} {term : Terminator} {�
     rw [← h]
   · exact hJ _ _ _ _ _ _ _ h
   · split at h
-    · exact joinRes_k (fun r' h' => hJ _ _ _ _ _ _ _ h') h
+    · split at h
+      · exact hJ _ _ _ _ _ _ _ h
+      · exact hJ _ _ _ _ _ _ _ h
+      · exact joinRes_k (fun r' h' => hJ _ _ _ _ _ _ _ h') h
     · cases h
   · cases h
 
@@ -258,6 +261,23 @@ theorem term_ok (hnr : D.prototype.isNoReturn = false) (hret : D.retType? = some
   · rename_i c t f
     split at h
     · rename_i bc hbc
+      split at h
+      · rename_i hd
+        have hcond := leaf_reg (dl := st.dataLayout) (cfg := st.config) (mem := st.memory)
+          (ty := .i1) (hΔ c bc hbc)
+        rw [BExpr.decide?_sound hd] at hcond
+        obtain ⟨blk, ups, hfind, hphis, hK⟩ := hJ _ _ _ _ _ _ h st fr _ hS hΓ hΔ
+        have hiff := Step.condBr_val_det_iff hS.frames hc (term_eq hS.term) hcond
+          (by rw [hS.defn]; exact hfind) rfl (by rw [hS.cur] at hphis ⊢; exact hphis)
+        exact detHalts_next hiff hwf hK
+      · rename_i hd
+        have hcond := leaf_reg (dl := st.dataLayout) (cfg := st.config) (mem := st.memory)
+          (ty := .i1) (hΔ c bc hbc)
+        rw [BExpr.decide?_sound hd] at hcond
+        obtain ⟨blk, ups, hfind, hphis, hK⟩ := hJ _ _ _ _ _ _ h st fr _ hS hΓ hΔ
+        have hiff := Step.condBr_val_det_iff hS.frames hc (term_eq hS.term) hcond
+          (by rw [hS.defn]; exact hfind) rfl (by rw [hS.cur] at hphis ⊢; exact hphis)
+        exact detHalts_next hiff hwf hK
       obtain ⟨v₁, v₂, h₁, h₂, rfl⟩ := joinRes_some h
       rw [CExpr.eval_mkIte]
       have hcond := leaf_reg (dl := st.dataLayout) (cfg := st.config) (mem := st.memory)
@@ -308,10 +328,11 @@ theorem code_ok (hphi : D.phisChoiceFree = true) (hnr : D.prototype.isNoReturn =
     simp only [runCode] at h
     split at h
     · rename_i hfo
-      simp only [Bool.and_eq_true, List.isEmpty_iff] at hfo
+      simp only [Bool.and_eq_true, List.all_eq_true] at hfo
       split at h
       · rename_i Γ' st' hs
-        refine base_step hphi hdl hB hw hs hfo.1 hfo.2 (fun k e he => ?_) hS hΓ hΔ hwf
+        refine base_step hphi hdl hB hw hs hfo.1
+          (fun o ho => Obl.holds_of_groundOk (hfo.2 o ho) _) (fun k e he => ?_) hS hΓ hΔ hwf
           (fun st'' fr'' hS' hΓ' hΔ' hwf' =>
             code_ok hphi hnr hret hdl hB hw hJ hJk cs Γ' Δ st' st'' fr'' v h hS' hΓ' hΔ' hwf')
         subst he

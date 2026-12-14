@@ -31,7 +31,7 @@ structure CFShaped (D : Definition) (sp : CFSpec) (argTys : List LlvmType) (blk 
   params : paramsOf argTys = some sp.params
   code : decodeAllC blk.code = some cs
   len : D.args.length = sp.params.length
-  run : runCode (walk D D.blocks.length) blk.id blk.terminator.2 cs
+  run : runCode (walk D (cfFuel D)) blk.id blk.terminator.2 cs
     (initCtx 0 D.args sp.params []) [] none = some (sp.out, sp.val)
   wf : sp.wf = true
 

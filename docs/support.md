@@ -152,21 +152,34 @@ constant and constants (`xor x, -1` as `not x`); `and`, `or`, `xor`, `smin`, `sm
 commutativity and associativity of each one operation. An equal value with another normal form
 gives UNKNOWN.
 
-**Control flow** (`RjLLVM/Gen/CFG/`, theorem `cf_tv`; fixtures `ifelse_i32`, `select_i32`; not
-yet on the `rjtv prove` path): an acyclic CFG with `icmp`, `select i1`, `br i1` and `phi i32`
-on the source side (`cfSrcAnalyze`), divergent `if`/`else` with EXEC masks, `v_cmp*`,
-`v_cndmask_b32` and `s_cbranch_execz` on the target side (`cfTgtAnalyze`). The straight-line
-shapes inside it:
+**Control flow** (`RjLLVM/Gen/CFG/`, theorem `cf_tv`; fixtures `ifelse_i32`, `select_i32`,
+`uniform_i32`, `sum4_i32`; not yet on the `rjtv prove` path): a CFG with `icmp`, `select i1`,
+`br i1` and `phi i32` on the source side (`cfSrcAnalyze`), divergent `if`/`else` with EXEC
+masks, `v_cmp*`, `v_cndmask_b32` and `s_cbranch_execz`, or uniform branches on SCC, on the
+target side (`cfTgtAnalyze`). The straight-line shapes inside it:
 
-* Source: the shapes of `srcAnalyze` without a definedness obligation (`oblOf Γ s = []`),
-  `llvm.{s,u}{min,max}.i32` and `llvm.abs.i32(a, i1 false)` included. Rejected by
-  `cfSrcAnalyze`: the shapes that need an obligation (`nuw`/`nsw`/`exact`/`disjoint`, shifts by a
-  register, `llvm.abs` with `i1 true`); the CFG analysis does not carry obligations.
+* Source: the shapes of `srcAnalyze` without a definedness obligation, or whose obligations are
+  on ground operands and hold (`Obl.groundOk`, as `add nuw nsw %k, 1` with `%k` a constant on
+  the path); `llvm.{s,u}{min,max}.i32` and `llvm.abs.i32(a, i1 false)` included. Rejected: the
+  other shapes that need an obligation (`nuw`/`nsw`/`exact`/`disjoint`, shifts by a register,
+  `llvm.abs` with `i1 true`); the CFG analysis does not carry obligations.
+* Source loops: a `br i1` whose condition is ground (`BExpr.decide?`) is followed, not joined,
+  so a loop with a constant trip count is walked iteration by iteration (at most
+  `blocks + 256` jumps, `cfFuel`). A loop whose exit test is not ground gives `none`.
 * Target: every `TI` form of `tgtAnalyze`, `TI.vbin` with each `VOp` (`.bin VBin`, `.un VUn`,
   `.s SOp`). A SALU operation (`.s`) writes an SGPR on every lane, whatever EXEC is: its value
-  is the uniform `SV.val`, and it is not *inert*, so `s_cbranch_execz` cannot skip it. `s_mov_b32`
-  in the CFG decoder is a lane-mask move (`CI.smask`); a `s_mov_b32` of a scalar value is not
-  supported there.
+  is the uniform `SV.val`, and it is not *inert*, so `s_cbranch_execz` cannot skip it.
+  `s_mov_b32` in the CFG decoder (`CI.smask .mov`) moves a lane mask and/or a scalar value.
+* Target, uniform control flow (`runF`, `Target/SoundU.lean`): `s_cmp_<p>_{i32,u32}` (SCC := the
+  compare, `CI.scmp`), `s_add_co_*`, `s_sub_co_*`, `s_{min,max}_{i32,u32}` (`CI.sarith`; a
+  ground result is folded to a constant), `s_branch`, `s_cbranch_scc0`, `s_cbranch_scc1`
+  (`CI.brc`). A branch whose condition is decided is followed (a backward branch too: a
+  constant-count loop is unrolled, at most `2 * size + 256` steps); an undecided branch must be
+  forward: the target gets the state with the path condition `pc ∧ c`, the fall-through
+  `pc ∧ ¬c`, and the states join at the target (`CState.merge`: registers select on the path
+  condition, scalar values that differ become unknown, the stores must be equal). A body is
+  analysed by `CState.run` (EXEC branches) or else by `runF`; EXEC branches inside uniform
+  control flow, and loops whose trip count is a kernel argument (`sum_n_i32`), give `none`.
 
 Fixtures of the class: `fill_i32`, `add3_i32`, `add3_i32_O0`, `xorsub_i32`, `shlor_i32`,
 `madd_i32` (`RjLLVM/Gen/Source/Examples.lean`, `RjLLVM/Gen/Target/Examples.lean`). At the

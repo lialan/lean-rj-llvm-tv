@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
-import RjLLVM.Gen.CFG.Target.Sound
+import RjLLVM.Gen.CFG.Target.SoundU
 import RjLLVM.Gen.Target
 
 /-!
@@ -39,7 +39,8 @@ variable {inp : Inputs}
 
 theorem cfTgtAnalyze_spec {ps : List Param} {body : Array (BitVec 32)} {r : CTgtResult}
     (h : cfTgtAnalyze ps body = some r) :
-    body.size < 2 ^ 32 ∧ ∃ A, CState.init.run ps 0 r.prog = some A ∧ A.out = some (r.out, r.val) ∧
+    body.size < 2 ^ 32 ∧ ∃ A, runAll ps r.prog (2 * body.size + 256) = some A ∧
+      A.out = some (r.out, r.val) ∧
       A.kmax = r.kargRead ∧ A.loads = r.loads := by
   unfold cfTgtAnalyze at h
   split at h
@@ -107,8 +108,19 @@ theorem cf_body_reach (hrel : ∀ k, inp.releases k = []) {ps : List Param}
       obtain ⟨rfl, -⟩ := he
       exact hout⟩
   have hpc0 : s0.pc = b + BitVec.ofNat 64 (4 * 0) := by rw [hpc]; exact (BitVec.add_zero b).symm
-  obtain ⟨u, w, Mt, hu, hJu, hR⟩ := crun_reach hrel hs Pr r.prog.length r.prog 0 _ A st s0 M
-    (Nat.le_refl _) hfacts hA hJ hpc0 (crel_init ps M hv hex hJ.ready) hB
+  have hR0 := crel_init ps M hv hex hJ.ready
+  obtain ⟨u, w, Mt, hu, hJu, hR⟩ : ∃ u w Mt,
+      Reach ((mregion b body.size Pr).sys (mmachine cfg Table.forms5 inp))
+        ((mregion b body.size Pr).exitTest (mmachine cfg Table.forms5 inp)) st (.exit u) ∧
+      MInv inp b body {} L u w Mt ∧ CRel ps M s0 A w Mt := by
+    unfold runAll at hA
+    split at hA
+    · rename_i A0 h0
+      cases hA
+      exact crun_reach hrel hs Pr r.prog.length r.prog 0 _ _ st s0 M (Nat.le_refl _) hfacts h0 hJ
+        hpc0 hR0 hB
+    · exact runF_reach hrel hs Pr hfacts _ 0 _ [] A hA hB 0 CState.init st s0 M (.inl ⟨rfl, rfl⟩)
+        hJ hpc0 ⟨hR0, fun _ _ => rfl, fun x hx => by cases hx⟩
   obtain ⟨E, a, byte, hE, ha, hbyte, hmem⟩ := hR.mem1 r.out r.val hout'
   have hP := hout.1
   have hasc : LaneAsc E a 4 := by

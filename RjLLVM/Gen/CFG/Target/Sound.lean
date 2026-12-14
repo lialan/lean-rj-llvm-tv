@@ -498,6 +498,62 @@ theorem crel_setSG {A : CState} {t t' : WaveState cfg} {Mt : Bytes} (hR : CRel p
   · rw [hv]; exact hR.vg r l hl w hw
   · rw [hvcc]; exact hR.vcc b' hb' l hl
 
+/-- An SGPR set to the value `v`, with the abstract value `sv` and lane mask `mo`. -/
+theorem crel_setSV {A : CState} {t t' : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
+    {D : Nat} {sv : SV} {mo : Option BExpr} {v : BitVec 32}
+    (hexec : execOf t' = execOf t) (hwm : t'.vgprWriteMaskView = t.vgprWriteMaskView)
+    (hs : ∀ j ≤ 101, t'.readCell (.sgpr j) = if j = D then v else t.readCell (.sgpr j))
+    (hv : ∀ r l, t'.readCell (.vgpr r l) = t.readCell (.vgpr r l))
+    (hvcc : t'.readCell .vccLo = t.readCell .vccLo)
+    (hsv : SVOk ps M s0 sv v)
+    (hmo : ∀ b, mo = some b → ∀ l < 32, v.getLsbD l = b.eval (tgtEnv ps M s0 l)) :
+    CRel ps M s0 { A with sg := fun j => if j = D then sv else A.sg j,
+                          sm := fun j => if j = D then mo else A.sm j } t' Mt := by
+  refine ⟨fun l hl => ?_, fun l hl => ?_, fun j hj => ?_, fun j hj b' hb' l hl => ?_,
+    fun r l hl w hw => ?_, hR.mem0, hR.mem1, fun b' hb' l hl => ?_⟩
+  · rw [hexec]; exact hR.exec l hl
+  · rw [hwm]; exact hR.wm l hl
+  · rw [hs j hj]
+    show SVOk ps M s0 (if j = D then _ else _) _
+    split
+    · exact hsv
+    · exact hR.sg j hj
+  · rw [hs j hj]
+    simp only at hb'
+    split
+    · rename_i h; rw [if_pos h] at hb'; exact hmo b' hb' l hl
+    · rename_i h; rw [if_neg h] at hb'; exact hR.sm j hj b' hb' l hl
+  · rw [hv]; exact hR.vg r l hl w hw
+  · rw [hvcc]; exact hR.vcc b' hb' l hl
+
+/-- The relation reads only `g`, `sg`, `sm`, `vcc`, `vg` and `out`. -/
+theorem crel_congr {A A' : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
+    (hg : A'.g = A.g) (hsg : A'.sg = A.sg) (hsm : A'.sm = A.sm) (hvcc : A'.vcc = A.vcc)
+    (hvg : A'.vg = A.vg) (hout : A'.out = A.out) : CRel ps M s0 A' t Mt := by
+  refine ⟨fun l hl => ?_, hR.wm, fun j hj => ?_, fun j hj b hb l hl => ?_,
+    fun r l hl w hw => ?_, fun h => hR.mem0 (hout ▸ h), fun p e h => hR.mem1 p e (hout ▸ h),
+    fun b hb l hl => ?_⟩
+  · rw [hg]; exact hR.exec l hl
+  · rw [hsg]; exact hR.sg j hj
+  · rw [hsm] at hb; exact hR.sm j hj b hb l hl
+  · rw [hvg] at hw; exact hR.vg r l hl w hw
+  · rw [hvcc] at hb; exact hR.vcc b hb l hl
+
+/-- Every register the relation reads kept. -/
+theorem crel_keep {A : CState} {t t' : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
+    (hexec : execOf t' = execOf t) (hwm : t'.vgprWriteMaskView = t.vgprWriteMaskView)
+    (hs : ∀ j ≤ 101, t'.readCell (.sgpr j) = t.readCell (.sgpr j))
+    (hv : ∀ r l, t'.readCell (.vgpr r l) = t.readCell (.vgpr r l))
+    (hvcc : t'.readCell .vccLo = t.readCell .vccLo) : CRel ps M s0 A t' Mt := by
+  refine ⟨fun l hl => ?_, fun l hl => ?_, fun j hj => ?_, fun j hj b hb l hl => ?_,
+    fun r l hl w hw => ?_, hR.mem0, hR.mem1, fun b hb l hl => ?_⟩
+  · rw [hexec]; exact hR.exec l hl
+  · rw [hwm]; exact hR.wm l hl
+  · rw [hs j hj]; exact hR.sg j hj
+  · rw [hs j hj]; exact hR.sm j hj b hb l hl
+  · rw [hv]; exact hR.vg r l hl w hw
+  · rw [hvcc]; exact hR.vcc b hb l hl
+
 /-- A SGPR set to a lane mask. -/
 theorem crel_setS {A : CState} {t t' : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
     {D : Nat} {b : BExpr} {v : BitVec 32}
@@ -630,13 +686,31 @@ theorem step_le {ps : List Param} {A A' : CState} {k : Nat} {P : List CI} {i : C
     (h : A.step ps k P i = some A') : CLe A A' := by
   cases i with
   | ti i => exact stepTI_le h
-  | smask =>
+  | smask op n D a c =>
+    simp only [CState.step] at h
+    split at h
+    · split at h
+      · cases hm : maskOf A a <;> cases he : ssrcC ps A a <;> simp only [hm, he] at h
+        all_goals (cases h; try exact ⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩)
+      · split at h
+        · cases h; exact ⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩
+        · cases h
+    · cases h
+  | scmp =>
     simp only [CState.step] at h
     split at h
     · split at h
       · cases h; exact ⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩
       · cases h
     · cases h
+  | sarith =>
+    simp only [CState.step] at h
+    split at h
+    · split at h
+      · cases h; exact ⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩
+      · cases h
+    · cases h
+  | brc => simp [CState.step] at h
   | xe n x =>
     cases x with
     | cmpx =>
@@ -1064,13 +1138,80 @@ theorem stepSM_sound {op : SOp} {n D : Nat} {a c : SrcK} {A A' : CState} {k : Na
   split at h
   · rename_i hD
     split at h
-    · rename_i x y hx hy
+    · rename_i hop
+      subst hop
+      refine ⟨hD, ?_⟩
+      have hval : (SOp.mov.K (srcV t a 0) (srcV t c 0) (sccOf t)).1 = srcV t a 0 := by
+        rw [SOp.K_fst]; rfl
+      rcases hm : maskOf A a with _ | x <;> rcases he : ssrcC ps A a with _ | ea <;>
+        simp only [hm, he, reduceCtorEq, Option.some.injEq] at h
+      all_goals
+        subst h
+        refine crel_setSV hR (execOf_wSalu _ _ _ _ _ _ _) (wm_postW _ _ _ _)
+          (fun j _ => sgpr_wSalu _ hD _ _ _ _ _ _) (fun r l => vgpr_wSalu _ _ _ _ _ _ _ _ _)
+          (vccLo_wSalu _ _ _ _ _ _ _) ?_ ?_
+      all_goals first
+        | trivial
+        | (intro l hl; rw [hval]; exact ssrcC_eval hR he hl)
+        | (intro b hb l hl; simp only [Option.some.injEq] at hb; subst hb; rw [hval]
+           exact maskOf_bit hR hm hl)
+        | (intro b hb; cases hb)
+    · split at h
+      · rename_i x y hx hy
+        cases h
+        refine ⟨hD, crel_setS hR (execOf_wSalu _ _ _ _ _ _ _) (wm_postW _ _ _ _)
+          (fun j _ => sgpr_wSalu _ hD _ _ _ _ _ _) (fun r l => vgpr_wSalu _ _ _ _ _ _ _ _ _)
+          (vccLo_wSalu _ _ _ _ _ _ _) (fun l hl => ?_)⟩
+        rw [SOp.K_fst]
+        exact SOp.getLsbD_F op _ _ hl x y _ (maskOf_bit hR hx hl) (maskOf_bit hR hy hl)
+      · cases h
+  · cases h
+
+/-- One scalar compare: only SCC changes, to the compare. -/
+theorem stepScmp_sound {p : CmpP} {sg : Bool} {n : Nat} {a c : SrcK} {A A' : CState} {k : Nat}
+    {P : List CI} {t : WaveState cfg} {Mt : Bytes}
+    (h : A.step ps k P (.scmp p sg n a c) = some A') (hR : CRel ps M s0 A t Mt) :
+    CRel ps M s0 A' (postW t (wSalu none true (scmpK p sg) a c t) n none) Mt ∧
+      ∀ x, A'.scc = some x → ∀ l < 32,
+        sccOf (postW t (wSalu none true (scmpK p sg) a c t) n none) = x.eval (tgtEnv ps M s0 l) := by
+  simp only [CState.step] at h
+  split at h
+  · rename_i hsg
+    split at h
+    · rename_i ea ec ha hc
       cases h
-      refine ⟨hD, crel_setS hR (execOf_wSalu _ _ _ _ _ _ _) (wm_postW _ _ _ _)
+      have hk : ∀ {x : Cell}, x ≠ .status → x ≠ .pcLo → x ≠ .pcHi →
+          (postW t (wSalu none true (scmpK p sg) a c t) n none).readCell x = t.readCell x :=
+        fun h1 h2 h3 => readCell_wSaluC t none true _ a c n h1 (fun _ h => by cases h) h2 h3
+      refine ⟨crel_congr (crel_keep hR ?_ (wm_postW _ _ _ _)
+        (fun j _ => hk (by simp) (by simp) (by simp)) (fun r l => hk (by simp) (by simp) (by simp))
+        (hk (by simp) (by simp) (by simp))) rfl rfl rfl rfl rfl rfl, ?_⟩
+      · rw [execOf_lo, execOf_lo, hk (by simp) (by simp) (by simp)]
+      · intro x hx l hl
+        simp only [Option.some.injEq] at hx
+        subst hx
+        rw [sccOf_wSalu, integerScc_cmpP p sg hsg, ssrcC_eval hR ha hl, ssrcC_eval hR hc hl]
+        rfl
+    · cases h
+  · cases h
+
+/-- One SALU operation into an SGPR that writes SCC. -/
+theorem stepSarith_sound {op : SAOp} {n D : Nat} {a c : SrcK} {A A' : CState} {k : Nat}
+    {P : List CI} {t : WaveState cfg} {Mt : Bytes}
+    (h : A.step ps k P (.sarith op n D a c) = some A') (hR : CRel ps M s0 A t Mt) :
+    D ≤ 101 ∧ CRel ps M s0 A' (postW t (wSalu (some D) true op.K a c t) n none) Mt := by
+  simp only [CState.step] at h
+  split at h
+  · rename_i hD
+    split at h
+    · rename_i ea ec ha hc
+      cases h
+      refine ⟨hD, crel_setSV hR (execOf_wSalu _ _ _ _ _ _ _) (wm_postW _ _ _ _)
         (fun j _ => sgpr_wSalu _ hD _ _ _ _ _ _) (fun r l => vgpr_wSalu _ _ _ _ _ _ _ _ _)
-        (vccLo_wSalu _ _ _ _ _ _ _) (fun l hl => ?_)⟩
-      rw [SOp.K_fst]
-      exact SOp.getLsbD_F op _ _ hl x y _ (maskOf_bit hR hx hl) (maskOf_bit hR hy hl)
+        (vccLo_wSalu _ _ _ _ _ _ _) ?_ (fun b hb => by cases hb)⟩
+      intro l hl
+      rw [SAOp.eval_exprN, SAOp.eval_expr op ea ec _ (sccOf t), ← ssrcC_eval hR ha hl,
+        ← ssrcC_eval hR hc hl]
     · cases h
   · cases h
 
@@ -1159,6 +1300,75 @@ end
 theorem room0 : (({} : WaitCounters).kmcnt.toNat < 30 ∧ ({} : WaitCounters).lgkmcnt.toNat < 62 ∧
     ({} : WaitCounters).vmcnt.toNat < 63 ∧ ({} : WaitCounters).vscnt.toNat < 63) := by decide
 
+/-- The item is an EXEC branch. -/
+def CI.isBrz : CI → Bool
+  | .brz .. => true
+  | _ => false
+
+theorem sccOf_postW_nil (t : WaveState cfg) (n : Nat) (g : Option WaitTarget) :
+    sccOf (postW t [] n g) = sccOf t := by
+  simp only [sccOf]
+  rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp), cellAfter_nil]
+
+/-- **One item that is not a branch**: the machine step, the run invariant and the relation at
+the next word; SCC is the abstract SCC when the item keeps it. -/
+theorem item_sound (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M : Bytes}
+    {s0 : WaveState cfg} {b : BitVec 64} {code : Array (BitVec 32)} {L : Layout} {i : CI}
+    {k : Nat} {P : List CI} {A A' : CState} {st : Isa.cdna5.State cfg} {t : WaveState cfg}
+    {Mt : Bytes} (hI : i.Ok b code k) (hnb : i.isBrz = false) (hA' : A.step ps k P i = some A')
+    (hJ : MInv inp b code {} L st t Mt) (hpc : t.pc = b + BitVec.ofNat 64 (4 * k))
+    (hR : CRel ps M s0 A t Mt) (hB' : CBnd ps L M s0 A') :
+    ∃ u t' Mt', (mmachine cfg Table.forms5 inp).step b () st = .next u ∧ k < code.size ∧
+      MInv inp b code {} L u t' Mt' ∧ t'.pc = b + BitVec.ofNat 64 (4 * (k + i.size)) ∧
+      CRel ps M s0 A' t' Mt' ∧
+      (i.keepsScc = true → (∀ x, A.scc = some x → ∀ l < 32, sccOf t = x.eval (tgtEnv ps M s0 l)) →
+        ∀ x, A'.scc = some x → ∀ l < 32, sccOf t' = x.eval (tgtEnv ps M s0 l)) := by
+  cases i with
+  | ti i =>
+    obtain ⟨hpre, hR'⟩ := stepTI_sound hA' hR hB'
+    obtain ⟨hk, u, h1, hJ', hpc'⟩ := RjLLVM.Gen.Target.minv_ti hrel room0 hI hpre hJ hpc
+    refine ⟨u, _, _, h1, hk, hJ', hpc', hR', fun hks hsc x hx l hl => ?_⟩
+    cases i with
+    | wait cls n imm =>
+      simp only [CState.step, CState.stepTI] at hA'
+      split at hA'
+      · cases hA'
+        simp only [TI.wave]
+        rw [sccOf_postW_nil]; exact hsc x hx l hl
+      · cases hA'
+    | nop cls n =>
+      simp only [CState.step, CState.stepTI, Option.some.injEq] at hA'
+      subst hA'
+      simp only [TI.wave]
+      rw [sccOf_postW_nil]; exact hsc x hx l hl
+    | _ => simp [CI.keepsScc] at hks
+  | smask op n D a c =>
+    obtain ⟨-, hR'⟩ := stepSM_sound hA' hR
+    obtain ⟨u, h1, hJ'⟩ := minv_alu hrel hI rfl hJ hpc
+    exact ⟨u, _, _, h1, hI.1, hJ', pc_postW b _ n none hpc, hR', fun h => by simp [CI.keepsScc] at h⟩
+  | vcmp p n D a c =>
+    have hR' := stepVcmp_sound hA' hR
+    obtain ⟨u, h1, hJ'⟩ := minv_alu hrel hI rfl hJ hpc
+    exact ⟨u, _, _, h1, hI.1, hJ', pc_postW b _ n none hpc, hR', fun h => by simp [CI.keepsScc] at h⟩
+  | cnd n r a c x =>
+    have hR' := stepCnd_sound hA' hR
+    obtain ⟨u, h1, hJ'⟩ := minv_alu hrel hI rfl hJ hpc
+    exact ⟨u, _, _, h1, hI.1, hJ', pc_postW b _ n none hpc, hR', fun h => by simp [CI.keepsScc] at h⟩
+  | xe n x =>
+    have hR' := stepXE_sound hA' hR
+    obtain ⟨u, h1, hJ'⟩ := minv_e hrel hI hR.wm hJ hpc
+    exact ⟨u, _, _, h1, hI.1, hJ', post_pc b _ n hpc, hR', fun h => by simp [CI.keepsScc] at h⟩
+  | scmp p sg n a c =>
+    obtain ⟨hR', hscc⟩ := stepScmp_sound hA' hR
+    obtain ⟨u, h1, hJ'⟩ := minv_alu hrel hI rfl hJ hpc
+    exact ⟨u, _, _, h1, hI.1, hJ', pc_postW b _ n none hpc, hR', fun _ _ => hscc⟩
+  | sarith op n D a c =>
+    obtain ⟨-, hR'⟩ := stepSarith_sound hA' hR
+    obtain ⟨u, h1, hJ'⟩ := minv_alu hrel hI rfl hJ hpc
+    exact ⟨u, _, _, h1, hI.1, hJ', pc_postW b _ n none hpc, hR', fun h => by simp [CI.keepsScc] at h⟩
+  | brz => simp [CI.isBrz] at hnb
+  | brc => simp [CState.step] at hA'
+
 /-- **The machine run of a body with control flow.** From the run invariant at word `k` (empty
 counters), a list of items whose facts cover the code from `k` and whose analysis from `A`
 succeeds with `Af`, a wave and bytes that meet `A` and the accesses of `Af` allowed, the machine
@@ -1187,37 +1397,14 @@ theorem crun_reach (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M : By
     split at h
     · rename_i A' hA'
       have hB' : CBnd ps L M s0 A' := hB.of_le (run_le P h)
-      cases i with
-      | ti i =>
-        obtain ⟨hpre, hR'⟩ := stepTI_sound hA' hR hB'
-        obtain ⟨hk, u, h1, hJ', hpc'⟩ := RjLLVM.Gen.Target.minv_ti hrel room0 hI hpre hJ hpc
+      cases hbz : i.isBrz with
+      | false =>
+        obtain ⟨u, t', Mt', h1, hk, hJ', hpc', hR', -⟩ := item_sound hrel hI hbz hA' hJ hpc hR hB'
         obtain ⟨v, w, Mw, hv, hJv, hRv⟩ :=
-          crun_reach hrel hs Pr fuel P _ A' Af u _ _ hlen hP h hJ' hpc' hR' hB
+          crun_reach hrel hs Pr fuel P _ A' Af u t' Mt' hlen hP h hJ' hpc' hR' hB
         exact ⟨v, w, Mw, reach_step hJ hpc hk hs h1 hv, hJv, hRv⟩
-      | smask op n D a c =>
-        obtain ⟨hD, hR'⟩ := stepSM_sound hA' hR
-        obtain ⟨u, h1, hJ'⟩ := minv_alu hrel hI rfl hJ hpc
-        obtain ⟨v, w, Mw, hv, hJv, hRv⟩ := crun_reach hrel hs Pr fuel P _ A' Af u _ _ hlen hP h
-          hJ' (pc_postW b _ n none hpc) hR' hB
-        exact ⟨v, w, Mw, reach_step hJ hpc hI.1 hs h1 hv, hJv, hRv⟩
-      | vcmp p n D a c =>
-        have hR' := stepVcmp_sound hA' hR
-        obtain ⟨u, h1, hJ'⟩ := minv_alu hrel hI rfl hJ hpc
-        obtain ⟨v, w, Mw, hv, hJv, hRv⟩ := crun_reach hrel hs Pr fuel P _ A' Af u _ _ hlen hP h
-          hJ' (pc_postW b _ n none hpc) hR' hB
-        exact ⟨v, w, Mw, reach_step hJ hpc hI.1 hs h1 hv, hJv, hRv⟩
-      | cnd n r a c x =>
-        have hR' := stepCnd_sound hA' hR
-        obtain ⟨u, h1, hJ'⟩ := minv_alu hrel hI rfl hJ hpc
-        obtain ⟨v, w, Mw, hv, hJv, hRv⟩ := crun_reach hrel hs Pr fuel P _ A' Af u _ _ hlen hP h
-          hJ' (pc_postW b _ n none hpc) hR' hB
-        exact ⟨v, w, Mw, reach_step hJ hpc hI.1 hs h1 hv, hJv, hRv⟩
-      | xe n x =>
-        have hR' := stepXE_sound hA' hR
-        obtain ⟨u, h1, hJ'⟩ := minv_e hrel hI hR.wm hJ hpc
-        obtain ⟨v, w, Mw, hv, hJv, hRv⟩ := crun_reach hrel hs Pr fuel P _ A' Af u _ _ hlen hP h
-          hJ' (post_pc b _ n hpc) hR' hB
-        exact ⟨v, w, Mw, reach_step hJ hpc hI.1 hs h1 hv, hJv, hRv⟩
+      | true =>
+      cases i with
       | brz n j tg =>
         simp only [CState.step] at hA'
         split at hA'
@@ -1252,6 +1439,7 @@ theorem crun_reach (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M : By
             · cases hA'
           · cases hA'
         · cases hA'
+      | _ => simp [CI.isBrz] at hbz
     · cases h
 
 end RjLLVM.Gen.CFG.Target

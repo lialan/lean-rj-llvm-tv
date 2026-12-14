@@ -62,6 +62,70 @@ macro "cfg_fact_vcmp64" : tactic => `(tactic| (
   case hD => decide
   done))
 
+/-- `scmp_ok` at class `cls` with the mirror lemma `hm`. -/
+macro "cfg_fact_scmp_at" cls:num hm:ident : tactic => `(tactic| (
+  refine scmp_ok (cls := $cls) (f := ?f) (bd := ?bd) (sp := ?sp) (ops := ?ops) (m := ?m)
+    ?hp ?hk ?hs ?hd ?hsz ?hf ?hkern ?hbody ?hx ?hn ?hsh ?hmir ?hm ?ha ?hb
+  case hd => tgt_dec
+  case hp => decide
+  case hk => decide
+  case hs => decide
+  case hsz => rfl
+  case hf => rfl
+  case hkern => rfl
+  case hbody => rfl
+  case hx => decide
+  case hn => decide
+  case hsh => rfl
+  case hmir => rfl
+  case hm => exact $hm
+  case ha => cfg_ssrc
+  case hb => cfg_ssrc
+  done))
+
+/-- The fact `BrOkC b code k n j t cls` of one `s_branch`, `s_cbranch_scc0` or
+`s_cbranch_scc1`. -/
+macro "cfg_fact_brc" : tactic => `(tactic| (
+  refine brc_ok ?hcls ?hp ?hk ?hs ?hd ?hsz ?htgt ?hn ?hj ?hz
+  case hcls => decide
+  case hd => tgt_dec
+  case hp => decide
+  case hk => decide
+  case hs => decide
+  case hsz => rfl
+  case htgt => first | decide | rfl
+  case hn => decide
+  case hj => rfl
+  case hz => rfl))
+
+/-- The class and mirror lemma of `s_cmp_<p>` with signedness `sg`. -/
+def scmpClsName : Lean.Name → Bool → Option (Nat × Lean.Name)
+  | ``CmpP.eq, true => some (91, ``mirrorS_s_cmp_eq_i32)
+  | ``CmpP.ne, true => some (92, ``mirrorS_s_cmp_lg_i32)
+  | ``CmpP.sgt, _ => some (93, ``mirrorS_s_cmp_gt_i32)
+  | ``CmpP.sge, _ => some (94, ``mirrorS_s_cmp_ge_i32)
+  | ``CmpP.slt, _ => some (95, ``mirrorS_s_cmp_lt_i32)
+  | ``CmpP.sle, _ => some (96, ``mirrorS_s_cmp_le_i32)
+  | ``CmpP.eq, false => some (97, ``mirrorS_s_cmp_eq_u32)
+  | ``CmpP.ne, false => some (98, ``mirrorS_s_cmp_lg_u32)
+  | ``CmpP.ugt, _ => some (99, ``mirrorS_s_cmp_gt_u32)
+  | ``CmpP.uge, _ => some (100, ``mirrorS_s_cmp_ge_u32)
+  | ``CmpP.ult, _ => some (101, ``mirrorS_s_cmp_lt_u32)
+  | ``CmpP.ule, _ => some (102, ``mirrorS_s_cmp_le_u32)
+  | _, _ => none
+
+/-- The class and mirror lemma of a `SAOp`. -/
+def saopClsName : Lean.Name → Option (Nat × Lean.Name)
+  | ``SAOp.addU => some (189, ``mirrorS_s_add_co_u32)
+  | ``SAOp.subU => some (190, ``mirrorS_s_sub_co_u32)
+  | ``SAOp.addI => some (191, ``mirrorS_s_add_co_i32)
+  | ``SAOp.subI => some (192, ``mirrorS_s_sub_co_i32)
+  | ``SAOp.minI => some (206, ``mirrorS_s_min_i32)
+  | ``SAOp.minU => some (207, ``mirrorS_s_min_u32)
+  | ``SAOp.maxI => some (208, ``mirrorS_s_max_i32)
+  | ``SAOp.maxU => some (209, ``mirrorS_s_max_u32)
+  | _ => none
+
 open Lean Elab Tactic in
 /-- The fact of one item `CI.Ok b code k i`: the tactic of the kind of `i`, and for the SALU
 forms the tactic of the class of its operation (one decode per item: a failed decode is not
@@ -72,7 +136,8 @@ elab "cfg_fact" : tactic => do
   let i ← Meta.whnf t.getAppArgs[3]!
   let args := i.getAppArgs
   let head (e : Expr) : MetaM (Option Name) := return (← Meta.whnf e).getAppFn.constName?
-  evalTactic (← `(tactic| dsimp only [CI.Ok, XK.W, SOp.K, SOp.c, SOp.F, mcell, Option.isNone]))
+  evalTactic (← `(tactic| dsimp only [CI.Ok, XK.W, SOp.K, SOp.c, SOp.F, SAOp.K, mcell,
+    Option.isNone]))
   match i.getAppFn.constName? with
   | some ``CI.ti => evalTactic (← `(tactic| tgt_fact))
   | some ``CI.smask =>
@@ -85,6 +150,20 @@ elab "cfg_fact" : tactic => do
       evalTactic (← `(tactic| cfg_fact_smask_at 222 mirrorS_s_and_not1_b32))
     | _ => throwError "cfg_fact: the SALU operation is not a constructor of `SOp`"
   | some ``CI.brz => evalTactic (← `(tactic| cfg_fact_brt))
+  | some ``CI.brc => evalTactic (← `(tactic| cfg_fact_brc))
+  | some ``CI.scmp =>
+    let some p ← head args[0]! | throwError "cfg_fact: the predicate is not a constructor"
+    let some sg ← head args[1]! | throwError "cfg_fact: the signedness is not a constructor"
+    match scmpClsName p (sg == ``Bool.true) with
+    | some (cls, hm) =>
+      evalTactic (← `(tactic| cfg_fact_scmp_at $(Syntax.mkNumLit (toString cls)) $(mkIdent hm)))
+    | none => throwError "cfg_fact: no `s_cmp` class"
+  | some ``CI.sarith =>
+    let some op ← head args[0]! | throwError "cfg_fact: the operation is not a constructor"
+    match saopClsName op with
+    | some (cls, hm) =>
+      evalTactic (← `(tactic| cfg_fact_smask_at $(Syntax.mkNumLit (toString cls)) $(mkIdent hm)))
+    | none => throwError "cfg_fact: no SALU class"
   | some ``CI.vcmp =>
     match ← head args[2]! with
     | some ``Option.none => evalTactic (← `(tactic| cfg_fact_vcmp32))
