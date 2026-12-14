@@ -112,6 +112,7 @@ import RjLLVM.Timing.DecodeEffects
 import RjLLVM.Timing.Table
 import RjLLVM.Timing.Async
 import RjLLVM.Timing.Simulation
+import RjLLVM.Timing.IsaAsync
 import RjLLVM.Timing.Completion
 import RjLLVM.Timing.Compat
 import RjLLVM.TV1
