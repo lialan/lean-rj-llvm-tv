@@ -23,6 +23,7 @@ Modules:
 | `RjLLVM/Timing/Async.lean` | PR 06: the asynchronous machine `WStep` (issue, capture, complete, `s_endpgm`, idle), `Fair`, the projection `proj`, `astep_proj`, `reach_proj`, `async_safe` |
 | `RjLLVM/Timing/Simulation.lean` | PR 06: `syncAt`, the simulation relation `Sim`, `sim_step`, `reach_sim`, `sim_step_sync`, `footprint_issue`, `async_refines_sync` |
 | `RjLLVM/Timing/Completion.lean` | PR 06: the measure, `step_measure`, `wait_blocked`, `no_deadlock`, `can_halt`, `fair_run_halts`, `asyncAssumptions`, the text check `asyncOkB`, `async_of_text` |
+| `RjLLVM/Timing/Compat.lean` | `tiClasses`, `classify_clsOk`, `table_fits`, `compat_classify`, `compat_needs_class`, `decodeText_wf`, `opMatch_compat`, `body_compat`, `body_ok`, `okB_eq_end` |
 | `RjLLVM/Refinement/Async.lean` | PR 06: `ew_trun_halt` (synchronous bytes = machine halt bytes), `EWCheckedAsync`, `ew_checked_async` |
 | `RjLLVM/Refinement/AsyncExamples.lean` | PR 06: `checked_async` for `fill_i32`, `add3_i32`, `add3_i32` `-O0` |
 | `RjLLVMTest/Timing.lean` | the verdict of every fixture and mutant, by `kernel_rfl` |
@@ -353,7 +354,7 @@ to the actual machine through the synchronous per-instruction run `trun` of PR 0
 The program `WProg` is the body `P : List TI`, the effect list `E` of the whole kernel text and
 the index `k0` of the body's first instruction in `E` (4 for the elementwise kernels: the
 prologue is `s_setreg_imm32_b32`, `s_mov_b64`, `v_nop`, `global_prefetch_b8`).
-`compatTI t e` (checked per kernel by `WProg.okB`) says that `e` over-approximates `t`: `e.rd`
+`compatTI t e` (checked by `WProg.okB`, proved for every kernel in `RjLLVM/Timing/Compat.lean`) says that `e` over-approximates `t`: `e.rd`
 contains `t.rd`; an ALU instruction has no request and writes in `e.wr ++ e.pw`; a load is a
 memory read that writes in `e.pw`; a store is a memory write.
 
@@ -479,9 +480,18 @@ Axioms of all PR 06 results: `propext, Classical.choice, Quot.sound`.
    execution of the body is a run of `WStep`" is the content of A-ASYNC, A-CAPTURE, A-WAIT0,
    A-STORE-VIS, A-PREFETCH, A-END. Replacing them by model facts needs a deferred completion and
    an XCNT counter in lean-rj-isa (§1).
-2. `compatTI` is checked per kernel (`WProg.okB`, by `decide +kernel`), not proved for every
-   `TI` against `effOf`. The general statement would be
-   `∀ d t, d.op = .ti t → compatTI t (effOf d) = true` (with the class-173 `nop` as `waitX`).
+2. `compatTI` is proved for every kernel (`RjLLVM/Timing/Compat.lean`). The form
+   `∀ d t e, d.op = .ti t → effOf d = some e → compatTI t e` is false for an arbitrary `DI`
+   value, which can pair any class with any operation (`compat_needs_class`: class 292 with a
+   `global_load_b32`). The proved form needs the class: `tiClasses` lists the classes of
+   `classify` with the kind of their `TI` (`classify_clsOk`), `table_fits` checks the table row
+   of each (by `decide`), and `compat_classify` gives
+   `classify dec n = some t → effOf ⟨k, dec.cls, n, imm, .ti t⟩ = some e → compatTI t e`.
+   `decodeText` makes only well-formed `DI` values (`decodeText_wf`), and `opMatch_compat`
+   covers the class-173 `waitX`. For a text: `body_compat` and `body_ok` give the `compatTI`
+   and body parts of `WProg.Ok` from `decodeText`, `effects` and `bodyOpsB`; `okB_eq_end`:
+   `WProg.okB` is then its end check only. `timingOk`, `prefixOkB`, `bodyOpsB` and the end
+   check stay per-kernel checks: the target analysis does not give them.
 3. The prologue and `s_endpgm` run in the synchronous model (`bodyEntry`, `ew_launch_halt`).
    The prologue has no counted request (`prefixOkB`), so this is the A-PREFETCH case only.
 4. One wave; other waves and external wait-counter releases are excluded (`NoExternalReleases`).

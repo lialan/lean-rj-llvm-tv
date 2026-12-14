@@ -109,6 +109,7 @@ import RjLLVM.Timing.Table
 import RjLLVM.Timing.Async
 import RjLLVM.Timing.Simulation
 import RjLLVM.Timing.Completion
+import RjLLVM.Timing.Compat
 import RjLLVM.TV1
 import RjLLVM.Certificates.Add3Kernel
 import RjLLVM.Certificates.Add3KernelO0

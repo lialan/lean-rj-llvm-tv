@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT
 import RjLLVM.Refinement.AsyncExamples
 import RjLLVMTest.Timing
+import RjLLVM.Timing.Compat
 
 /-!
 # Regressions of the asynchronous machine (PR 06)
@@ -12,6 +13,8 @@ import RjLLVMTest.Timing
   halts (`idle_run_never_halts`).
 * A kernel text that the timing check rejects (the wait mutant `t_no_kmwait`) has no
   asynchronous check, whatever the body and the index (`no_kmwait_no_async`).
+* `compatTI` holds for every body without a per-kernel check: the `okB` of `fill_i32` is its
+  end check (`fill_okB_end`).
 * The checked-async theorems are stated for any full source behaviour and any proof of the PR 03
   bundle.
 -/
@@ -41,6 +44,15 @@ theorem idle_run_never_halts (A : WProg) (σ0 : _) :
 theorem no_kmwait_no_async (k0 : Nat) (P : List Gen.Target.TI) :
     asyncOkB RjLLVMTest.Timing.t_no_kmwaitText k0 P = false := by
   simp [asyncOkB, timingOk, RjLLVMTest.Timing.t_no_kmwait]
+
+theorem fill_okB_end {ds : List DI} {E : List Eff}
+    (hd : decodeText (ewText Kernels.FillI32.body) = .ok ds) (hE : effects ds = .ok E)
+    (hops : bodyOpsB ds 4 Target.Examples.FillI32.result.prog = true) :
+    (WProg.mk Target.Examples.FillI32.result.prog E 4).okB =
+      match E[4 + Target.Examples.FillI32.result.prog.length]? with
+      | some e => e.isEnd && !e.req && e.wait == none
+      | none => false :=
+  okB_eq_end hd hE hops
 
 example := @Examples.FillI32.checked_async
 example := @Examples.Add3I32.checked_async
