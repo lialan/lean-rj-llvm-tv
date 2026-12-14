@@ -26,10 +26,24 @@ kernel text `ewText body` (the words that the loader places at the entry: prolog
   observation `ewObs sp F i`. With `sync`, the refinement of PR 04 transfers.
 * `asyncComplete` (**AllFairRunsComplete**): every run that is `Fair` reaches `Halted`; and
   `asyncCanComplete`: some run reaches `Halted`.
-* `assumptions`: the named assumptions of the model (`asyncAssumptions`: A-ASYNC, A-CAPTURE,
+* `assumptions`: the named assumptions of `WStep` (`asyncAssumptions`: A-ASYNC, A-CAPTURE,
   A-WAIT0, A-STORE-VIS, A-PREFETCH, A-END), entries of `RjLLVM.Timing.assumptions`. Fairness is
   the hypothesis `Fair` of `asyncComplete` only; the environment model `NoExternalReleases` is
   the hypothesis of `asyncObs` and the field `envModel`.
+
+**The lean-rj-isa asynchronous mode** (`RjIsa.Machine.AsyncMode`; `RjLLVM.Timing.IsaAsync`) on
+the body: the program `isaProg (ewAProg body P k0)` of the lean-rj-isa operations of `P`, then
+`s_endpgm`, from the same body entry.
+
+* `isaProject`: every reachable state of the mode projects (`toW`) onto a reachable state of
+  `WStep`.
+* `isaSafe`, `isaRefinesSync`, `isaObs`: safety, the final state of the synchronous run, and the
+  machine's halt and the source's observation, for every reachable (halted) state of the mode.
+* `isaComplete`, `isaCanComplete`: lean-rj-isa's progress (`AsyncMode.fair_run_halts` with
+  lean-rj-isa's `AsyncMode.Fair`, `AsyncMode.can_halt`).
+* `isaModel`: A-ASYNC, A-WAIT0, A-END are theorems about the mode (`isaCovered`); A-CAPTURE,
+  A-STORE-VIS, A-PREFETCH stay (`isaAssumptions`); the mode's own assumptions are R-CAPTURE and
+  R-DATA (`AsyncMode.assumed`).
 
 `ew_trun_halt`: the bytes of the synchronous run `trun P` of the body are the bytes of the
 actual machine's halt (from `ew_launch_halt` and `run_sound`: both are the launched bytes with
@@ -196,6 +210,36 @@ structure EWCheckedAsync (D : Definition) (dl : DataLayout) (B : ByteArray) (nam
       ["A-ASYNC", "A-CAPTURE", "A-WAIT0", "A-STORE-VIS", "A-PREFETCH", "A-END"] ∧
     ∀ a ∈ asyncAssumptions, a ∈ RjLLVM.Timing.assumptions.map (·.1)
   envModel : ∀ i p, (ewTgt F).init i p → NoExternalReleases p.1
+  isaProject : ∀ (i : EWIn) (inp : Inputs) (st : AsyncMode.State cfg),
+    AsyncMode.Reach (isaProg (ewAProg body P k0)) (bodyEntry F i.bases i.bufs i.args inp) st →
+    WReach (ewAProg body P k0) (bodyEntry F i.bases i.bufs i.args inp) (toW (ewAProg body P k0) st)
+  isaSafe : ∀ (i : EWIn) (inp : Inputs) (st : AsyncMode.State cfg),
+    AsyncMode.Reach (isaProg (ewAProg body P k0)) (bodyEntry F i.bases i.bufs i.args inp) st →
+    st.ended = false → ∀ e, (ewEffects body)[k0 + st.k]? = some e →
+      SafeIssue e (ewBase body P k0 ++ (toW (ewAProg body P k0) st).pends k0)
+  isaRefinesSync : ∀ (i : EWIn) (inp : Inputs) (st : AsyncMode.State cfg),
+    AsyncMode.Reach (isaProg (ewAProg body P k0)) (bodyEntry F i.bases i.bufs i.args inp) st →
+    st.Halted →
+    (∀ x, x ≠ .pcLo → x ≠ .pcHi →
+      st.s.readCell x = (trun P (bodyEntry F i.bases i.bufs i.args inp)).1.readCell x) ∧
+    st.M = (trun P (bodyEntry F i.bases i.bufs i.args inp)).2
+  isaObs : ∀ i, ewC sp i → ∀ inp : Inputs, NoExternalReleases inp → ∀ st : AsyncMode.State cfg,
+    AsyncMode.Reach (isaProg (ewAProg body P k0)) (bodyEntry F i.bases i.bufs i.args inp) st →
+    st.Halted →
+    ∃ v, Reach (mstep cfg Table.forms5 inp) noExit (stR F i.bases i.bufs i.args) (.halt v) ∧
+      (∀ o, Reach (mstep cfg Table.forms5 inp) noExit (stR F i.bases i.bufs i.args) o → o.Done →
+        o = .halt v) ∧
+      v.cu.mem.vm.mem.get = st.M ∧ tgtObs st.M = ewObs sp F i
+  isaComplete : ∀ (i : EWIn) (inp : Inputs) (f : Nat → AsyncMode.State cfg),
+    AsyncMode.Run (isaProg (ewAProg body P k0)) (bodyEntry F i.bases i.bufs i.args inp) f →
+    AsyncMode.Fair f → ∃ n, (f n).Halted
+  isaCanComplete : ∀ (i : EWIn) (inp : Inputs), ∃ st,
+    AsyncMode.Reach (isaProg (ewAProg body P k0)) (bodyEntry F i.bases i.bufs i.args inp) st ∧
+      st.Halted
+  isaModel : isaCovered = ["A-ASYNC", "A-WAIT0", "A-END"] ∧
+    isaAssumptions = ["A-CAPTURE", "A-STORE-VIS", "A-PREFETCH"] ∧
+    (∀ a ∈ asyncAssumptions, a ∈ isaCovered ∨ a ∈ isaAssumptions) ∧
+    AsyncMode.assumed = ["R-CAPTURE", "R-DATA"]
 
 variable {D : Definition} {dl : DataLayout} {B : ByteArray} {name : String} {sp : EWSpec}
   {body : Array (BitVec 32)} {F : ObjFacts B name sp.params body}
@@ -210,14 +254,14 @@ theorem ew_checked_async {Full : Beh EWIn (Result TV3.Obs)}
     (hkr : r.kargRead ≤ 4096) (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out)
     (hout : r.out = sp.out) {k0 : Nat} (hck : asyncOkB (ewText body) k0 r.prog = true) :
     EWCheckedAsync D dl B name sp F Full r.prog k0 := by
-  obtain ⟨ds, hd, hE, hops, hcheck, hsafe, hA, hb, hbase⟩ := async_of_text hck
-  refine ⟨hsync, ⟨hfacts, hck, ⟨ds, hd, hE, hops⟩, hcheck, hsafe⟩, ?_, ?_, ?_, ?_, ?_,
-    ⟨rfl, asyncAssumptions_named⟩, hsync.envModel⟩
-  · intro i inp st hr hend e he
-    exact async_safe hA hb hbase hsafe hr hend he
-  · intro i inp st hr hH
-    exact async_refines_sync hA hb hbase hsafe hr hH
-  · intro i hi inp hrel st hr hH
+  obtain ⟨ds, hd, hE, hops, hcheck, hsafe, hA, hb, hbase, hisa⟩ := async_of_text hck
+  have hobs : ∀ i, ewC sp i → ∀ inp : Inputs, NoExternalReleases inp → ∀ st : WState,
+      WReach (ewAProg body r.prog k0) (bodyEntry F i.bases i.bufs i.args inp) st → st.Halted →
+      ∃ v, Reach (mstep cfg Table.forms5 inp) noExit (stR F i.bases i.bufs i.args) (.halt v) ∧
+        (∀ o, Reach (mstep cfg Table.forms5 inp) noExit (stR F i.bases i.bufs i.args) o →
+          o.Done → o = .halt v) ∧
+        v.cu.mem.vm.mem.get = st.M ∧ tgtObs st.M = ewObs sp F i := by
+    intro i hi inp hrel st hr hH
     obtain ⟨v, hrun, huniq, hvm⟩ :=
       ew_trun_halt F htgt hfacts hkr hloads hout hptr hi i.bufs i.args hrel
     have hM := (async_refines_sync hA hb hbase hsafe hr hH).2
@@ -229,9 +273,28 @@ theorem ew_checked_async {Full : Beh EWIn (Result TV3.Obs)}
     refine ⟨v, hrun, huniq, by rw [hvm, hM], ?_⟩
     rw [hM, ← hvm]
     exact obs_eq hptr hi hin hbytes' hframe'
+  refine ⟨hsync, ⟨hfacts, hck, ⟨ds, hd, hE, hops⟩, hcheck, hsafe⟩, ?_, ?_, hobs, ?_, ?_,
+    ⟨rfl, asyncAssumptions_named⟩, hsync.envModel, ?_, ?_, ?_, ?_, ?_, ?_,
+    ⟨rfl, rfl, isa_assumptions_split.1, AsyncMode.assumed_eq⟩⟩
+  · intro i inp st hr hend e he
+    exact async_safe hA hb hbase hsafe hr hend he
+  · intro i inp st hr hH
+    exact async_refines_sync hA hb hbase hsafe hr hH
   · intro i inp f hrun hfair
     exact fair_run_halts hrun hfair
   · intro i inp
     exact can_halt hA _
+  · intro i inp st hr
+    exact (isa_reach hA hisa hr).2
+  · intro i inp st hr hend e he
+    exact isa_safe hA hisa hb hbase hsafe hr hend he
+  · intro i inp st hr hH
+    exact isa_refines_sync hA hisa hb hbase hsafe hr hH
+  · intro i hi inp hrel st hr hH
+    exact hobs i hi inp hrel _ (isa_reach hA hisa hr).2 (isa_halted hisa hr hH)
+  · intro i inp f hrun hfair
+    exact isa_fair_halts hA hrun hfair
+  · intro i inp
+    exact isa_can_halt hA _
 
 end RjLLVM.Refinement.Async

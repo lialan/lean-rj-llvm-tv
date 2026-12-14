@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
-import RjLLVM.Timing.Simulation
+import RjLLVM.Timing.IsaAsync
 
 /-!
 # Progress and completion of the asynchronous machine (plan §4 C3; PR 06)
@@ -21,9 +21,12 @@ import RjLLVM.Timing.Simulation
 `asyncOkB text k0 P` is the Boolean of a text and its body: the timing check (`timingOk`), the
 effects of the decoded text, the body and the end (`WProg.okB`), the prefix (`prefixOkB`) and
 the decoded operations of the body (`bodyOpsB`: the operation at each body index is the body
-instruction, or `s_wait_xcnt` for a `nop` of class 173). `async_of_text` gives the facts the
-theorems of `Async` and `Simulation` take. `asyncAssumptions` lists the named assumptions of the
-model (`RjLLVM.Timing.assumptions`).
+instruction, or `s_wait_xcnt` for a `nop` of class 173), and the fit of the lean-rj-isa
+operations of the body to their effects (`isaOkB`, `RjLLVM.Timing.IsaAsync`). `async_of_text`
+gives the facts the theorems of `Async`, `Simulation` and `IsaAsync` take. `asyncAssumptions`
+lists the named assumptions of `WStep` (`RjLLVM.Timing.assumptions`); `isaCovered` lists the ones
+that are theorems about the lean-rj-isa mode, `isaAssumptions` the ones that stay
+(`isa_assumptions_split`).
 -/
 
 set_option maxRecDepth 100000
@@ -285,6 +288,25 @@ def asyncAssumptions : List String :=
 theorem asyncAssumptions_named :
     ∀ a ∈ asyncAssumptions, a ∈ assumptions.map (·.1) := by decide
 
+/-- The named assumptions that are theorems about the lean-rj-isa asynchronous mode
+(`RjIsa.Machine.AsyncMode`) on the body: every run of the mode projects onto a run of `WStep`
+(`isa_reach`), and the rules of the mode that give these rules of `WStep` have rocjitsu
+citations (`AsyncMode.rules`: R-ISSUE, R-COUNT, R-ORDER for A-ASYNC; R-WAIT, R-COUNT for
+A-WAIT0; R-END for A-END). -/
+def isaCovered : List String := ["A-ASYNC", "A-WAIT0", "A-END"]
+
+/-- The named assumptions that stay for the runs of the lean-rj-isa mode: A-CAPTURE and
+A-STORE-VIS are the assumptions R-CAPTURE and R-DATA of the mode (`AsyncMode.assumed`; rocjitsu
+reads the sources and writes back at the issue, the synchronous schedule); A-PREFETCH is about the
+prologue, outside the mode's body run. -/
+def isaAssumptions : List String := ["A-CAPTURE", "A-STORE-VIS", "A-PREFETCH"]
+
+theorem isa_assumptions_split :
+    (∀ a ∈ asyncAssumptions, a ∈ isaCovered ∨ a ∈ isaAssumptions) ∧
+      (∀ a ∈ isaAssumptions, a ∈ asyncAssumptions) ∧
+      RjIsa.Machine.AsyncMode.assumed = ["R-CAPTURE", "R-DATA"] :=
+  ⟨by decide, by decide, RjIsa.Machine.AsyncMode.assumed_eq⟩
+
 /-! ## A text and its body -/
 
 /-- The decoded operation `d` is the body instruction `t` (`s_wait_xcnt` is the `nop` of class
@@ -311,7 +333,8 @@ def asyncOkB (text : Array (BitVec 32)) (k0 : Nat) (P : List TI) : Bool :=
     match decodeText text with
     | .ok ds =>
       match effects ds with
-      | .ok E => (WProg.mk P E k0).okB && prefixOkB ⟨P, E, k0⟩ && bodyOpsB ds k0 P
+      | .ok E => (WProg.mk P E k0).okB && prefixOkB ⟨P, E, k0⟩ && bodyOpsB ds k0 P &&
+          isaOkB ⟨P, E, k0⟩
       | .error _ => false
     | .error _ => false
 
@@ -325,22 +348,25 @@ def textEffects (text : Array (BitVec 32)) : List Eff :=
   | .error _ => []
 
 /-- **What the Boolean gives**: the decoded text, its effects `E`, the checker's
-`ScoreboardSafe E`, the body and the end, the prefix and its projection. -/
+`ScoreboardSafe E`, the body and the end, the prefix and its projection, and the fit of the
+lean-rj-isa operations of the body (`isaOkB`). -/
 theorem async_of_text {text : Array (BitVec 32)} {k0 : Nat} {P : List TI}
     (h : asyncOkB text k0 P = true) :
     ∃ ds, decodeText text = .ok ds ∧ effects ds = .ok (textEffects text) ∧
       bodyOpsB ds k0 P = true ∧ checkOk (textEffects text) = true ∧
       ScoreboardSafe (textEffects text) ∧ (WProg.mk P (textEffects text) k0).Ok ∧
       BaseOk (prefixOut ⟨P, textEffects text, k0⟩) ∧
-      Reach (textEffects text) ⟨k0, prefixOut ⟨P, textEffects text, k0⟩, false⟩ := by
+      Reach (textEffects text) ⟨k0, prefixOut ⟨P, textEffects text, k0⟩, false⟩ ∧
+      isaOkB ⟨P, textEffects text, k0⟩ = true := by
   simp only [asyncOkB, Bool.and_eq_true] at h
   obtain ⟨ht, h⟩ := h
   obtain ⟨ds, P', hd, hE, hck, hsafe⟩ := timing_sound ht
   rw [hd] at h
   simp only [hE, Bool.and_eq_true] at h
-  obtain ⟨⟨hok, hpre⟩, hops⟩ := h
+  obtain ⟨⟨⟨hok, hpre⟩, hops⟩, hisa⟩ := h
   have hT : textEffects text = P' := by simp [textEffects, hd, hE]
   rw [hT]
-  exact ⟨ds, hd, hE, hops, hck, hsafe, WProg.ok_of_okB hok, baseOk_prefix hpre, reach_prefix hpre⟩
+  exact ⟨ds, hd, hE, hops, hck, hsafe, WProg.ok_of_okB hok, baseOk_prefix hpre, reach_prefix hpre,
+    hisa⟩
 
 end RjLLVM.Timing.Async
