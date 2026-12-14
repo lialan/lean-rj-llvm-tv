@@ -100,6 +100,7 @@ import RjLLVM.Refinement.ClassTV
 import RjLLVM.Refinement.StrictAsmEW
 import RjLLVM.Refinement.StrictClass
 import RjLLVM.Refinement.StrictAsm
+import RjLLVM.Refinement.ClassExamples
 import RjLLVM.Refinement.AsmExamples
 import RjLLVM.Gen.SeqTV
 import RjLLVM.Gen.SeqExamples
