@@ -288,6 +288,84 @@ if ! cmp -s "$tmp/fill_contract.json" "$tmp/j_extra_decl.log"; then
   echo "FAIL j_extra_decl: the contract differs from fill_i32's"; fails=$((fails + 1))
 fi
 
+# (m) The kernel classes (docs/support.md, "Generated certificates"): the straight-line class
+# (srcAnalyze), the class with definedness obligations (srcAnalyzeX; the obligations are the
+# contract's precondition `pre`) and the control-flow class (cfSrcAnalyze). The contracts of the
+# control-flow fixtures are the ones in contracts/; a kernel with obligations has a field `pre`.
+cov="ifelse_i32 select_i32 add_nsw_i32 relu_i32 abs_i32 shlv_i32 minmax_i32 ordisj_i32 not_i32 lshrc_i32"
+for k in $cov; do
+  expect "m_contract_$k" 0 - - contract --source "fixtures/$k/input.ll" --kernel "$k"
+  cp "$tmp/m_contract_$k.log" "$tmp/$k.json"
+done
+for k in ifelse_i32 select_i32; do
+  python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])) == json.load(open(sys.argv[2])) else 1)' \
+    "$tmp/$k.json" "contracts/$k.json" ||
+    { echo "FAIL m_contract_$k: not the contract of contracts/$k.json"; fails=$((fails + 1)); }
+done
+# The number of obligations of each kernel: never dropped.
+for kn in add_nsw_i32:1 abs_i32:1 shlv_i32:1 ordisj_i32:1 relu_i32:0 minmax_i32:0 not_i32:0 \
+    lshrc_i32:0 ifelse_i32:0 select_i32:0; do
+  n="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("pre", [])))' "$tmp/${kn%%:*}.json")"
+  [ "$n" = "${kn##*:}" ] ||
+    { echo "FAIL m_pre_${kn%%:*}: $n obligations in the contract, expected ${kn##*:}"; fails=$((fails + 1)); }
+done
+python3 -c 'import json,sys; sys.exit(0 if any(e.get("lean","") == "(.bin (.add false true) (.buf 2) (.buf 1))" for e in json.load(open(sys.argv[1])).get("pre", [])) else 1)' "$tmp/add_nsw_i32.json" ||
+  { echo "FAIL m_pre_add_nsw_i32: the obligation is not add nsw of b and a"; fails=$((fails + 1)); }
+python3 -c 'import json,sys; sys.exit(0 if any(e.get("text","").startswith("add nsw of b[l] and a[l] is not poison") for e in json.load(open(sys.argv[1])).get("pre", [])) else 1)' "$tmp/add_nsw_i32.json" ||
+  { echo "FAIL m_pre_add_nsw_i32: no readable text"; fails=$((fails + 1)); }
+# A contract that does not state exactly the canonical obligations: INVALID INPUT, before Lean.
+an=fixtures/add_nsw_i32
+python3 - "$tmp/add_nsw_i32.json" "$tmp" <<'EOF2'
+import json, sys
+c, d = json.load(open(sys.argv[1])), sys.argv[2]
+def w(name, f):
+    j = json.loads(json.dumps(c)); f(j); json.dump(j, open(f"{d}/{name}.json", "w"), indent=2)
+w("pre_dropped", lambda j: j.pop("pre"))
+w("pre_empty", lambda j: j.__setitem__("pre", []))
+w("pre_weaker", lambda j: j["pre"][0].__setitem__("lean", "(.bin (.add true false) (.buf 2) (.buf 1))"))
+w("pre_noncanon", lambda j: j["pre"][0].__setitem__("lean", "(.bin (.add false true) (.buf 2) (.buf 1)) sorry"))
+w("pre_extra", lambda j: j["pre"].append(j["pre"][0]))
+w("pre_on_cf", lambda j: j.__setitem__("kernel", "ifelse_i32"))
+EOF2
+if [ "$have_mc" = 1 ]; then
+  for m in pre_dropped pre_empty pre_weaker pre_extra; do
+    expect "m_$m" 3 mismatch "$tmp/m_$m" prove --source "$an/input.ll" --asm "$an/kernel.s" \
+      --kernel add_nsw_i32 --contract "$tmp/$m.json" --out "$tmp/m_$m" --profile checked-sync
+  done
+  grep -q "definedness obligations of the source" "$tmp/m_pre_dropped.log" ||
+    { echo "FAIL m_pre_dropped: the reason does not name the obligations"; fails=$((fails + 1)); }
+  # Obligations stated for a kernel that has none (ifelse_i32): INVALID INPUT.
+  expect m_pre_on_cf 3 mismatch "$tmp/m_pre_on_cf" prove --source fixtures/ifelse_i32/input.ll \
+    --asm fixtures/ifelse_i32/kernel.s --kernel ifelse_i32 --contract "$tmp/pre_on_cf.json" \
+    --out "$tmp/m_pre_on_cf" --profile checked-sync
+  expect m_pre_noncanon 3 malformed "$tmp/m_pre_noncanon" prove --source "$an/input.ll" \
+    --asm "$an/kernel.s" --kernel add_nsw_i32 --contract "$tmp/pre_noncanon.json" \
+    --out "$tmp/m_pre_noncanon" --profile checked-sync
+  # The control-flow class has no level 2: UNKNOWN with the reason, before Lean.
+  for k in ifelse_i32 select_i32; do
+    expect "m_cf_async_$k" 2 openObligation "$tmp/m_cf_async_$k" prove \
+      --source "fixtures/$k/input.ll" --asm "fixtures/$k/kernel.s" --kernel "$k" \
+      --contract "contracts/$k.json" --out "$tmp/m_cf_async_$k" --profile checked-async
+    grep -q "no level-2" "$tmp/m_cf_async_$k.log" ||
+      { echo "FAIL m_cf_async_$k: the reason is not the missing level 2"; fails=$((fails + 1)); }
+  done
+  # rjtv gen writes the modules of each class at each level it has (no Lean run).
+  for k in $cov; do
+    for p in checked-sync checked-async; do
+      want=0
+      case "$k:$p" in ifelse_i32:checked-async|select_i32:checked-async) want=2 ;; esac
+      expect "m_gen_${k}_$p" "$want" - - gen --source "fixtures/$k/input.ll" \
+        --asm "fixtures/$k/kernel.s" --kernel "$k" --out "$tmp/mg_${k}_$p" --profile "$p"
+    done
+  done
+  grep -q "class=controlFlow" "$tmp/m_gen_ifelse_i32_checked-sync.log" ||
+    { echo "FAIL m_gen_ifelse_i32: not the control-flow class"; fails=$((fails + 1)); }
+  grep -q "obl_async_of_checks" "$tmp/mg_add_nsw_i32_checked-async/gen/RjTV/Gen/Strict.lean" ||
+    { echo "FAIL m_gen_add_nsw_i32: not obl_async_of_checks"; fails=$((fails + 1)); }
+  grep -q "cf_sync_of_checks" "$tmp/mg_select_i32_checked-sync/gen/RjTV/Gen/Strict.lean" ||
+    { echo "FAIL m_gen_select_i32: not cf_sync_of_checks"; fails=$((fails + 1)); }
+fi
+
 # The cases below run Lean on the certificate modules: the registry modules must be built
 # (`lake build`, the default targets), the generated one needs about 6 GB.
 # RJTV_TEST_NO_PROOF=1 skips them (the GitHub-hosted CI job).
@@ -435,6 +513,36 @@ EOF2
     echo "FAIL g_replay_generated: the verdict does not match the recorded verdict"
     fails=$((fails + 1))
   fi
+fi
+
+if [ "${RJTV_TEST_NO_PROOF:-0}" != 1 ]; then
+  # (n) The kernel classes with Lean: each fixture at both levels. Expected: VERIFIED, except
+  # level 2 (checked-async) of the control-flow class: UNKNOWN (openObligation; no Lean run).
+  # About 1 minute and 6 GB for each generated certificate, 2.5 minutes for ifelse_i32.
+  for k in $cov; do
+    for p in checked-sync checked-async; do
+      want=0
+      case "$k:$p" in ifelse_i32:checked-async|select_i32:checked-async) want=2 ;; esac
+      expect "n_${k}_$p" "$want" - "$tmp/n_${k}_$p" prove --source "fixtures/$k/input.ll" \
+        --asm "fixtures/$k/kernel.s" --kernel "$k" --contract "$tmp/$k.json" \
+        --out "$tmp/n_${k}_$p" --profile "$p"
+    done
+  done
+  # result.json names the class and the obligations; the claim text states them.
+  python3 - "$tmp/n_add_nsw_i32_checked-sync/result.json" <<'EOF2' ||
+import json, sys
+r = json.load(open(sys.argv[1]))
+ok = r["kernel_class"] == "obligations" and len(r["contract"]["pre"]) == 1 and \
+    "add nsw of b[l] and a[l]" in r["claim"] and "pre := [(.bin (.add false true)" in r["theorem_type"]
+sys.exit(0 if ok else 1)
+EOF2
+    { echo "FAIL n_add_nsw_i32: result.json lacks the class or the obligations"; fails=$((fails + 1)); }
+  grep -q '"kernel_class": "controlFlow"' "$tmp/n_ifelse_i32_checked-sync/result.json" ||
+    { echo "FAIL n_ifelse_i32: result.json does not name the control-flow class"; fails=$((fails + 1)); }
+  for c in n_ifelse_i32_checked-sync:ifelse_i32 n_add_nsw_i32_checked-async:add_nsw_i32; do
+    expect "n_replay_${c%%:*}" 0 - - replay --strict --certificate "$tmp/${c%%:*}" \
+      --source "fixtures/${c##*:}/input.ll" --asm "fixtures/${c##*:}/kernel.s"
+  done
 fi
 
 if [ "$fails" != 0 ]; then

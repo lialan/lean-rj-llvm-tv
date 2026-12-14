@@ -290,6 +290,116 @@ else
   echo "note: no pinned llvm-mc: the --asm mutants are skipped"
 fi
 
+# 6c. The kernel classes (docs/support.md): mutants of the control-flow fixtures (ifelse_i32,
+# select_i32) and of the coverage fixtures, some with definedness obligations. Each mutant changes
+# one line of kernel.s (a wrong opcode or constant, a swapped operand or branch, a wrong EXEC
+# restore), one line of input.ll (a wrong constant, a swapped branch or select, another
+# operation), or the contract (an obligation dropped, weakened or added). A mutant is never
+# VERIFIED: with --asm there is no code object for rjdiff, so a wrong program is UNKNOWN (2); a
+# contract that does not state exactly the source's obligations is INVALID INPUT (3). All the
+# verdicts come before any Lean run.
+if python3 -I scripts/asm_words.py --asm "$fill/kernel.s" --kernel fill_i32 >/dev/null 2>&1; then
+cls="ifelse_i32 select_i32 add_nsw_i32 relu_i32 abs_i32 shlv_i32 minmax_i32 ordisj_i32 not_i32 lshrc_i32"
+for k in $cls; do
+  "$rjtv" contract --source "fixtures/$k/input.ll" --kernel "$k" >"$tmp/m/$k.json" 2>/dev/null ||
+    fail "contract_$k" "rjtv contract failed"
+done
+python3 - "$tmp/m" <<'EOF2'
+import json, sys
+d = sys.argv[1]
+def mut(k, name, old, new, file="kernel.s"):
+    src = open(f"fixtures/{k}/{file}").read()
+    assert src.count(old) == 1, (k, name, old)
+    ext = "s" if file == "kernel.s" else "ll"
+    open(f"{d}/{name}.{ext}", "w").write(src.replace(old, new, 1))
+# kernel.s
+mut("ifelse_i32", "cf_cmpx_gt", "v_cmpx_lt_u32_e32 15, v0", "v_cmpx_gt_u32_e32 15, v0")
+mut("ifelse_i32", "cf_xor_const", "v_xor_b32_e32 v1, 7, v1", "v_xor_b32_e32 v1, 6, v1")
+mut("ifelse_i32", "cf_restore_and", "s_or_b32 exec_lo, exec_lo, s0", "s_and_b32 exec_lo, exec_lo, s0")
+mut("ifelse_i32", "cf_arm_buffer", "global_load_b32 v1, v0, s[2:3] scale_offset",
+    "global_load_b32 v1, v0, s[6:7] scale_offset")
+mut("select_i32", "sel_cnd_swap", "v_cndmask_b32_e32 v1, v0, v2, vcc_lo",
+    "v_cndmask_b32_e32 v1, v2, v0, vcc_lo")
+mut("select_i32", "sel_cmp_gt", "v_cmp_lt_i32_e32 vcc_lo, v1, v2", "v_cmp_gt_i32_e32 vcc_lo, v1, v2")
+mut("add_nsw_i32", "nsw_sub", "v_add_nc_u32_e32 v1, v2, v1", "v_sub_nc_u32_e32 v1, v2, v1")
+mut("relu_i32", "relu_min", "v_max_i32_e32 v1, 0, v1", "v_min_i32_e32 v1, 0, v1")
+mut("relu_i32", "relu_const", "v_max_i32_e32 v1, 0, v1", "v_max_i32_e32 v1, 1, v1")
+mut("abs_i32", "abs_min", "v_max_i32_e32 v1, v2, v1", "v_min_i32_e32 v1, v2, v1")
+mut("shlv_i32", "shlv_swap", "v_lshlrev_b32_e32 v1, v2, v1", "v_lshlrev_b32_e32 v1, v1, v2")
+mut("minmax_i32", "minmax_maxmin", "v_minmax_u32 v1, v1, v2, s10", "v_maxmin_u32 v1, v1, v2, s10")
+mut("ordisj_i32", "ordisj_and", "v_or_b32_e32 v1, v2, v1", "v_and_b32_e32 v1, v2, v1")
+mut("not_i32", "not_mov", "v_not_b32_e32 v1, v1", "v_mov_b32_e32 v1, v1")
+mut("lshrc_i32", "lshrc_const", "v_lshrrev_b32_e32 v1, 5, v1", "v_lshrrev_b32_e32 v1, 4, v1")
+# input.ll
+mut("ifelse_i32", "src_cf_const", "icmp samesign ult i32 %i, 16", "icmp samesign ult i32 %i, 17",
+    "input.ll")
+mut("ifelse_i32", "src_cf_swap", "br i1 %c, label %then, label %else",
+    "br i1 %c, label %else, label %then", "input.ll")
+mut("select_i32", "src_sel_swap", "select i1 %c, i32 %vb, i32 %i", "select i1 %c, i32 %i, i32 %vb",
+    "input.ll")
+mut("add_nsw_i32", "src_nsw_sub", "add nsw i32 %y, %x", "sub nsw i32 %y, %x", "input.ll")
+mut("shlv_i32", "src_shlv_lshr", "shl i32 %x, %y", "lshr i32 %x, %y", "input.ll")
+mut("ordisj_i32", "src_ordisj_xor", "or disjoint i32 %y, %x", "xor i32 %y, %x", "input.ll")
+mut("minmax_i32", "src_minmax_umin", "@llvm.umax.i32(i32 %t, i32 %s)", "@llvm.umin.i32(i32 %t, i32 %s)",
+    "input.ll")
+mut("relu_i32", "src_relu_const", "@llvm.smax.i32(i32 %x, i32 0)", "@llvm.smax.i32(i32 %x, i32 1)",
+    "input.ll")
+mut("not_i32", "src_not_const", "xor i32 %x, -1", "xor i32 %x, -2", "input.ll")
+mut("lshrc_i32", "src_lshrc_const", "lshr i32 %x, 5", "lshr i32 %x, 6", "input.ll")
+# contracts: the obligation dropped, weakened (nuw in place of nsw), doubled; an obligation on
+# a kernel without one
+for k in ["add_nsw_i32", "abs_i32", "shlv_i32", "ordisj_i32"]:
+    c = json.load(open(f"{d}/{k}.json"))
+    j = dict(c); j.pop("pre"); json.dump(j, open(f"{d}/con_{k}_dropped.json", "w"))
+    j = json.loads(json.dumps(c)); j["pre"].append(j["pre"][0])
+    json.dump(j, open(f"{d}/con_{k}_doubled.json", "w"))
+c = json.load(open(f"{d}/add_nsw_i32.json"))
+c["pre"][0]["lean"] = "(.bin (.add true false) (.buf 2) (.buf 1))"
+json.dump(c, open(f"{d}/con_add_nsw_i32_weaker.json", "w"))
+c = json.load(open(f"{d}/relu_i32.json"))
+c["pre"] = json.load(open(f"{d}/add_nsw_i32.json"))["pre"]
+json.dump(c, open(f"{d}/con_relu_i32_extra.json", "w"))
+EOF2
+# prove_case <name> <target> <source> <kernel> <contract> <exit>
+for mk in cf_cmpx_gt:ifelse_i32 cf_xor_const:ifelse_i32 cf_restore_and:ifelse_i32 \
+    cf_arm_buffer:ifelse_i32 sel_cnd_swap:select_i32 sel_cmp_gt:select_i32 nsw_sub:add_nsw_i32 \
+    relu_min:relu_i32 relu_const:relu_i32 abs_min:abs_i32 shlv_swap:shlv_i32 \
+    minmax_maxmin:minmax_i32 ordisj_and:ordisj_i32 not_mov:not_i32 lshrc_const:lshrc_i32; do
+  m="${mk%%:*}" k="${mk##*:}"
+  prove_case "$m" "$tmp/m/$m.s" "fixtures/$k/input.ll" "$k" "$tmp/m/$k.json" 2
+done
+for mk in src_cf_const:ifelse_i32 src_cf_swap:ifelse_i32 src_sel_swap:select_i32 \
+    src_nsw_sub:add_nsw_i32 src_shlv_lshr:shlv_i32 src_ordisj_xor:ordisj_i32 \
+    src_minmax_umin:minmax_i32 src_relu_const:relu_i32 src_not_const:not_i32 \
+    src_lshrc_const:lshrc_i32; do
+  m="${mk%%:*}" k="${mk##*:}"
+  # The canonical contract of the mutated source (an INVALID INPUT would hide the check).
+  "$rjtv" contract --source "$tmp/m/$m.ll" --kernel "$k" >"$tmp/m/$m.json" 2>/dev/null ||
+    cp "$tmp/m/$k.json" "$tmp/m/$m.json"
+  prove_case "$m" "fixtures/$k/kernel.s" "$tmp/m/$m.ll" "$k" "$tmp/m/$m.json" 2
+done
+for c in add_nsw_i32_dropped add_nsw_i32_doubled add_nsw_i32_weaker abs_i32_dropped \
+    abs_i32_doubled shlv_i32_dropped shlv_i32_doubled ordisj_i32_dropped ordisj_i32_doubled \
+    relu_i32_extra; do
+  k="${c%_*}"
+  prove_case "con_$c" "fixtures/$k/kernel.s" "fixtures/$k/input.ll" "$k" "$tmp/m/con_$c.json" 3
+done
+# Level 2 of the control-flow class: UNKNOWN for the unmodified fixtures (no level-2 claim).
+for k in ifelse_i32 select_i32; do
+  "$rjtv" prove --source "fixtures/$k/input.ll" --asm "fixtures/$k/kernel.s" --kernel "$k" \
+    --contract "$tmp/m/$k.json" --out "$tmp/prove_cf_async_$k" --profile checked-async \
+    >"$tmp/prove_cf_async_$k.log" 2>&1
+  got=$?
+  if [ "$got" = 2 ] && grep -q "no level-2" "$tmp/prove_cf_async_$k.log"; then
+    echo "ok   rjtv_prove_cf_async_$k (exit 2): no level-2 claim"
+  else
+    fail "rjtv_prove_cf_async_$k" "exit $got: $(head -n 1 "$tmp/prove_cf_async_$k.log")"
+  fi
+done
+elif [ "${RJTV_REGRESS_NO_PROOF:-0}" != 1 ]; then
+  fail class_mutants "no pinned llvm-mc (scripts/llvm-mc.pin; RJTV_LLVM_MC or LLVM_BIN)"
+fi
+
 # 7. Replay every counterexample with --input.
 for m in "${cex_cases[@]}"; do
   replay_case "$m"

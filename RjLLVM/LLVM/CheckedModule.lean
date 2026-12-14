@@ -2,6 +2,7 @@
 import LeanNanoLlvm.AST.Parser.Module
 import RjLLVM.LLVM.AttrPolicy
 import RjLLVM.Gen.Source.Access
+import RjLLVM.Gen.CFAccess
 
 /-!
 # The checked module
@@ -16,9 +17,12 @@ The structure records:
 * the selected entry: an `amdgpu_kernel` returning `void`, the only definition of its name;
 * the target triple, the CPU and the Wave32 feature, and the DataLayout (text and parsed);
 * the declarations the kernel calls, with their type and attributes;
-* the parameter layout (type, attributes, name) and the analysis results: the specification
-  `spec` (`srcAnalyze`) and the actual accesses `accesses` (`srcAccesses`, loads with an unused
-  result included);
+* the parameter layout (type, attributes, name) and the analysis results: the kernel class
+  `cls` (`KernelClass`: the first analysis that accepts the definition: `srcAnalyze`, else
+  `srcAnalyzeX` with a nonempty list of definedness obligations `obls`, else `cfSrcAnalyze`),
+  the specification `spec` (for the control-flow class `cfSpec?` and its launch data
+  `CFSpec.toEW`), and the actual accesses `accesses` (`srcAccesses` or `cfSrcAccesses`, loads
+  with an unused result included);
 * the class of every attribute and field (`RjLLVM.AttrPolicy`).
 
 The checks run in this order (so the first failing check gives the reason):
@@ -33,13 +37,20 @@ The checks run in this order (so the first failing check gives the reason):
    sites, every instruction flag and metadata kind, by `AttrPolicy.classify` (a conflict between
    two values of the same attribute: INVALID INPUT; rejected or unknown: UNKNOWN);
 5. the declarations and other definitions: the kernel calls only the work-item intrinsic, whose
-   declaration is `i32 ()` (`widDeclOk`); an unused declaration of an ordinary function is
-   accepted (irrelevant); no definition of an `llvm.*` name;
-6. the parse (lean-nano-llvm), `dlOk`, `srcAnalyze`, `srcAccesses`;
+   declaration is `i32 ()` (`widDeclOk`), and the intrinsics of `libNames`, whose declarations
+   have the signature of the intrinsic (`i32 (i32, i32)`, `i32 (i32, i1)`), no `nobuiltin`, no
+   return or parameter attribute but `immarg` on the `i1` operand of `llvm.abs.i32`, and function
+   attributes that the policy accepts (`libDeclOk`; the conditions of `libOk` and `envOk`); an
+   unused declaration of an ordinary function is accepted (irrelevant); no definition of an
+   `llvm.*` name;
+6. the parse (lean-nano-llvm), `dlOk`, the class (`srcAnalyze`, `srcAnalyzeX`, `cfSrcAnalyze`)
+   and the accesses (`srcAccesses`, `cfSrcAccesses`);
 7. the obligations of the accepted attributes against the actual accesses and the contract's
    device: a store through a `readonly` parameter, a load through a `writeonly` one, or an
    access outside `memory(...)` is undefined behaviour (UNKNOWN, `sourceUndefined`); a wrong
-   `target-cpu` or `target-features` contradicts the contract (INVALID INPUT).
+   `target-cpu` or `target-features` contradicts the contract (INVALID INPUT); an instruction
+   flag is accepted only in the class whose analysis handles it (`flagClass`: `icmp samesign`
+   in the control-flow class; `nsw`, `nuw`, `exact`, `disjoint` in the class with obligations).
 
 `widDeclOk` and `envOk` are the decidable facts about the parsed declaration and the module's
 function tables that `RjLLVM.LLVM.Projection` uses (`full_source_defined`,
@@ -89,7 +100,49 @@ def envOk (fns : AssocMap FunctionId Definition) (decls : AssocMap FunctionId De
       | some d => widDeclOk d
       | none => false)
 
+/-- The names of `libNames`, as text. -/
+def libTexts : List String :=
+  [MM.smin.name, MM.smax.name, MM.umin.name, MM.umax.name, "llvm.abs.i32"]
+
+/-- The parameter types of the intrinsic `name` of `libTexts`, as written and parsed. -/
+def libSig (name : String) : Option (List String × List LlvmType) :=
+  if name == "llvm.abs.i32" then some (["i32", "i1"], [.int 32, .int 1])
+  else if libTexts.contains name then some (["i32", "i32"], [.int 32, .int 32])
+  else none
+
+/-- The parsed declaration of the intrinsic `name` of `libTexts`: the intrinsic's type
+(`i32 (i32, i32)` or `i32 (i32, i1)`), the default calling convention, not `nobuiltin` (so
+`libOk` holds when the module does not define the name), no return or parameter attributes (the
+parser drops `immarg`). -/
+def libDeclOk (name : String) (d : Declaration) : Bool :=
+  match libSig name with
+  | some (_, tys) =>
+    d.type == .function (.ret (.int 32)) tys false && !d.isNoBuiltin && d.callingConv == "" &&
+      d.retAttrs.isEmpty && d.argAttrs.all (·.isEmpty)
+  | none => false
+
 /-! ## The checked module -/
+
+/-- The kernel class of `RjLLVM.Strict.AsmClaim` that the analyses give. -/
+inductive KernelClass where
+  /-- `srcAnalyze`: straight-line, no definedness obligation (`AsmClaimEW`). -/
+  | ew
+  /-- `srcAnalyzeX` with a nonempty obligation list (`AsmClaimObl`). -/
+  | obl
+  /-- `cfSrcAnalyze`: control flow (`AsmClaimCF`). -/
+  | cf
+  deriving DecidableEq, Repr
+
+def KernelClass.name : KernelClass → String
+  | .ew => "straight-line"
+  | .obl => "straight-line with definedness obligations"
+  | .cf => "control flow"
+
+/-- The short id of the class (`result.json`, `rjtv scan`). -/
+def KernelClass.id : KernelClass → String
+  | .ew => "straight"
+  | .obl => "obligations"
+  | .cf => "controlFlow"
 
 /-- Why a module is outside the class. -/
 inductive Reject where
@@ -143,7 +196,14 @@ structure CheckedModule where
   features : String
   calledDecls : List DeclInfo
   params : List ParamInfo
+  /-- The class (`srcAnalyze`, else `srcAnalyzeX` with obligations, else `cfSrcAnalyze`). -/
+  cls : KernelClass
+  /-- The specification: of `srcAnalyze` or `srcAnalyzeX`; `CFSpec.toEW` of `cfSpec?`. -/
   spec : EWSpec
+  /-- The definedness obligations (`srcAnalyzeX`; empty unless `cls = .obl`). -/
+  obls : List Obl
+  /-- The specification of the control-flow class (`cls = .cf`). -/
+  cfSpec? : Option RjLLVM.Gen.CFG.CFSpec
   accesses : List Access
   attrs : List AttrRecord
 
@@ -298,9 +358,9 @@ ptr addrspace(1) and i32)")
       let (r, o) ← decide1 i.line s!"{i.opcode}" .metadata md
       recs := recs ++ [r]; obls := obls ++ o
     for c in i.callees do
-      unless c == widText do
+      unless c == widText || libTexts.contains c do
         throw (.unsupported s!"line {i.line}: the kernel calls @{c}; the class calls only \
-@{widText}")
+@{widText} and the intrinsics {", ".intercalate (libTexts.map ("@" ++ ·))}")
       unless called.contains c do called := called ++ [c]
     if i.opcode == "call" then
       let ga ← groupAttrs m (groupRefs i.callAttrs)
@@ -329,6 +389,28 @@ ptr addrspace(1) and i32)")
         let di : DeclInfo := ⟨dc.name, dc.line, dc.retTy, dc.params.map (·.ty), dc.pre, fa,
           { name := widName, type := .int 32 }⟩
         decls := decls ++ [di]
+    else if let some (tys, _) := libSig dc.name then
+      -- An intrinsic of the source analysis, used or not (`envOk` covers every name of
+      -- `libNames`).
+      unless dc.retTy == "i32" && dc.params.map (·.ty) == tys do
+        throw (.unsupported s!"line {dc.line}: the declaration of @{dc.name} is not \
+`i32 ({", ".intercalate tys})`")
+      let (r, o) ← decideAll dc.line s!"@{dc.name}" (.libRet dc.name) dc.pre
+      recs := recs ++ r; obls := obls ++ o
+      let mut pk := 0
+      for prm in dc.params do
+        let (r, o) ← decideAll dc.line s!"@{dc.name} parameter {pk}" (.libParam dc.name pk) prm.attrs
+        recs := recs ++ r; obls := obls ++ o
+        pk := pk + 1
+      let ga ← groupAttrs m dc.groups
+      let fa := ga ++ dc.inlineQuoted ++ dc.post
+      if let some c := conflict? fa then
+        throw (.invalid s!"line {dc.line}: @{dc.name} has conflicting attributes ({c})")
+      let (r, o) ← decideAll dc.line s!"@{dc.name}" (.libFn dc.name) fa
+      recs := recs ++ r; obls := obls ++ o
+      let di : DeclInfo := ⟨dc.name, dc.line, dc.retTy, dc.params.map (·.ty), dc.pre, fa,
+        { name := .name dc.name, type := .int 32 }⟩
+      decls := decls ++ [di]
     else if called.contains dc.name then
       throw (.unsupported s!"line {dc.line}: the kernel calls @{dc.name}")
     else if dc.name.startsWith "llvm." then
@@ -356,23 +438,48 @@ intrinsic name")
   let dl := pm.dataLayout
   unless dlOk dl do
     throw (.unsupported "the DataLayout does not give the facts the proof needs (dlOk)")
-  let some sp := srcAnalyze defn dl |
-    throw (.unsupported s!"@{kernel} is not an elementwise kernel of the supported class \
-(docs/support.md)")
-  let some accs := srcAccesses defn sp |
+  -- The class: the first analysis that accepts the definition.
+  let (cls, sp, kobls, cfSp?) ← match srcAnalyze defn dl with
+    | some sp => pure (KernelClass.ew, sp, ([] : List Obl), (none : Option RjLLVM.Gen.CFG.CFSpec))
+    | none =>
+      match srcAnalyzeX defn dl with
+      | some (sp, os@(_ :: _)) => pure (.obl, sp, os, none)
+      | _ =>
+        match RjLLVM.Gen.CFG.cfSrcAnalyze defn dl with
+        | some csp => pure (.cf, csp.toEW, [], some csp)
+        | none =>
+          throw (.unsupported s!"@{kernel} is not a kernel of the supported classes (the \
+straight-line class srcAnalyze, the class with definedness obligations srcAnalyzeX, the \
+control-flow class cfSrcAnalyze; docs/support.md)")
+  let accs? := match cfSp? with
+    | some csp => RjLLVM.Gen.CFG.cfSrcAccesses defn csp
+    | none => srcAccesses defn sp
+  let some accs := accs? |
     throw (.unsupported s!"@{kernel}: no access list")
-  let pdecl? := tl.entities.findSome? fun
-    | .declaration dc => if dc.name == widName then some dc else none
-    | _ => none
+  for od in tl.entities do
+    if let .definition df := od then
+      if let .name n := df.prototype.name then
+        if libTexts.contains n || n == widText then
+          throw (.invalid s!"the module defines @{n}, an intrinsic name")
   let declsP ← decls.mapM fun di => do
-    let some pd := pdecl? | throw (.invalid s!"the parser finds no declaration of @{di.name}")
-    unless widDeclOk pd do
-      throw (.unsupported s!"line {di.line}: the declaration of @{widText} (return attributes \
+    let pd? := tl.entities.findSome? fun
+      | .declaration dc => if dc.name == .name di.name then some dc else none
+      | _ => none
+    let some pd := pd? | throw (.invalid s!"the parser finds no declaration of @{di.name}")
+    if di.name == widText then
+      unless widDeclOk pd do
+        throw (.unsupported s!"line {di.line}: the declaration of @{widText} (return attributes \
 `{" ".intercalate di.retAttrs}`) is not one the proof covers (widDeclOk: i32 (), no nobuiltin, return attributes noundef or range(i32 0, hi) with \
 32 ≤ hi)")
+    else
+      unless libDeclOk di.name pd do
+        throw (.unsupported s!"line {di.line}: the parsed declaration of @{di.name} is not one \
+the proof covers (libDeclOk: the intrinsic's type, the default calling convention, no nobuiltin, \
+no return or parameter attribute)")
     pure { di with decl := pd }
-  unless called.isEmpty || !declsP.isEmpty do
-    throw (.invalid s!"the kernel calls @{widText} without a declaration")
+  for c in called do
+    unless declsP.any (·.name == c) do
+      throw (.invalid s!"the kernel calls @{c} without a declaration")
   -- 7. The obligations.
   let reads (k : Nat) := accs.contains ⟨k, .read⟩
   let writes (k : Nat) := accs.contains ⟨k, .write⟩
@@ -393,8 +500,15 @@ does not allow: undefined behaviour")
         throw (.undefined s!"@{kernel} writes argument memory, which its memory(...) attribute \
 does not allow: undefined behaviour")
     | .onlyWid =>
-      unless called.all (· == widText) do
-        throw (.unsupported s!"@{kernel} calls a function other than @{widText}")
+      unless called.all (fun c => c == widText || libTexts.contains c) do
+        throw (.unsupported s!"@{kernel} calls a function other than @{widText} and the pure \
+intrinsics of the source analysis")
+    | .flagClass op f =>
+      let ok := if f == "samesign" then cls == .cf else cls == .obl
+      unless ok do
+        throw (.unsupported s!"{op} {f}: the flag is accepted only in the \
+{if f == "samesign" then "control-flow class (cfSrcAnalyze)" else "class with definedness \
+obligations (srcAnalyzeX)"}; @{kernel} is in the {cls.name} class")
     | .noCall intr =>
       if called.contains s!"llvm.amdgcn.{intr}" then
         throw (.undefined s!"@{kernel} calls llvm.amdgcn.{intr} and has the hint that it does \
@@ -422,7 +536,8 @@ supported")
     | .isPtr k =>
       unless isPtrAt sp.params k do
         throw (.unsupported s!"parameter %{pname k}: a pointer attribute on a scalar")
-  return ⟨kernel, defn, dl, dlText, triple, cpu, features, declsP, params, sp, accs, recs⟩
+  return ⟨kernel, defn, dl, dlText, triple, cpu, features, declsP, params, cls, sp, kobls, cfSp?,
+    accs, recs⟩
 
 /-- The permission of each buffer that the accesses need (the `access` field of the canonical
 contract). -/

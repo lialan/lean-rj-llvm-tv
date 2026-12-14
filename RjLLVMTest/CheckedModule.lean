@@ -156,8 +156,30 @@ def mutate (old new : String) : String := fill.replace old new
 #guard kindIs (mutate "i32 %value)" "i32 range(i32 0, 10) %value)") "fill_i32" "unsupported"
 -- A volatile store.
 #guard kindIs (mutate "store i32 %value" "store volatile i32 %value") "fill_i32" "unsupported"
--- An arithmetic flag that srcAnalyze rejects.
-#guard kindIs (add3_i32_src.replace "%x = add i32" "%x = add nsw i32") "add3_i32" "unsupported"
+-- An arithmetic flag: a definedness obligation (`srcAnalyzeX`), so the class with obligations.
+#guard kindIs (add3_i32_src.replace "%x = add i32" "%x = add nsw i32") "add3_i32" "ok"
+#guard (match check (add3_i32_src.replace "%x = add i32" "%x = add nsw i32") "add3_i32" with
+  | .ok cm => cm.cls == .obl && cm.obls.length == 1
+  | .error _ => false)
+-- A flag that no analysis of the classes handles on the instruction.
+#guard kindIs (add3_i32_src.replace "%x = add i32" "%x = xor disjoint i32") "add3_i32" "unsupported"
+-- `samesign` on an `icmp` outside the control-flow class is not accepted: the straight-line
+-- class has no `icmp`; the kernel below is not of any class.
+#guard kindIs (mutate "store i32 %value" "%c = icmp samesign ult i32 %value, 3\n  store i32 %value")
+  "fill_i32" "unsupported"
+
+-- The intrinsics of the source analysis: a call of `llvm.smax.i32` with its declaration is
+-- accepted; a declaration with the wrong type or `nobuiltin` is not.
+def smaxSrc (decl : String) : String :=
+  (mutate "store i32 %value" "%m = tail call i32 @llvm.smax.i32(i32 %value, i32 0)\n  store i32 %m")
+    ++ decl
+#guard kindIs (smaxSrc "\ndeclare i32 @llvm.smax.i32(i32, i32)\n") "fill_i32" "ok"
+#guard kindIs (smaxSrc "\ndeclare i64 @llvm.smax.i32(i32, i32)\n") "fill_i32" "unsupported"
+#guard kindIs (smaxSrc "\ndeclare i32 @llvm.smax.i32(i32, i32) nobuiltin\n") "fill_i32" "unsupported"
+#guard kindIs (smaxSrc "") "fill_i32" "invalid"
+-- A call of another function.
+#guard kindIs ((mutate "store i32 %value" "%m = tail call i32 @helper(i32 %value)\n  store i32 %m")
+    ++ "\ndeclare i32 @helper(i32)\n") "fill_i32" "unsupported"
 
 -- A harmless change: an extra unused declaration is accepted.
 #guard kindIs (fill ++ "\ndeclare i32 @helper(i32)\n") "fill_i32" "ok"

@@ -339,6 +339,10 @@ def generate (root dir : System.FilePath) (kernel : String) (p : Profile := .leg
   let (k, sp) ← match analyzeSource source kernel with
     | .ok r => pure r
     | .error v => return .error v
+  -- The ELF path has the straight-line class only (`StrictTV3`).
+  unless k.checked.cls == .ew do
+    return .error (.unknown (.unsupportedSource s!"the kernel is in the {k.checked.cls.name} \
+class; its certificate (StrictAsm) is on the assembly path only: use --asm or --target"))
   let gen := dir / "gen"
   if ← gen.pathExists then IO.FS.removeDirAll gen
   let params := ",".intercalate (sp.params.map fun | .ptr => "ptr" | .i32 => "i32")
@@ -379,6 +383,6 @@ the kernel text fails (the waits, the scoreboard or the decoded body; docs/timin
 
 /-- The canonical contract of the generated certificate, as text. -/
 def genContract (kernel : String) (k : Kernel) (sp : EWSpec) : String :=
-  ewContract kernel k.paramNames sp k.checked.accesses
+  ewContract kernel k.paramNames sp k.checked.accesses k.checked.obls
 
 end RjLLVMCli

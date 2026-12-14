@@ -2,6 +2,7 @@
 import Lean.Data.Json
 import RjLLVM.Gen.Spec
 import RjLLVM.Gen.Source.Access
+import RjLLVMCli.Obl
 
 /-!
 # The canonical contract of an elementwise kernel
@@ -18,6 +19,11 @@ A buffer's `access` says what the kernel does with it: `write` (the output, not 
 (`srcAccesses`: every `load` and `store`, a load whose result is not used included); the
 canonical permissions allow every access (`canonPerm_ok`, `access_within_perm`).
 
+A kernel of the class with definedness obligations (`srcAnalyzeX`) has the field `pre`: the
+obligations, each with a text and its Lean form (`RjLLVMCli.Obl`, `preJson`). The contract is
+then the inputs of the launch contract on which every obligation holds in every work-item
+(`RjLLVM.Strict.ContractDesc.pre`). The other kernels have no field `pre`.
+
 For `fill_i32` and `add3_i32` the generated text is JSON-equal to the registry's hand-written
 contracts (`RjLLVMCli.Registry`; checked by `scripts/test_rjtv.sh` through `rjtv contract`).
 -/
@@ -31,10 +37,10 @@ namespace RjLLVMCli
 def bufAccess (accs : List Source.Access) (k : Nat) : String :=
   (Source.canonPerm accs k).name
 
-/-- The canonical contract of the elementwise kernel `sp` with parameter names `names` and the
-actual accesses `accs`. -/
+/-- The canonical contract of the elementwise kernel `sp` with parameter names `names`, the
+actual accesses `accs` and the definedness obligations `pre`. -/
 def ewContractJson (kernel : String) (names : List String) (sp : EWSpec)
-    (accs : List Source.Access) : Json :=
+    (accs : List Source.Access) (pre : List Source.Obl := []) : Json :=
   let args := (sp.params.zip names).zipIdx.map fun ((p, n), k) =>
     match p with
     | .ptr => Json.mkObj [("name", n), ("kind", "global_buffer"), ("access", bufAccess accs k),
@@ -42,7 +48,7 @@ def ewContractJson (kernel : String) (names : List String) (sp : EWSpec)
         ("no_overlap", Json.arr #["code_object", "kernarg"]), ("initial_contents", "arbitrary")]
     | .i32 => Json.mkObj [("name", n), ("kind", "scalar"), ("type", "i32"), ("value", "arbitrary")]
   let ptrs := (sp.params.zip names).filterMap fun (p, n) => if p.isPtr then some (Json.str n) else none
-  Json.mkObj [
+  Json.mkObj (([
     ("kernel", kernel),
     ("device", Json.mkObj [("arch", "gfx1250"), ("model", "mi455x"), ("wave_size", (32 : Nat))]),
     ("grid", Json.arr #[(32 : Nat), (1 : Nat), (1 : Nat)]),
@@ -50,10 +56,11 @@ def ewContractJson (kernel : String) (names : List String) (sp : EWSpec)
     ("args", Json.arr args.toArray),
     ("pairwise_disjoint", Json.arr ptrs.toArray),
     ("no_concurrent_writers", true),
-    ("no_volatile_atomic_barrier_lds", true)]
+    ("no_volatile_atomic_barrier_lds", true)] : List (String × Json)) ++
+    (if pre.isEmpty then [] else [("pre", preJson names pre)]))
 
 def ewContract (kernel : String) (names : List String) (sp : EWSpec)
-    (accs : List Source.Access) : String :=
-  (ewContractJson kernel names sp accs).pretty
+    (accs : List Source.Access) (pre : List Source.Obl := []) : String :=
+  (ewContractJson kernel names sp accs pre).pretty
 
 end RjLLVMCli

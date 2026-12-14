@@ -26,7 +26,12 @@ Acceptance:
 * `tv3`: `contract`, `target` and `join` accept (the input of `rjtv prove`);
 * `seq`: the extended source analysis with its obligations (`sourceX`, when `rjtv scan` reports
   it), `target` and its join (`joinX`) accept: the instruction-sequence theorem
-  `RjLLVM.Gen.SeqTV.ew_seq_tv` applies.
+  `RjLLVM.Gen.SeqTV.ew_seq_tv` applies;
+* `level1`, `level2`: every check that the generated certificate of profile `checked-sync`
+  (level 1) or `checked-async` (level 2) decides passes, for the kernel class of `rjtv scan`
+  (`class`: `straight`, `obligations`, `controlFlow`; level 2 is never claimed for
+  `controlFlow`): `rjtv prove --asm/--target` would issue VERIFIED (the Lean run checks the same
+  facts again).
 
 Tools: LLVM_BIN (default $HOME/llvm-project/build/bin), LLD (default /opt/rocm/llvm/bin/ld.lld),
 RJTV (default .lake/build/bin/rjtv).
@@ -323,6 +328,7 @@ def scan_one(d, c, name):
     # the Lean texts of `rjtv scan` (for scripts/gen_seq_examples.py) are not part of the record
     rec.get("target", {}).pop("result", None)
     rec.get("sourceX", {}).pop("obls", None)
+    rec.get("sourceCF", {}).pop("spec", None)
     if body is None:
         rec["target"] = {"ok": False, "reason": why, "index": None}
         rec["target_inst"] = "(prologue)"
@@ -382,8 +388,25 @@ def one_kernel(work, name, text, cfgs):
 # ---------------------------------------------------------------------------------------------
 # The report
 
+CLASSES = ["straight", "obligations", "controlFlow"]
+
+
 def summarize(recs):
     ok = [r for r in recs if "error" not in r]
+    by_class = {c: {"n": 0, "level1": 0, "level2": 0} for c in CLASSES + ["none"]}
+    lv_cfg = collections.OrderedDict()
+    for r in ok:
+        c = by_class[r.get("class") or "none"]
+        c["n"] += 1
+        c["level1"] += bool(r.get("level1"))
+        c["level2"] += bool(r.get("level2"))
+        v = lv_cfg.setdefault(r["config"], {"n": 0, "level1": 0, "level2": 0})
+        v["n"] += 1
+        v["level1"] += bool(r.get("level1"))
+        v["level2"] += bool(r.get("level2"))
+    lv1_causes = collections.Counter((r.get("level1_reason") or "")[:120].replace("|", "/")
+                                     for r in ok
+                                     if r.get("class") and not r.get("level1"))
     n = len(ok)
     tv3 = sum(accepted(r)[0] for r in ok)
     seq = sum(accepted(r)[1] for r in ok)
@@ -422,6 +445,11 @@ def summarize(recs):
         "source_causes_plain": src_plain.most_common(),
         "target_causes": tgt_causes.most_common(),
         "join_failures": [(r["kernel"], r["config"], r[joink]["reason"][:200]) for r in join_fail],
+        "level1": sum(bool(r.get("level1")) for r in ok),
+        "level2": sum(bool(r.get("level2")) for r in ok),
+        "by_class": by_class,
+        "levels_per_config": lv_cfg,
+        "level1_causes": lv1_causes.most_common(15),
     }
 
 
@@ -460,6 +488,27 @@ def markdown(summary, baseline=None):
     L += ["", "| Configuration | Code objects | TV3 | Sequence |", "|---|---|---|---|"]
     for k, v in s["per_config"].items():
         L.append(f"| `{k}` | {v['n']} | {pct(v['tv3'], v['n'])} | {pct(v['seq'], v['n'])} |")
+    if "by_class" in s:
+        L += ["", "## Certificates by kernel class and level", "",
+              "`rjtv scan` (`class`, `level1`, `level2`): every check that the generated "
+              "certificate of `checked-sync` (level 1) or `checked-async` (level 2) decides "
+              "passes. Level 2 is not claimed for the control-flow class.", "",
+              f"Level 1: {pct(s['level1'], s['records'])} of the code objects; level 2: "
+              f"{pct(s['level2'], s['records'])}.", "",
+              "| Class | Code objects | Level 1 | Level 2 |", "|---|---|---|---|"]
+        for c in CLASSES + ["none"]:
+            v = s["by_class"][c]
+            L.append(f"| `{c}` | {v['n']} | {pct(v['level1'], v['n'])} | "
+                     f"{pct(v['level2'], v['n'])} |")
+        L += ["", "| Configuration | Code objects | Level 1 | Level 2 |", "|---|---|---|---|"]
+        for k, v in s["levels_per_config"].items():
+            L.append(f"| `{k}` | {v['n']} | {pct(v['level1'], v['n'])} | "
+                     f"{pct(v['level2'], v['n'])} |")
+        if s["level1_causes"]:
+            L += ["", "Code objects of a class without level 1, by the first failed check:", "",
+                  "| Cause | Code objects |", "|---|---|"]
+            for c, n in s["level1_causes"]:
+                L.append(f"| {c} | {n} |")
     L += ["", "## Source: the first IR form the analysis does not accept", "",
           "Per kernel (the IR is the same in the four configurations).", "",
           "| Cause | Kernels |", "|---|---|"]
@@ -516,7 +565,9 @@ def main():
     pathlib.Path(a.md).write_text(markdown(summary, base))
     print(f"coverage: {summary['kernels']} kernels, {summary['records']} code objects, "
           f"errors {summary['errors']}; TV3 {pct(summary['accepted_tv3'], summary['records'])}, "
-          f"sequence {pct(summary['accepted_seq'], summary['records'])}")
+          f"sequence {pct(summary['accepted_seq'], summary['records'])}, "
+          f"level 1 {pct(summary['level1'], summary['records'])}, "
+          f"level 2 {pct(summary['level2'], summary['records'])}")
 
 
 if __name__ == "__main__":

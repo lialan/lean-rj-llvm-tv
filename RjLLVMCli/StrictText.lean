@@ -2,6 +2,7 @@
 import Lean.Data.Json
 import RjLLVM.Refinement.StrictModel
 import RjLLVMCli.Profile
+import RjLLVMCli.Obl
 
 /-!
 # The text of the certificate type
@@ -39,8 +40,12 @@ def ArgDesc.toLean (a : ArgDesc) : String :=
     | none => "none"
   s!"\{ kind := {kind}, access := {acc} }"
 
+/-- The descriptor as a Lean term. The field `pre` (the definedness obligations) is printed only
+when it is not empty, so the descriptor of a kernel without obligations is the text of claim
+version 3. -/
 def ContractDesc.toLean (c : ContractDesc) : String :=
-  s!"\{ kernel := {c.kernel.quote},\n      args := [{", ".intercalate (c.args.map ArgDesc.toLean)}] }"
+  let pre := if c.pre.isEmpty then "" else s!",\n      pre := {oblsLean c.pre}"
+  s!"\{ kernel := {c.kernel.quote},\n      args := [{", ".intercalate (c.args.map ArgDesc.toLean)}]{pre} }"
 
 /-- The contract descriptor of a contract JSON object (already accepted by `checkContract`). -/
 def contractDescOf (cj : Json) : Except String ContractDesc := do
@@ -60,7 +65,8 @@ def contractDescOf (cj : Json) : Except String ContractDesc := do
       | .ok "i32" => pure ({ kind := .i32, access := none } : ArgDesc)
       | _ => throw s!"scalar {name} is not an i32"
     | _ => throw s!"argument {name} is not a global_buffer or a scalar"
-  return { kernel, args := items }
+  let pre ← preOf cj
+  return { kernel, args := items, pre }
 
 def strListLean (xs : List String) : String :=
   "[" ++ ", ".intercalate (xs.map String.quote) ++ "]"
