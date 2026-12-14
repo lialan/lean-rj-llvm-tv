@@ -39,6 +39,7 @@ structure Source where
   text : String          -- the IR text, byte for byte the user's file
   defn : Definition      -- the definition of the entry (trusted parser, ll_source%)
   dl : DataLayout
+  top : TopLevel         -- the parsed module, the input of initModuleExec
 
 structure StrictTV3 (src : Source) (hsaco : ByteArray) (entry : String) (contract : ContractDesc)
     (profile : Profile) (model : ModelVersion) : Prop where
@@ -48,9 +49,9 @@ structure StrictTV3 (src : Source) (hsaco : ByteArray) (entry : String) (contrac
 def Claim (src : Source) (B : ByteArray) (entry : String) (c : ContractDesc) : Profile → Prop
   | .legacySync => ∃ sp, Bound src entry c sp ∧
       ∃ body, ∃ F : ObjFacts B entry sp.params body, EWTV3 src.defn src.dl B entry sp F
-  | .checkedSync => ∃ sp, Bound src entry c sp ∧
+  | .checkedSync => ∃ sp, Bound src entry c sp ∧ ModuleEnv src entry ∧
       ∃ body, ∃ F : ObjFacts B entry sp.params body, SyncEvidence src.defn src.dl B entry sp F
-  | .checkedAsync => ∃ sp, Bound src entry c sp ∧
+  | .checkedAsync => ∃ sp, Bound src entry c sp ∧ ModuleEnv src entry ∧
       ∃ body, ∃ F : ObjFacts B entry sp.params body,
         SyncEvidence src.defn src.dl B entry sp F ∧ AsyncEvidence src.defn src.dl B entry sp F
 ```
@@ -59,14 +60,33 @@ The indices:
 
 | Index | Content |
 |---|---|
-| `src` | `ll_source% userSource "K"`: the user's text, and the definition and DataLayout that the parser of lean-nano-llvm gives for it. `ll_source%` runs the source gate (`RjLLVM.SourceGate`) and the checked module (`RjLLVM.CheckedModule.check`) at elaboration time and stops with an error if either rejects the text. So a `StrictTV3` type cannot be written for a source with undefined behaviour that the gate finds (for example `input.raw.ll`, with `amdgpu-no-workitem-id-x`). |
+| `src` | `ll_source% userSource "K"`: the user's text, and the definition, the DataLayout and the parsed module (`TopLevel`) that the parser of lean-nano-llvm gives for it. `ll_source%` runs the source gate (`RjLLVM.SourceGate`) and the checked module (`RjLLVM.CheckedModule.check`) at elaboration time and stops with an error if either rejects the text. So a `StrictTV3` type cannot be written for a source with undefined behaviour that the gate finds (for example `input.raw.ll`, with `amdgpu-no-workitem-id-x`). |
 | `hsaco` | the code object bytes (`userTarget`). The loader runs on these bytes (`ObjFacts`). |
 | `entry` | the kernel symbol. |
 | `contract` | `ContractDesc`: the kernel name and, for each parameter, its kind and access permission, read from the user's contract JSON. `Bound` requires it to be the canonical descriptor of the source. The fixed part of the contract (gfx1250, mi455x, one wave32, 128-byte buffers, no overlap) is `EWLaunchContract`. |
 | `profile` | `.legacySync`, `.checkedSync` or `.checkedAsync` (next section). |
-| `model` | `ModelVersion`: the timing table version (`RjLLVM.Timing.tableVersion`), the ids of its assumptions, the environment assumptions (`NoExternalReleases`, `single-wave`, `contract`, `no-concurrent-writer`), the Lean toolchain and the dependency pins. It must be `ModelVersion.current`, so a certificate of another model does not check. `scripts/check_deps.sh` checks the pins against `lake-manifest.json` and `lean-toolchain`. |
+| `model` | `ModelVersion`: the version of the claim (`claim`, `RjLLVM.Strict.claimVersion`; 2 since the full module `ewFull` and the module check `ModuleEnv`), the timing table version (`RjLLVM.Timing.tableVersion`), the ids of its assumptions, the environment assumptions (`NoExternalReleases`, `single-wave`, `contract`, `no-concurrent-writer`), the Lean toolchain and the dependency pins. It must be `ModelVersion.current`, so a certificate of another model or of an older claim does not check. `scripts/check_deps.sh` checks the pins against `lake-manifest.json` and `lean-toolchain`. |
 
-`SyncEvidence` (checked-sync) has three parts:
+`ModuleEnv src entry` (checked-sync and checked-async) is the full module of the source, checked
+by the kernel (`ModuleTables`; `ModuleEnv.of_checks` from `moduleOkB top dl = true` by
+`decide +kernel` and `moduleDef top dl entry = some defn` by `kernel_rfl`, both well under a
+second): `initModuleExec` of the parsed module `src.top` (configuration `.modern`, DataLayout
+`src.dl`, the module that `rjdiff` loads) gives a memory `mem` and the tables `fns`, `decls`;
+`envOk fns decls = true`; the definition of the entry in `fns` is `src.defn`; no object of `mem`
+is inaccessible.
+
+`ewFull fns decls D dl sp F Lf` (`RjLLVM/Refinement/FullModule.lean`) is the kernel-level
+behaviour of the full module. It has the structure of the projected source `ewSrc`: the 32
+work-items in every order (any permutation of `List.range 32`), one after another on one shared
+memory, each the call `callE fns decls (Lf bases) …` with the module's tables and the layout
+`Lf bases` of the module's memory (buffer `k` at the allocation `ι k + 1`), and the observation of
+`ewSrc` read through the layout (`srcObsL`; `srcObsL_memL`: it agrees with `srcObs` of `memD`).
+`ewFull_fidelity` proves `SourceFidelity (ewC sp) (ewSrc D dl sp F).beh (ewFull …)` from
+`srcAnalyze D dl = some sp`, `envOk fns decls = true` and `LayoutsWf sp Lf` (with
+`full_source_defined` and `seqRunE_detPath`); `ewFull_equiv`: the two behaviours are equal on
+the contract.
+
+`SyncEvidence` (checked-sync) has six parts:
 
 * `projected`: `EWCheckedSync` against the projected source (PR 02): the contract is
   satisfiable, the loader accepts the bytes, `Strict` (the source is defined, a target run
@@ -75,26 +95,53 @@ The indices:
 * `lane : LaneFidelity`: the theorems of PR 03 for this source, per work-item:
   `projection_refines_full` and `full_source_defined`, for every module table with
   `envOk fns decls = true` and every family of layouts `Lf` with `layoutsWf : LayoutsWf sp Lf`.
-  `envOk` and `layoutsWf` are **named hypotheses**: the kernel does not check that the module's
-  own tables pass `envOk` (rjtv and `ll_source%` check it on the text).
-* `full`: `EWCheckedSync` against every full-module behaviour `Full` that satisfies the named
-  hypothesis `fidelity : SourceFidelity (ewC sp) (ewSrc …).beh Full`. The lift of the
-  per-work-item theorems to the 32 work-items is not proved: it is an open obligation, and the
-  type shows it as this hypothesis.
+* `fidelity`: `SourceFidelity` of `ewFull fns decls … Lf` for the same tables and layouts
+  (`ewFull_fidelity`).
+* `full`: `EWCheckedSync` against `ewFull fns decls src.defn src.dl sp F Lf`, for every
+  `fns decls` with `envOk` and every `Lf` with `LayoutsWf`. No hypothesis is left open.
+* `layout_exists : ∃ Lf, LayoutsWf sp Lf`: the quantifier over layouts is not empty
+  (`moduleLayout`, the layout of `rjdiff` with `rjdiffIds`, over the memory with no object).
+* `accessLog : EWLogPermitted F` (`RjLLVM/Refinement/TgtLog.lean`, `EWTV3.log_permitted`): from
+  the launch to the halt, every entry the machine logs is `EntryPermitted`, and the faults do not
+  change.
+
+`StrictTV3.checkedSync_module` puts `ModuleEnv` and `full` together: the module's own tables, the
+layout of the module's own memory (`moduleLayout mem …`, well-formed by `ModuleTables.layoutsWf`),
+and `EWCheckedSync` against `ewFull` of them.
 
 `AsyncEvidence` (checked-async) is `EWCheckedAsync` (PR 06, `RjLLVM.Refinement.Async`) against
-the projected source and against every `Full` under `fidelity`.
+the projected source and against `ewFull fns decls … Lf` for every `fns decls` with `envOk` and
+every `Lf` with `LayoutsWf` (`StrictTV3.checkedAsync_module` for the module's own tables).
 
 The constructors `StrictTV3.legacy_of_checks`, `sync_of_checks` and `async_of_checks` take the
-per-kernel checks of `ew_tv3`, `ew_checked_sync` and the timing check `asyncOkB`. The registry
-theorems (`RjLLVM.Refinement.StrictExamples`) and the generated certificates use them.
+per-kernel checks of `ew_tv3`, `ew_checked_sync` and the timing check `asyncOkB`;
+`sync_of_checks` and `async_of_checks` also take the two module checks. The registry theorems
+(`RjLLVM.Refinement.StrictExamples`) and the generated certificates use them.
+
+### Boundaries
+
+What the `checked-sync` and `checked-async` claims do not check in the kernel, by Lean name:
+
+* the parser: `ll_source%` (`RjLLVM.Strict.SourceElab`), `RjLLVM.LLVM.Text.parse`: the text to
+  `src.defn`, `src.dl` and `src.top` at elaboration time (`RjLLVMCli.Profile.fidelityBoundaries`,
+  "parser-trusted"); the source gate (`RjLLVM.SourceGate.findings`) and the checked module
+  (`RjLLVM.CheckedModule.check`) also run there;
+* the meaning of the programs: the LLVM semantics of lean-nano-llvm
+  (`LeanNanoLlvm.Semantics.initModuleExec`, `Step`, configuration `.modern`) and the ISA model of
+  lean-rj-isa; `ewFull` runs the work-items one after another and observes the buffers and the
+  launch image, not the module's globals;
+* the environment assumptions `RjLLVM.Strict.envAssumptions` (`NoExternalReleases`,
+  `single-wave`, `contract`, `no-concurrent-writer`);
+* for `checked-async`: the model assumptions A-ASYNC, A-CAPTURE, A-WAIT0, A-STORE-VIS,
+  A-PREFETCH, A-END (`EWCheckedAsync.assumptions`), `Fair` (`EWCheckedAsync.asyncComplete`), and
+  the asynchronous machine `RjLLVM.Timing.Async` (`RjLLVMCli.Profile.asyncBoundaries`).
 
 ## Profiles
 
 | Profile | Shown as | Claim |
 |---|---|---|
 | `legacy-sync` (default) | `MODEL_ONLY` | `EWTV3`: the projected source, the synchronous ISA model, equal outputs, frame. |
-| `checked-sync` | `SYNC_MODEL` | `SyncEvidence`: `EWCheckedSync`, PR 03 per work-item, and the full module under `fidelity`. Synchronous memory model only. |
+| `checked-sync` | `SYNC_MODEL` | `ModuleEnv` and `SyncEvidence`: `EWCheckedSync` against the projected source and against the full module `ewFull`, PR 03 per work-item, `ewFull_fidelity`, `layout_exists`, the access log. Synchronous memory model only. |
 | `checked-async` | `ASYNC_MODEL` | `SyncEvidence` and `EWCheckedAsync`: the asynchronous wave machine of PR 06 under the model assumptions A-ASYNC, A-CAPTURE, A-WAIT0, A-STORE-VIS, A-PREFETCH, A-END; completion for `Fair` runs. |
 
 `rjtv prove --profile P` issues exactly profile `P`, or gives UNKNOWN (`openObligation`) and
@@ -141,7 +188,7 @@ writes and builds these modules under `--out`:
 | `gen/RjTV/Gen/Src.lean` | `rjtv` (`RjLLVMCli.Gen.srcText`) | `srcAnalyze defn dl = some spec` |
 | `gen/RjTV/Gen/Tgt.lean` | `rjtv` (`tgtText`) | `tgtAnalyze params body = some result`, one fact per instruction |
 | `gen/RjTV/Gen/TV3.lean` | `rjtv` (`tv3Text`) | `kernel_translation_valid : EWTV3 ...` from `ew_tv3` |
-| `gen/RjTV/Gen/Strict.lean` | `rjtv` (`strictText`) | `strict : StrictTV3 ⟨src, defn, dl⟩ Kernel.hsaco "K" <descriptor> <profile> ModelVersion.current` |
+| `gen/RjTV/Gen/Strict.lean` | `rjtv` (`strictText`) | `top := ll_top_of% src`; the module checks (`moduleOkB`, `moduleDef`, for checked-sync and checked-async); `strict : StrictTV3 ⟨src, defn, dl, top⟩ Kernel.hsaco "K" <descriptor> <profile> ModelVersion.current` |
 | `Cert.lean` | `rjtv` (`certText`) | the user's files equal the constants; `cert : StrictTV3 …`; `#print axioms` |
 
 The `.olean` files go to `--out/build`. The order of the steps:
@@ -245,8 +292,9 @@ The type of `cert` depends only on the inputs, the profile and the model of the 
 * `axioms`, `allowed_axioms`;
 * `replay`: the strict replay command; `lean_wall_ms`, `lean_exit_code`; `source_gate`;
 * the report (`RjLLVMCli.Report`), for every verdict:
-  * `source_fidelity`: the level `parser-trusted` and the PR 03 boundaries (`fidelity`, `envOk`,
-    `layoutsWf`, the parser); for `legacy-sync` the projected environment;
+  * `source_fidelity`: the level `parser-trusted` and the boundaries of the source side
+    (`RjLLVMCli.Profile.fidelityBoundaries`: the parser, the LLVM semantics); for `legacy-sync`
+    the projected environment;
   * `timing_model`: synchronous, the table version and the A-* assumptions; for
     `checked-async` the asynchronous machine, its model assumptions, `Fair` and its boundary
     (defined over the decoded instructions, not derived from lean-rj-isa);
@@ -255,10 +303,10 @@ The type of `cert` depends only on the inputs, the profile and the model of the 
   * `trusted`: the Lean kernel and toolchain, the nano parser, the raw-text manifest scanner
     (source gate, checked module), the lean-rj-isa model, `rjtv`, `rjdiff` (counterexamples
     only), the LLVM tools (fixtures only);
-  * `open_obligations`: what the result does not prove. The access log (every logged entry is
-    `EntryPermitted`, the faults do not change) is proved for every `EWTV3` kernel by
-    `EWTV3.log_permitted` (`RjLLVM.Refinement.TgtLog`, in `audit/base`); it is listed here
-    because it is not yet a field of `StrictTV3`;
+  * `open_obligations`: what the result does not prove: the boundaries above; for
+    `legacy-sync` and `checked-sync` the asynchronous timing; for `legacy-sync` also the access
+    log (every logged entry is `EntryPermitted`, the faults do not change), which is the field
+    `SyncEvidence.accessLog` of `checked-sync` and `checked-async`;
 * `not_trusted`, `unmodeled`.
 
 The text output repeats the verdict line, the theorem and the report.

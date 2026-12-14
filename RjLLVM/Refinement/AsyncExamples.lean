@@ -15,7 +15,9 @@ check `asyncOkB` of the kernel text (the timing check `timingOk`, the body, the 
 and the decoded operations of the body) is decided by the kernel (`decide +kernel`).
 
 Each `checked_async` takes the hypothesis bundle of PR 03 (`SourceFidelity`) for its source and
-nothing else.
+nothing else. The certificates (`RjLLVM.Strict.StrictTV3.async_of`) apply it to the projected
+source and to the full module `ewFull fns decls … Lf`, whose `SourceFidelity` is proved
+(`RjLLVM.Refinement.TV3.ewFull_fidelity`).
 -/
 
 set_option maxRecDepth 100000

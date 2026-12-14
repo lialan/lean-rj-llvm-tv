@@ -258,6 +258,13 @@ def strictCtor : Profile → String
   | .checkedSync => "sync_of_checks"
   | .checkedAsync => "async_of_checks"
 
+/-- The module checks of the constructor (`checked-sync`, `checked-async`): `moduleOkB` (the
+module's tables pass `envOk`, no inaccessible object) by evaluation, and `moduleDef` (the
+module's definition of the entry is `defn`) by the kernel's unfolding. -/
+def strictModule : Profile → String
+  | .legacySync => ""
+  | _ => " (by decide +kernel) (by kernel_rfl)"
+
 /-- The extra arguments of the constructor: the timing check `asyncOkB` for `checked-async`. -/
 def strictExtra : Profile → String
   | .checkedAsync => s!"\n    (k0 := {asyncK0}) (by decide +kernel)"
@@ -274,7 +281,7 @@ import RjLLVM.Refinement.StrictTV3
 
 `strict`: `RjLLVM.Strict.StrictTV3` for the source `src`, the code object `Kernel.hsaco`, the
 entry, the canonical contract descriptor of the source and the model of the library, from
-`RjLLVM.Strict.StrictTV3.{strictCtor p}`.
+`RjLLVM.Strict.StrictTV3.{strictCtor p}`. `top` is the parsed module of `src` (`ll_top_of%`).
 -/
 
 namespace {genPrefix}
@@ -286,11 +293,14 @@ set_option maxRecDepth 100000
 -- `Kernel.params` and `spec.params` are the same literal.
 theorem tgt' : tgtAnalyze spec.params Kernel.body = some result := tgt
 
+def top : LeanNanoLlvm.AST.TopLevel := ll_top_of% src
+
 set_option maxHeartbeats 0 in
-theorem strict : StrictTV3 ⟨src, defn, dl⟩ Kernel.hsaco {kernel.quote}
+theorem strict : StrictTV3 ⟨src, defn, dl, top⟩ Kernel.hsaco {kernel.quote}
     {ContractDesc.toLean c}
     {p.leanCtor} ModelVersion.current :=
-  StrictTV3.{strictCtor p} src_ok (by decide +kernel) rfl facts' tgt' facts (by decide +kernel)
+  StrictTV3.{strictCtor p} src_ok (by decide +kernel) rfl{strictModule p} facts' tgt' facts
+    (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel){strictExtra p}
 
