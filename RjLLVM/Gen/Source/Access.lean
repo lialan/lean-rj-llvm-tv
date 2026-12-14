@@ -256,6 +256,20 @@ theorem absStep_wf {ps : List Param} {Γ : Ctx} {st : Stored} {s : SInstr} {Γ' 
       obtain ⟨rfl, -⟩ := h
       exact hΓ.cons dst _ trivial
     · cases h
+  | gepc dst _ _ =>
+    simp only [absStep] at h
+    split at h <;> first
+      | (simp only [Option.some.injEq, Prod.mk.injEq] at h
+         obtain ⟨rfl, -⟩ := h
+         exact hΓ.cons dst _ trivial)
+      | cases h
+  | pf =>
+    simp only [absStep] at h
+    split at h
+    · simp only [Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, -⟩ := h
+      exact hΓ
+    · cases h
 
 theorem accOf_ptr {ps : List Param} {Γ : Ctx} (hΓ : CtxWf ps Γ) (s : SInstr) :
     ∀ a ∈ accOf Γ s, isPtrAt ps a.param = true := by
@@ -394,11 +408,11 @@ where
               · cases hs
             · cases hs
           | store => simp [absStep] at hs
-          | mm _ _ _ _ _ _ _ | abs _ _ _ _ _ _ =>
+          | mm _ _ _ _ _ _ _ | abs _ _ _ _ _ _ | gepc _ _ _ | pf _ _ _ _ _ _ _ =>
             simp only [absStep] at hs
-            split at hs
-            · simp only [Option.some.injEq, Prod.mk.injEq] at hs; exact hs.2.symm
-            · cases hs
+            split at hs <;> first
+              | (simp only [Option.some.injEq, Prod.mk.injEq] at hs; exact hs.2.symm)
+              | cases hs
         rw [hst] at h
         exact absRun_some' ss Γ' x r h
       · cases h

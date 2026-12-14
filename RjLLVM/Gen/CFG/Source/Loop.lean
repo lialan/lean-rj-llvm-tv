@@ -48,7 +48,7 @@ theorem laneEnv_eta {bufs : Nat → Fin 32 → BitVec 32} {args : Nat → BitVec
 theorem AVal.conc_agree {f : Nat → Bool} {ρ ρ' : Env} (h : EnvAgree f ρ ρ') (bases : Nat → BitVec 64)
     (l : Nat) : ∀ {a : AVal}, a.argsAll f = true → a.conc ρ bases l = a.conc ρ' bases l
   | .val e, hf => by simp only [AVal.conc, LExpr.eval_agree h hf]
-  | .idx, _ | .ptr _, _ | .slot _, _ => rfl
+  | .idx, _ | .ptr _, _ | .slot _, _ | .poff _ _ _, _ => rfl
 
 theorem look_mem {Γ : Ctx} {r : RawId} {a : AVal} (h : look Γ r = some a) : (r, a) ∈ Γ := by
   induction Γ with

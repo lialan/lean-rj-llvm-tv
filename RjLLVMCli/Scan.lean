@@ -84,6 +84,8 @@ def stepWhy (Γ : Ctx) (st : Stored) : SInstr → String
   | .store .. => if st.isSome then "a second store" else "store (address or value)"
   | .mm .. => "minimum or maximum: an operand is not an i32 value"
   | .abs .. => "absolute value: the operand is not an i32 value"
+  | .gepc .. => "byte offset getelementptr: the base is not a pointer parameter, a slot or an offset"
+  | .pf .. => "prefetch: the address is not a pointer of a parameter or an operand is not an i32 value"
 
 /-- **The diagnosis of `srcAnalyzeX` and of `srcAnalyze`**: the extended analysis (with
 definedness obligations) and the plain one (no obligation). The plain analysis rejects at the

@@ -83,6 +83,7 @@ The parser runs at elaboration time (`ll_def%`); the kernel does not re-check it
 | `s_wait_loadcnt`, `s_clause` | yes | yes | yes (`Add3Insts`) |
 | `s_endpgm` | yes | yes | yes (`FillEdges`: the halt) |
 | `s_wait_xcnt` | yes | yes | yes (`instOk_empty`: the generated body is empty; only in `add3_i32_O0`) |
+| `global_prefetch_b8`, `flat_prefetch_b8`, `s_prefetch_data` in the body | yes | yes | yes (`TI.nop`; lean-rj-isa runs each as an ALU-path instruction with an empty body: no register or memory write, no counter; A-PREFETCH for the hardware) |
 
 ## Generated certificates: the elementwise class
 
@@ -109,8 +110,24 @@ analyses accept it. Outside the class the verdict is UNKNOWN (or COUNTEREXAMPLE,
   not define the name, and the declaration has no `nobuiltin` and only attributes that the policy
   accepts (`RjLLVM/LLVM/AttrPolicy.lean`: `libFn`, `libParam`; `immarg` on the `i1` operand of
   `llvm.abs.i32`; `nocreateundeforpoison` only on the minimum and maximum).
-* DataLayout (`dlOk`): little-endian, `i32` 4 bytes, address space 1 with 64-bit pointers and
-  null 0.
+* Prefetches (`SInstr.pf`, `pfArity`): `[tail] call void @llvm.prefetch.p1(ptr addrspace(1) %q,
+  i32, i32, i32)`, `@llvm.amdgcn.global.prefetch(ptr addrspace(1) %q, i32)` and
+  `@llvm.amdgcn.s.prefetch.data.p1(ptr addrspace(1) %q, i32)`, with `i32` operands that are
+  constants or analysed registers. `%q` is a pointer parameter, a slot, or a byte offset of them,
+  `getelementptr i8, ptr addrspace(1) %p, i64 c` without flags (`SInstr.gepc`, `AVal.poff`). The
+  semantics (lean-nano-llvm `evalPrefetch`; LangRef: `llvm.prefetch` has no effect on the
+  behaviour of the program) runs the call as no effect: no register, no byte, no UB. **Out of
+  bounds**: the prefetched address may be outside every buffer (`%q` = `%a[i] + 256` is outside
+  the 128-byte buffer): a prefetch is a hint; the operand is not `noundef` and not dereferenced,
+  and on gfx1250 the prefetch does not fault (A-PREFETCH). The step lemma `exec_pf` holds for
+  every pointer value. A prefetch is not an access of the access list (`srcAccesses`,
+  `accOf`): the permission theorems (`access_within_perm`) count only loads and stores. The
+  declaration may have the parameter attributes `readonly`, `captures(none)`, `immarg`,
+  `range(...)` and the function attributes `nocallback nofree nosync nounwind willreturn
+  mustprogress memory(...)` (`AttrPolicy.classifyPfFn`, `classifyLibParam`).
+  `llvm.amdgcn.flat.prefetch` (a flat pointer) is not in the source class.
+* DataLayout (`dlOk`): little-endian, `i32` 4 bytes, `i8` 1 byte, address space 1 with 64-bit
+  pointers and null 0.
 * Rejected by `srcAnalyze`: `nsw`/`nuw`/`exact`/`disjoint`, shifts by a register,
   `llvm.abs` with `i1 true`, division and remainder, `icmp`/`select`/`freeze`/phi, other calls,
   more than one store, a load after the store, `i8`/`i16`/`i64` memory.

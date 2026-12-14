@@ -199,6 +199,14 @@ theorem absStep_dst {Γ : Ctx} {st : Stored} {s : SInstr} {Γ' : Ctx} {st' : Sto
     simp only [absStep] at h; split at h
     · cases h; exact Or.inr ⟨_, _, rfl, rfl⟩
     · cases h
+  | gepc =>
+    simp only [absStep] at h; split at h <;> first
+      | (cases h; exact Or.inr ⟨_, _, rfl, rfl⟩)
+      | cases h
+  | pf =>
+    simp only [absStep] at h; split at h
+    · cases h; exact Or.inl ⟨rfl, rfl⟩
+    · cases h
 
 /-- **A straight-line instruction**, the cases of `run_detHalts` with a continuation. -/
 theorem base_step {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : Nat → BitVec 64}
@@ -384,6 +392,70 @@ theorem base_step {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : Nat 
       exact K _ _ (hS.step _ hS.mem)
         (by rw [advance_regs]; exact hΓ.cons dst (.val (absE ea)) trivial)
         (by rw [advance_regs]; exact hΔ.insert (hfr dst rfl) _) hwf'
+    · cases hs
+  | gepc dst p c =>
+    simp only [absStep] at hs
+    have hdl' : DlFacts st.dataLayout := by rw [hS.dl]; exact hdl
+    split at hs
+    · rename_i k hp
+      simp only [Option.some.injEq, Prod.mk.injEq] at hs
+      obtain ⟨rfl, rfl⟩ := hs
+      refine detHalts_exec (ncf_gepc hS.frames hc hphi') (fun o => by
+        rw [exec_gepc o hS.frames hc (hΓ.get p _ hp) (gepc_ptr hdl' _ _ _ _ _ _)]
+        exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
+      exact K _ _ (hS.step _ hS.mem)
+        (by rw [advance_regs]
+            exact hΓ.cons dst _ (show isPtrAt sp.params k = true from hΓ.ok p _ hp))
+        (by rw [advance_regs]; exact hΔ.insert (hfr dst rfl) _) hwf'
+    · rename_i k hp
+      simp only [Option.some.injEq, Prod.mk.injEq] at hs
+      obtain ⟨rfl, rfl⟩ := hs
+      refine detHalts_exec (ncf_gepc hS.frames hc hphi') (fun o => by
+        rw [exec_gepc o hS.frames hc (hΓ.get p _ hp) (gepc_slot hdl' _ _ _ _ _ _)]
+        exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
+      exact K _ _ (hS.step _ hS.mem)
+        (by rw [advance_regs]
+            exact hΓ.cons dst _ (show isPtrAt sp.params k = true from hΓ.ok p _ hp))
+        (by rw [advance_regs]; exact hΔ.insert (hfr dst rfl) _) hwf'
+    · rename_i k ln c0 hp
+      simp only [Option.some.injEq, Prod.mk.injEq] at hs
+      obtain ⟨rfl, rfl⟩ := hs
+      refine detHalts_exec (ncf_gepc hS.frames hc hphi') (fun o => by
+        rw [exec_gepc o hS.frames hc (hΓ.get p _ hp) (gepc_poff hdl' _ _ _ _ _ _ _ _)]
+        exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
+      exact K _ _ (hS.step _ hS.mem)
+        (by rw [advance_regs]
+            exact hΓ.cons dst _ (show isPtrAt sp.params k = true from hΓ.ok p _ hp))
+        (by rw [advance_regs]; exact hΔ.insert (hfr dst rfl) _) hwf'
+    · cases hs
+  | pf iid f fmf q xs nr site =>
+    simp only [absStep] at hs
+    split at hs
+    · rename_i hcnd
+      simp only [Option.some.injEq, Prod.mk.injEq] at hs
+      obtain ⟨rfl, rfl⟩ := hs
+      simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hcnd
+      obtain ⟨⟨hn, hq⟩, hx⟩ := hcnd
+      obtain ⟨a, Q, ha, hQ⟩ := ptrOk_conc hq (laneEnv bufs args l) bases l.val
+      have hgq := hΓ.get q _ ha
+      rw [hQ] at hgq
+      let ev : Opnd → BitVec 32 := fun x =>
+        match absOpnd Γ x with
+        | some e => e.eval (laneEnv bufs args l)
+        | none => 0
+      have hx' : ∀ x ∈ xs, ∀ dl cfg mem, evalPureLeafExp? dl cfg fr.registers mem (.int 32)
+          x.exp = some (.ok (.bv 32 (.value (ev x)))) := by
+        intro x hxm dl cfg mem
+        cases he : absOpnd Γ x with
+        | none => have := hx x hxm; rw [he] at this; cases this
+        | some e =>
+          have hev : ev x = e.eval (laneEnv bufs args l) := by simp only [ev, he]
+          rw [hev]; exact absOpnd_leaf hΓ he
+      refine detHalts_exec (ncf_pf hn hS.frames hc hphi') (fun o => by
+        rw [exec_pf o hS.frames hc hS.allocas hS.fns hS.decls hn hgq ev hx']
+        exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
+      exact K _ _ (hS.step _ hS.mem) (by rw [advance_regs]; exact hΓ)
+        (by rw [advance_regs]; exact hΔ) hwf'
     · cases hs
 
 /-! ## `icmp` and `select` -/

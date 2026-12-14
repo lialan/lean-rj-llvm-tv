@@ -53,6 +53,21 @@ theorem MM.ofId_sound {f : RawId} {k : MM} (h : MM.ofId f = some k) : f = .name 
     cases h
   | anonymous _ => cases h
 
+theorem decodeArgs_sound :
+    ∀ {xs : List (LlvmType × Exp × List ValueAttr)} {os : List Opnd}, decodeArgs xs = some os →
+      os.map Opnd.arg = xs
+  | [], os, h => by simp only [decodeArgs, Option.some.injEq] at h; subst h; rfl
+  | x :: xs, os, h => by
+    unfold decodeArgs at h
+    split at h
+    · rename_i heq; cases heq
+    · rename_i e xs' heq
+      cases heq
+      cases h1 : decodeOpnd e <;> cases h2 : decodeArgs xs <;> simp [h1, h2] at h
+      subst h
+      simp [Opnd.arg, decodeOpnd_sound h1, decodeArgs_sound h2]
+    · cases h
+
 theorem decode_sound {x : InstructionId × Instruction} {s : SInstr} (h : decode x = some s) :
     s.enc = x := by
   unfold decode at h
@@ -78,6 +93,15 @@ theorem decode_sound {x : InstructionId × Instruction} {s : SInstr} (h : decode
   · cases hv' : decodeOpnd _ with
     | none => rw [hv'] at h; cases h
     | some o => rw [hv'] at h; cases h; simp [SInstr.enc, decodeOpnd_sound hv']
+  · split at h
+    · rename_i hfl; cases h; subst hfl; rfl
+    · cases h
+  · split at h
+    · rename_i n os _ h2
+      split at h
+      · cases h; simp [SInstr.enc, decodeArgs_sound h2]
+      · cases h
+    · cases h
   · cases h
 
 theorem decodeAll_sound :
@@ -119,7 +143,10 @@ theorem absStep_some {Γ : Ctx} {x : Nat × LExpr} {s : SInstr} {Γ' : Ctx} {st'
       · cases h
     · cases h
   | store => simp [absStep] at h
-  | mm _ _ _ _ _ _ _ | abs _ _ _ _ _ _ =>
+  | mm _ _ _ _ _ _ _ | abs _ _ _ _ _ _ | gepc _ _ _ =>
+    simp only [absStep] at h
+    split at h <;> first | (cases h; rfl) | cases h
+  | pf _ _ _ _ _ _ _ =>
     simp only [absStep] at h
     split at h
     · cases h; rfl
@@ -144,11 +171,13 @@ def AVal.conc (ρ : Env) (bases : Nat → BitVec 64) (l : Nat) : AVal → Regist
   | .idx => .bv 64 (.value (BitVec.ofNat 64 l))
   | .ptr k => .ptr 1 (.value (basePtr k (bases k)))
   | .slot k => .ptr 1 (.value (slotP k (bases k) l))
+  | .poff k ln c => .ptr 1 (.value (offP k (bases k) ((if ln then BitVec.ofNat 64 (4 * l) else 0) + c)))
 
 /-- The pointers of an abstract register name pointer parameters. -/
 def AVal.okIn (ps : List Param) : AVal → Prop
   | .ptr k => isPtrAt ps k = true
   | .slot k => isPtrAt ps k = true
+  | .poff k _ _ => isPtrAt ps k = true
   | _ => True
 
 /-- The registers agree with the abstract registers. -/
@@ -370,6 +399,43 @@ theorem read_at (sp : EWSpec) (bases : Nat → BitVec 64) (bufs : Nat → Fin 32
   · subst hk; rw [ite_eq_left rfl, read_bufOf _ _ _ _ l.isLt, ← hw]
   · rw [ite_eq_right hk, read_bufOf _ _ _ _ l.isLt]
 
+/-! ## The byte offset `getelementptr` and the prefetch call -/
+
+theorem gepc_ptr {dl : DataLayout} (hdl : DlFacts dl) (mem : MemoryState) (ρ : Env)
+    (bases : Nat → BitVec 64) (l k : Nat) (c : Int) :
+    evalGEPValuesPure dl mem {} (.int 8) (.ptr 1) ((AVal.ptr k).conc ρ bases l)
+      [.bv 64 (.value (BitVec.ofInt 64 c))] =
+      .ok ((AVal.poff k false (BitVec.ofInt 64 c)).conc ρ bases l) :=
+  gepc_base hdl.idx1 hdl.alloc8 mem k l (bases k) c
+
+theorem gepc_slot {dl : DataLayout} (hdl : DlFacts dl) (mem : MemoryState) (ρ : Env)
+    (bases : Nat → BitVec 64) (l k : Nat) (c : Int) :
+    evalGEPValuesPure dl mem {} (.int 8) (.ptr 1) ((AVal.slot k).conc ρ bases l)
+      [.bv 64 (.value (BitVec.ofInt 64 c))] =
+      .ok ((AVal.poff k true (BitVec.ofInt 64 c)).conc ρ bases l) :=
+  gepc_slotP hdl.idx1 hdl.alloc8 mem k l (bases k) c
+
+theorem gepc_poff {dl : DataLayout} (hdl : DlFacts dl) (mem : MemoryState) (ρ : Env)
+    (bases : Nat → BitVec 64) (l k : Nat) (ln : Bool) (c0 : BitVec 64) (c : Int) :
+    evalGEPValuesPure dl mem {} (.int 8) (.ptr 1) ((AVal.poff k ln c0).conc ρ bases l)
+      [.bv 64 (.value (BitVec.ofInt 64 c))] =
+      .ok ((AVal.poff k ln (c0 + BitVec.ofInt 64 c)).conc ρ bases l) :=
+  gepc_offP hdl.idx1 hdl.alloc8 mem k (bases k) _ c0 c
+
+theorem ptrOk_conc {Γ : Ctx} {q : RawId} (h : ptrOk (look Γ q) = true) (ρ : Env)
+    (bases : Nat → BitVec 64) (l : Nat) :
+    ∃ a Q, look Γ q = some a ∧ a.conc ρ bases l = .ptr 1 (.value Q) := by
+  cases hq : look Γ q with
+  | none => rw [hq] at h; cases h
+  | some a =>
+    rw [hq] at h
+    cases a with
+    | ptr k => exact ⟨_, _, rfl, rfl⟩
+    | slot k => exact ⟨_, _, rfl, rfl⟩
+    | poff k ln c => exact ⟨_, _, rfl, rfl⟩
+    | val _ => cases h
+    | idx => cases h
+
 /-! ## The run of one work-item -/
 
 theorem run_detHalts {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : Nat → BitVec 64}
@@ -566,6 +632,67 @@ theorem run_detHalts {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : N
         exact run_detHalts hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2
           (hS.step _ hS.mem) (by rw [advance_regs]; exact hΓ.cons dst (.val (absE ea)) trivial)
           hwf'
+      · cases hs
+    | gepc dst p c =>
+      simp only [absStep] at hs
+      have hdl' : DlFacts st.dataLayout := by rw [hS.dl]; exact hdl
+      split at hs
+      · rename_i k hp
+        simp only [Option.some.injEq, Prod.mk.injEq] at hs
+        obtain ⟨rfl, rfl⟩ := hs
+        refine detHalts_exec (ncf_gepc hS.frames hS.code hphi') (fun o => by
+          rw [exec_gepc o hS.frames hS.code (hΓ.get p _ hp) (gepc_ptr hdl' _ _ _ _ _ _)]
+          exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
+        exact run_detHalts hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2 (hS.step _ hS.mem)
+          (by rw [advance_regs]; exact hΓ.cons dst _ (show isPtrAt sp.params k = true from hΓ.ok p _ hp))
+          hwf'
+      · rename_i k hp
+        simp only [Option.some.injEq, Prod.mk.injEq] at hs
+        obtain ⟨rfl, rfl⟩ := hs
+        refine detHalts_exec (ncf_gepc hS.frames hS.code hphi') (fun o => by
+          rw [exec_gepc o hS.frames hS.code (hΓ.get p _ hp) (gepc_slot hdl' _ _ _ _ _ _)]
+          exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
+        exact run_detHalts hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2 (hS.step _ hS.mem)
+          (by rw [advance_regs]; exact hΓ.cons dst _ (show isPtrAt sp.params k = true from hΓ.ok p _ hp))
+          hwf'
+      · rename_i k ln c0 hp
+        simp only [Option.some.injEq, Prod.mk.injEq] at hs
+        obtain ⟨rfl, rfl⟩ := hs
+        refine detHalts_exec (ncf_gepc hS.frames hS.code hphi') (fun o => by
+          rw [exec_gepc o hS.frames hS.code (hΓ.get p _ hp) (gepc_poff hdl' _ _ _ _ _ _ _ _)]
+          exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
+        exact run_detHalts hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2 (hS.step _ hS.mem)
+          (by rw [advance_regs]; exact hΓ.cons dst _ (show isPtrAt sp.params k = true from hΓ.ok p _ hp))
+          hwf'
+      · cases hs
+    | pf iid f fmf q xs nr site =>
+      simp only [absStep] at hs
+      split at hs
+      · rename_i hc
+        simp only [Option.some.injEq, Prod.mk.injEq] at hs
+        obtain ⟨rfl, rfl⟩ := hs
+        simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hc
+        obtain ⟨⟨hn, hq⟩, hx⟩ := hc
+        obtain ⟨a, Q, ha, hQ⟩ := ptrOk_conc hq (laneEnv bufs args l) bases l.val
+        have hgq := hΓ.get q _ ha
+        rw [hQ] at hgq
+        let ev : Opnd → BitVec 32 := fun x =>
+          match absOpnd Γ x with
+          | some e => e.eval (laneEnv bufs args l)
+          | none => 0
+        have hx' : ∀ x ∈ xs, ∀ dl cfg mem, evalPureLeafExp? dl cfg fr.registers mem (.int 32)
+            x.exp = some (.ok (.bv 32 (.value (ev x)))) := by
+          intro x hxm dl cfg mem
+          cases he : absOpnd Γ x with
+          | none => have := hx x hxm; rw [he] at this; cases this
+          | some e =>
+            have hev : ev x = e.eval (laneEnv bufs args l) := by simp only [ev, he]
+            rw [hev]; exact absOpnd_leaf hΓ he
+        refine detHalts_exec (ncf_pf hn hS.frames hS.code hphi') (fun o => by
+          rw [exec_pf o hS.frames hS.code hS.allocas hS.fns hS.decls hn hgq ev hx']
+          exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
+        exact run_detHalts hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2 (hS.step _ hS.mem)
+          (by rw [advance_regs]; exact hΓ) hwf'
       · cases hs
 
 end RjLLVM.Gen.Source

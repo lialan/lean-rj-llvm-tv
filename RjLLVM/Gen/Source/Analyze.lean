@@ -84,6 +84,30 @@ def isAbs : RawId → Bool
 
 def absName : RawId := .name "llvm.abs.i32"
 
+/-- The prefetch intrinsics, with the number of `i32` operands after the pointer:
+`llvm.prefetch.p1` (read or write, locality, cache type), `llvm.amdgcn.global.prefetch` (cache
+policy), `llvm.amdgcn.s.prefetch.data.p1` (length). The semantics runs each as a hint without
+effect, for every address (lean-nano-llvm `evalPrefetch`). Names compared byte-wise. -/
+def pfArity : RawId → Option Nat
+  | .name s =>
+    if strEq s "llvm.prefetch.p1" then some 3
+    else if strEq s "llvm.amdgcn.global.prefetch" then some 1
+    else if strEq s "llvm.amdgcn.s.prefetch.data.p1" then some 1
+    else none
+  | .anonymous _ => none
+
+/-- An `i32` operand of a call, without attributes. -/
+def Opnd.arg (o : Opnd) : LlvmType × Exp × List ValueAttr := (.int 32, o.exp, [])
+
+/-- The `i32` operands of a call (no attributes). -/
+def decodeArgs : List (LlvmType × Exp × List ValueAttr) → Option (List Opnd)
+  | [] => some []
+  | (.int 32, e, []) :: xs =>
+    match decodeOpnd e, decodeArgs xs with
+    | some o, some os => some (o :: os)
+    | _, _ => none
+  | _ => none
+
 /-- The instruction shapes of the supported kernels. -/
 inductive SInstr where
   /-- `%dst = [tail] call i32 @llvm.amdgcn.workitem.id.x()`. -/
@@ -102,6 +126,13 @@ inductive SInstr where
   | mm (dst : RawId) (k : MM) (fmf : FastMathFlags) (a b : Opnd) (nr : Bool) (site : CallSiteInfo)
   /-- `%dst = [tail] call i32 @llvm.abs.i32(i32 a, i1 p)`: `p` makes the minimum poison. -/
   | abs (dst : RawId) (fmf : FastMathFlags) (a : Opnd) (p : Bool) (nr : Bool) (site : CallSiteInfo)
+  /-- `%dst = getelementptr i8, ptr addrspace(1) %p, i64 c` without flags: the address `c` bytes
+  after `%p`. -/
+  | gepc (dst : RawId) (p : RawId) (c : Int)
+  /-- `[tail] call void @f(ptr addrspace(1) %q, i32 x, ...)` of a prefetch intrinsic `f`
+  (`pfArity`): no effect. -/
+  | pf (iid : InstructionId) (f : RawId) (fmf : FastMathFlags) (q : RawId) (xs : List Opnd)
+      (nr : Bool) (site : CallSiteInfo)
 
 /-- The name of the work-item intrinsic, compared byte-wise (`strEq`). -/
 def isWid : RawId → Bool
@@ -132,6 +163,11 @@ def SInstr.enc : SInstr → InstructionId × Instruction
   | .abs dst fmf a p nr site =>
     (.id dst, .call (.ret (.int 32)) fmf (.identifier (.global_id absName))
       [(.int 32, a.exp, []), (.int 1, .bool p, [])] [] [] nr site)
+  | .gepc dst p c =>
+    (.id dst, .getelementptr {} (.int 8) (.ptr 1) (.identifier (.local_id p)) [(.int 64, .int c)])
+  | .pf iid f fmf q xs nr site =>
+    (iid, .call .void fmf (.identifier (.global_id f))
+      ((.ptr 1, .identifier (.local_id q), []) :: xs.map Opnd.arg) [] [] nr site)
 
 def decode : InstructionId × Instruction → Option SInstr
   | (.id dst, .call (.ret (.int 32)) fmf (.identifier (.global_id f)) [] [] [] nr site) =>
@@ -156,6 +192,14 @@ def decode : InstructionId × Instruction → Option SInstr
     | _, _ => none
   | (iid, .store (.int 32) v (.ptr 1) (.identifier (.local_id q)) (some 4) false) =>
     (decodeOpnd v).map fun v => .store iid v q
+  | (.id dst, .getelementptr flags (.int 8) (.ptr 1) (.identifier (.local_id p))
+      [(.int 64, .int c)]) =>
+    if flags = {} then some (.gepc dst p c) else none
+  | (iid, .call .void fmf (.identifier (.global_id f))
+      ((.ptr 1, .identifier (.local_id q), []) :: xs) [] [] nr site) =>
+    match pfArity f, decodeArgs xs with
+    | some n, some os => if os.length = n then some (.pf iid f fmf q os nr site) else none
+    | _, _ => none
   | _ => none
 
 def decodeAll : List (InstructionId × Instruction) → Option (List SInstr)
@@ -177,6 +221,9 @@ inductive AVal where
   | ptr (k : Nat)
   /-- The pointer to word `l` of pointer parameter `k`. -/
   | slot (k : Nat)
+  /-- Pointer parameter `k` plus `c` bytes, plus `4 * l` bytes if `ln`: an address that only a
+  prefetch reads (it may be outside the buffer). -/
+  | poff (k : Nat) (ln : Bool) (c : BitVec 64)
   deriving DecidableEq, Repr
 
 /-- The abstract registers, newest first (a later definition hides an earlier one, as
@@ -275,6 +322,11 @@ def gepIdxOk : LlvmType → Option AVal → Bool
 /-- The stored slot and value, once the store ran. -/
 abbrev Stored := Option (Nat × LExpr)
 
+/-- A pointer of address space 1: a pointer parameter, a slot, or an offset from them. -/
+def ptrOk : Option AVal → Bool
+  | some (.ptr _) | some (.slot _) | some (.poff ..) => true
+  | _ => false
+
 def absStep (Γ : Ctx) (st : Stored) : SInstr → Option (Ctx × Stored)
   | .wid dst .. => some ((dst, .val .lane) :: Γ, st)
   | .ext dst op src =>
@@ -307,6 +359,15 @@ def absStep (Γ : Ctx) (st : Stored) : SInstr → Option (Ctx × Stored)
     match absOpnd Γ a with
     | some ea => some ((dst, .val (absE ea)) :: Γ, st)
     | none => none
+  | .gepc dst p c =>
+    match look Γ p with
+    | some (.ptr k) => some ((dst, .poff k false (BitVec.ofInt 64 c)) :: Γ, st)
+    | some (.slot k) => some ((dst, .poff k true (BitVec.ofInt 64 c)) :: Γ, st)
+    | some (.poff k ln c0) => some ((dst, .poff k ln (c0 + BitVec.ofInt 64 c)) :: Γ, st)
+    | _ => none
+  | .pf _ f _ q xs _ _ =>
+    if pfArity f = some xs.length && ptrOk (look Γ q) && xs.all (fun x => (absOpnd Γ x).isSome)
+    then some (Γ, st) else none
 
 def absRun (Γ : Ctx) (st : Stored) : List SInstr → Option Stored
   | [] => some st
@@ -372,12 +433,13 @@ def attrOk : ValueAttr → Bool
 
 /-- What the proof needs of the data layout: little-endian, `i32` of 4 bytes, the slot element
 types of 4 bytes, 64-bit pointers and indices in address space 1, null at address 0 in
-address space 1. -/
+address space 1, `i8` of 1 byte (the byte offset `getelementptr` of a prefetch address). -/
 def dlOk (dl : DataLayout) : Bool :=
   dl.endianness == .little && dl.typeSizeInBits (.int 32) == 32 &&
   dl.typeStoreSize (.int 32) == 4 && dl.typeAllocSize (.int 32) == 4 &&
   dl.typeAllocSize (.array 4 (.int 8)) == 4 && dl.getIndexSizeInBits 1 == 64 &&
-  dl.getPointerSizeInBits 1 == 64 && dl.getNullPtrValue 1 == 0
+  dl.getPointerSizeInBits 1 == 64 && dl.getNullPtrValue 1 == 0 &&
+  dl.typeAllocSize (.int 8) == 1
 
 /-! ## The analysis -/
 

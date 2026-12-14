@@ -113,7 +113,9 @@ inductive Obligation where
   | memArg (p : MemPerm)
   /-- The kernel calls no function and no intrinsic other than
   `llvm.amdgcn.workitem.id.x` and the intrinsics of the source analysis
-  (`llvm.{s,u}{min,max}.i32`, `llvm.abs.i32`: no memory access, no side effect). -/
+  (`llvm.{s,u}{min,max}.i32`, `llvm.abs.i32`, and the prefetches `llvm.prefetch.p1`,
+  `llvm.amdgcn.global.prefetch`, `llvm.amdgcn.s.prefetch.data.p1`: no memory access, no side
+  effect in the semantics). -/
   | onlyWid
   /-- The kernel does not call `llvm.amdgcn.<intrinsic>`. -/
   | noCall (intrinsic : String)
@@ -166,11 +168,31 @@ def featureHints : List String :=
    "amdgpu-no-heap-ptr", "amdgpu-no-hostcall-ptr", "amdgpu-no-lds-dma",
    "amdgpu-no-multigrid-sync-arg", "amdgpu-no-wwm"]
 
+/-- The prefetch intrinsics of the source analysis (`RjLLVM.Gen.Source.pfArity`). -/
+def isPfName (name : String) : Bool :=
+  name == "llvm.prefetch.p1" || name == "llvm.amdgcn.global.prefetch" ||
+    name == "llvm.amdgcn.s.prefetch.data.p1"
+
+/-- A function attribute of the declaration of a prefetch intrinsic: the semantics runs the call
+as no effect (`evalPrefetch`: no memory access, no UB, for every operand), which every attribute
+here allows. -/
+def classifyPfFn (name a : String) : Decision :=
+  match a with
+  | "mustprogress" | "willreturn" | "nofree" | "nosync" | "nounwind" | "nocallback" =>
+    .accept .modelled [] s!"{name} has no effect in the semantics (evalPrefetch): it returns, \
+frees nothing, does not synchronise, unwind or call back"
+  | _ =>
+    if a.startsWith "memory(" && (memArgPerm? a).isSome then
+      .accept .modelled [] s!"{name} accesses no memory in the semantics (evalPrefetch); {a} \
+allows that"
+    else .unknown s!"the function attribute {a} of {name}"
+
 /-- A function attribute of the declaration of the intrinsic `name` (`llvm.{s,u}{min,max}.i32`,
 `llvm.abs.i32`): a fact about the intrinsic, which the semantics evaluates as a pure function of
 its operands. `nocreateundeforpoison` holds for the minimum and maximum (defined operands give a
 defined result), not for `llvm.abs.i32` (`is_int_min_poison`). -/
 def classifyLibFn (name a : String) : Decision :=
+  if isPfName name then classifyPfFn name a else
   match a with
   | "mustprogress" | "willreturn" | "nofree" | "nosync" | "nounwind" | "norecurse"
   | "nocallback" | "speculatable" =>
@@ -189,6 +211,12 @@ operand of `llvm.abs.i32` (the source analysis takes the operand as a constant, 
 def classifyLibParam (name : String) (k : Nat) (a : String) : Decision :=
   if a == "immarg" && name == "llvm.abs.i32" && k == 1 then
     .accept .modelled [] "the analysis takes the is_int_min_poison operand as a constant"
+  else if isPfName name && k == 0 && (a == "readonly" || a == "captures(none)" || a == "nocapture") then
+    .accept .modelled [] s!"{name} reads no byte and keeps no pointer in the semantics \
+(evalPrefetch)"
+  else if isPfName name && k ≠ 0 && (a == "immarg" || a.startsWith "range(") then
+    .accept .modelled [] s!"{name} has no effect for every operand value (evalPrefetch), poison \
+included"
   else .unknown s!"the attribute {a} of parameter {k} of {name}"
 
 /-- A function attribute that describes what the kernel does and that the class has. -/
@@ -200,9 +228,9 @@ def classifyFnWord (pos : Pos) (a : String) : Decision :=
   | "mustprogress" | "willreturn" =>
     .accept .modelled [] "every work-item halts (lane_detHalts, full_source_defined)"
   | "nofree" | "nosync" | "nounwind" | "norecurse" | "nocallback" =>
-    .accept .modelled [.onlyWid] "the kernel calls only llvm.amdgcn.workitem.id.x and the pure \
-intrinsics of the source analysis: no free, no synchronisation, no unwinding, no recursion, no \
-callback"
+    .accept .modelled [.onlyWid] "the kernel calls only llvm.amdgcn.workitem.id.x and the \
+intrinsics of the source analysis (pure, or prefetches without effect): no free, no \
+synchronisation, no unwinding, no recursion, no callback"
   | "speculatable" =>
     if pos == .widFn then .accept .modelled [] "the intrinsic has no side effect and no UB \
 (the semantics evaluates it as the work-item ID)"
