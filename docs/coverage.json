@@ -9546,6 +9546,4082 @@
    }
   },
   {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_abs",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smax (.sub (.const 0) (.arg 3)) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smax (.sub (.const 0) (.arg 3)) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .smax (.sub (.const 0) (.arg 3)) (.arg 3)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_abs",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smax (.sub (.const 0) (.arg 3)) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smax (.sub (.const 0) (.arg 3)) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .smax (.sub (.const 0) (.arg 3)) (.arg 3)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_abs",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smax (.sub (.const 0) (.arg 3)) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smax (.sub (.const 0) (.arg 3)) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .smax (.sub (.const 0) (.arg 3)) (.arg 3)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_abs",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smax (.sub (.const 0) (.arg 3)) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smax (.sub (.const 0) (.arg 3)) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .smax (.sub (.const 0) (.arg 3)) (.arg 3)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_and_mask",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ac .and (.arg 3) (.const 33554431))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ac .and (.arg 3) (.const 33554431))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.buf 1) (.ac .and (.arg 3) (.const 33554431)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_and_mask",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ac .and (.arg 3) (.const 33554431))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ac .and (.arg 3) (.const 33554431))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.buf 1) (.ac .and (.arg 3) (.const 33554431)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_and_mask",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ac .and (.arg 3) (.const 33554431))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ac .and (.arg 3) (.const 33554431))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.ac .and (.arg 3) (.const 33554431)) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_and_mask",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ac .and (.arg 3) (.const 33554431))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ac .and (.arg 3) (.const 33554431))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.ac .and (.arg 3) (.const 33554431)) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)"
+   },
+   "kernel": "k_s_andn",
+   "level1": false,
+   "level1_reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)",
+   "level2": false,
+   "level2_reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)",
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_andn",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)"
+   },
+   "kernel": "k_s_andn",
+   "level1": false,
+   "level1_reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)",
+   "level2": false,
+   "level2_reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)",
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)"
+   },
+   "kernel": "k_s_andn",
+   "level1": false,
+   "level1_reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)",
+   "level2": false,
+   "level2_reason": "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), and the two have different normal forms; run rjdiff for a counterexample)",
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_ashr",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ashr (.arg 3) 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ashr (.arg 3) 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.buf 1) (.ashr (.arg 3) 3))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_ashr",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ashr (.arg 3) 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ashr (.arg 3) 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.buf 1) (.ashr (.arg 3) 3))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_ashr",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ashr (.arg 3) 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ashr (.arg 3) 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.ashr (.arg 3) 3) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_ashr",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ashr (.arg 3) 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ashr (.arg 3) 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.ashr (.arg 3) 3) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_bfe_i",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ashr (.shl (.arg 3) 20) 24)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ashr (.shl (.arg 3) 20) 24)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.buf 1) (.ashr (.shl (.arg 3) 20) 24))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_bfe_i",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ashr (.shl (.arg 3) 20) 24)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ashr (.shl (.arg 3) 20) 24)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.buf 1) (.ashr (.shl (.arg 3) 20) 24))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_bfe_i",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ashr (.shl (.arg 3) 20) 24)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ashr (.shl (.arg 3) 20) 24)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.ashr (.shl (.arg 3) 20) 24) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_bfe_i",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ashr (.shl (.arg 3) 20) 24)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ashr (.shl (.arg 3) 20) 24)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.ashr (.shl (.arg 3) 20) 24) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_bfe_u",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ac .and (.lshr (.arg 3) 4) (.const 255))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ac .and (.lshr (.arg 3) 4) (.const 255))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.buf 1) (.ac .and (.lshr (.arg 3) 4) (.const 255)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_bfe_u",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ac .and (.lshr (.arg 3) 4) (.const 255))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ac .and (.lshr (.arg 3) 4) (.const 255))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.buf 1) (.ac .and (.lshr (.arg 3) 4) (.const 255)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_bfe_u",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ac .and (.lshr (.arg 3) 4) (.const 255))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ac .and (.lshr (.arg 3) 4) (.const 255))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.ac .and (.lshr (.arg 3) 4) (.const 255)) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_bfe_u",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ac .and (.lshr (.arg 3) 4) (.const 255))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.ac .and (.lshr (.arg 3) 4) (.const 255))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.ac .and (.lshr (.arg 3) 4) (.const 255)) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "obligations",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "no source specification"
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_chain",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": 6,
+    "ok": false,
+    "reason": "definedness obligation (1)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": false,
+    "reason": "cfSrcAnalyze"
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 1,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .add (.ac .and (.lshr (.arg 3) 6) (.const 16380)) (.const 12))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "source_cat": "add nuw nsw",
+   "source_inst": "%w = add nuw nsw i32 %v, 12",
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .add (.ac .and (.lshr (.arg 3) 6) (.const 16380)) (.const 12)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "obligations",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "no source specification"
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_chain",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": 6,
+    "ok": false,
+    "reason": "definedness obligation (1)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": false,
+    "reason": "cfSrcAnalyze"
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 1,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .add (.ac .and (.lshr (.arg 3) 6) (.const 16380)) (.const 12))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "source_cat": "add nuw nsw",
+   "source_inst": "%w = add nuw nsw i32 %v, 12",
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .add (.ac .and (.lshr (.arg 3) 6) (.const 16380)) (.const 12)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "obligations",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "no source specification"
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_chain",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": 6,
+    "ok": false,
+    "reason": "definedness obligation (1)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": false,
+    "reason": "cfSrcAnalyze"
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 1,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .add (.ac .and (.lshr (.arg 3) 6) (.const 16380)) (.const 12))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "source_cat": "add nuw nsw",
+   "source_inst": "%w = add nuw nsw i32 %v, 12",
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .add (.ac .and (.lshr (.arg 3) 6) (.const 16380)) (.const 12)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "obligations",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "no source specification"
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_chain",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": 6,
+    "ok": false,
+    "reason": "definedness obligation (1)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": false,
+    "reason": "cfSrcAnalyze"
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 1,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .add (.ac .and (.lshr (.arg 3) 6) (.const 16380)) (.const 12))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "source_cat": "add nuw nsw",
+   "source_inst": "%w = add nuw nsw i32 %v, 12",
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .add (.ac .and (.lshr (.arg 3) 6) (.const 16380)) (.const 12)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_lshl2_add",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .add (.shl (.arg 3) 2) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .add (.shl (.arg 3) 2) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .add (.shl (.arg 3) 2) (.const 1000)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_lshl2_add",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .add (.shl (.arg 3) 2) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .add (.shl (.arg 3) 2) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .add (.shl (.arg 3) 2) (.const 1000)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_lshl2_add",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .add (.shl (.arg 3) 2) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .add (.shl (.arg 3) 2) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .add (.shl (.arg 3) 2) (.const 1000)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_lshl2_add",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .add (.shl (.arg 3) 2) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .add (.shl (.arg 3) 2) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .add (.shl (.arg 3) 2) (.const 1000)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_lshr",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.lshr (.arg 3) 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.lshr (.arg 3) 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.buf 1) (.lshr (.arg 3) 3))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_lshr",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.lshr (.arg 3) 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.lshr (.arg 3) 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.buf 1) (.lshr (.arg 3) 3))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_lshr",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.lshr (.arg 3) 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.lshr (.arg 3) 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.lshr (.arg 3) 3) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_lshr",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.lshr (.arg 3) 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.lshr (.arg 3) 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.lshr (.arg 3) 3) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_not",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.arg 3) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.arg 3) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.not (.arg 3)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_not",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.arg 3) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.arg 3) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.not (.arg 3)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_not",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.arg 3) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.arg 3) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.not (.arg 3)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_not",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.arg 3) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.arg 3) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.not (.arg 3)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_or",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .or (.arg 3) (.const 6))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .or (.arg 3) (.const 6))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .or (.arg 3) (.const 6)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_or",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .or (.arg 3) (.const 6))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .or (.arg 3) (.const 6))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .or (.arg 3) (.const 6)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_or",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .or (.arg 3) (.const 6))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .or (.arg 3) (.const 6))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .or (.arg 3) (.const 6)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_or",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .or (.arg 3) (.const 6))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .or (.arg 3) (.const 6))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .or (.arg 3) (.const 6)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_shl_add",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.ac .add (.shl (.arg 3) 2) (.const 7)) (.buf 1)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.ac .add (.shl (.arg 3) 2) (.const 7)) (.buf 1)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.ac .add (.shl (.arg 3) 2) (.buf 1)) (.const 7))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_shl_add",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.ac .add (.shl (.arg 3) 2) (.const 7)) (.buf 1)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.ac .add (.shl (.arg 3) 2) (.const 7)) (.buf 1)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.ac .add (.shl (.arg 3) 2) (.const 7)) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_shl_add",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.ac .add (.shl (.arg 3) 2) (.const 7)) (.buf 1)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.ac .add (.shl (.arg 3) 2) (.const 7)) (.buf 1)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.ac .add (.shl (.arg 3) 2) (.buf 1)) (.const 7))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_shl_add",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.ac .add (.shl (.arg 3) 2) (.const 7)) (.buf 1)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.ac .add (.shl (.arg 3) 2) (.const 7)) (.buf 1)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .add (.ac .add (.shl (.arg 3) 2) (.const 7)) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "obligations",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "no source specification"
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_shl_v",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": 4,
+    "ok": false,
+    "reason": "definedness obligation (1)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": false,
+    "reason": "cfSrcAnalyze"
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 1,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.shlv (.arg 3) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "source_cat": "shl (register)",
+   "source_inst": "%u = shl i32 %s, %s",
+   "target": {
+    "expr": "(.ac .add (.buf 1) (.shlv (.arg 3) (.arg 3)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "obligations",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "no source specification"
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_shl_v",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": 4,
+    "ok": false,
+    "reason": "definedness obligation (1)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": false,
+    "reason": "cfSrcAnalyze"
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 1,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.shlv (.arg 3) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "source_cat": "shl (register)",
+   "source_inst": "%u = shl i32 %s, %s",
+   "target": {
+    "expr": "(.ac .add (.shlv (.arg 3) (.arg 3)) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "obligations",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "no source specification"
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_shl_v",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": 4,
+    "ok": false,
+    "reason": "definedness obligation (1)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": false,
+    "reason": "cfSrcAnalyze"
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 1,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.shlv (.arg 3) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "source_cat": "shl (register)",
+   "source_inst": "%u = shl i32 %s, %s",
+   "target": {
+    "expr": "(.ac .add (.shlv (.arg 3) (.arg 3)) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "obligations",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "no source specification"
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_shl_v",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": 4,
+    "ok": false,
+    "reason": "definedness obligation (1)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": false,
+    "reason": "cfSrcAnalyze"
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 1,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 1) (.shlv (.arg 3) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "source_cat": "shl (register)",
+   "source_inst": "%u = shl i32 %s, %s",
+   "target": {
+    "expr": "(.ac .add (.shlv (.arg 3) (.arg 3)) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_smax",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smax (.arg 3) (.const 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smax (.arg 3) (.const 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .smax (.arg 3) (.const 3)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_smax",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smax (.arg 3) (.const 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smax (.arg 3) (.const 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .smax (.arg 3) (.const 3)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_smax",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smax (.arg 3) (.const 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smax (.arg 3) (.const 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .smax (.arg 3) (.const 3)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_smax",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smax (.arg 3) (.const 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smax (.arg 3) (.const 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .smax (.arg 3) (.const 3)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_smin",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smin (.arg 3) (.const 4294967293))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smin (.arg 3) (.const 4294967293))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .smin (.arg 3) (.const 4294967293)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_smin",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smin (.arg 3) (.const 4294967293))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smin (.arg 3) (.const 4294967293))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .smin (.arg 3) (.const 4294967293)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_smin",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smin (.arg 3) (.const 4294967293))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smin (.arg 3) (.const 4294967293))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .smin (.arg 3) (.const 4294967293)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_smin",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smin (.arg 3) (.const 4294967293))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .smin (.arg 3) (.const 4294967293))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .smin (.arg 3) (.const 4294967293)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_sub",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.sub (.const 100) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.sub (.const 100) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.sub (.const 100) (.arg 3)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_sub",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.sub (.const 100) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.sub (.const 100) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.sub (.const 100) (.arg 3)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_sub",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.sub (.const 100) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.sub (.const 100) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.sub (.const 100) (.arg 3)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_sub",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.sub (.const 100) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.sub (.const 100) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.sub (.const 100) (.arg 3)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_umax",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .umax (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .umax (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .umax (.arg 3) (.const 1000)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_umax",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .umax (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .umax (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .umax (.arg 3) (.const 1000)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_umax",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .umax (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .umax (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .umax (.arg 3) (.const 1000)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_umax",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .umax (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .umax (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .umax (.arg 3) (.const 1000)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_umin",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .umin (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .umin (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .umin (.arg 3) (.const 1000)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_umin",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .umin (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .umin (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .umin (.arg 3) (.const 1000)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_umin",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .umin (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .umin (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .umin (.arg 3) (.const 1000)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_umin",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .umin (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .umin (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .umin (.arg 3) (.const 1000)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_xor",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .xor (.arg 3) (.const 1000)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_xor",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .xor (.arg 3) (.const 1000)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_xor",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .xor (.arg 3) (.const 1000)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_s_xor",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .mul (.buf 1) (.ac .xor (.arg 3) (.const 1000))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .mul (.buf 1) (.ac .xor (.arg 3) (.const 1000)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "kernel": "k_s_xor_mask",
+   "level1": false,
+   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level2": false,
+   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.buf 1) (.ac .and (.arg 3) (.const 33554431))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.buf 1) (.ac .and (.arg 3) (.const 33554431))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "cls": 809,
+    "index": 15,
+    "ok": false,
+    "reason": "class 809: not accepted by classify"
+   },
+   "target_cat": "v_bitop3_b32 (opcode)",
+   "target_inst": "v_bitop3_b32 v1, v1, s2, s3 bitop3:0x78"
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "kernel": "k_s_xor_mask",
+   "level1": false,
+   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level2": false,
+   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.buf 1) (.ac .and (.arg 3) (.const 33554431))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.buf 1) (.ac .and (.arg 3) (.const 33554431))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "cls": 809,
+    "index": 27,
+    "ok": false,
+    "reason": "class 809: not accepted by classify"
+   },
+   "target_cat": "v_bitop3_b32 (opcode)",
+   "target_inst": "v_bitop3_b32 v1, v1, s2, s3 bitop3:0x78"
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "kernel": "k_s_xor_mask",
+   "level1": false,
+   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level2": false,
+   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.buf 1) (.ac .and (.arg 3) (.const 33554431))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.buf 1) (.ac .and (.arg 3) (.const 33554431))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "cls": 809,
+    "index": 10,
+    "ok": false,
+    "reason": "class 809: not accepted by classify"
+   },
+   "target_cat": "v_bitop3_b32 (opcode)",
+   "target_inst": "v_bitop3_b32 v1, v1, s2, 0x1ffffff bitop3:0x78"
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "kernel": "k_s_xor_mask",
+   "level1": false,
+   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level2": false,
+   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.buf 1) (.ac .and (.arg 3) (.const 33554431))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.buf 1) (.ac .and (.arg 3) (.const 33554431))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "cls": 809,
+    "index": 10,
+    "ok": false,
+    "reason": "class 809: not accepted by classify"
+   },
+   "target_cat": "v_bitop3_b32 (opcode)",
+   "target_inst": "v_bitop3_b32 v1, v1, s2, 0x1ffffff bitop3:0x78"
+  },
+  {
    "class": null,
    "config": "O0-gisel",
    "contract": {
@@ -10123,9 +14199,9 @@
    },
    "kernel": "k_sel_absdiff",
    "level1": false,
-   "level1_reason": "UNKNOWN (openObligation: the machine stores (.leaf (.sub (.ac .smax (.buf 1) (.buf 2)) (.ac .smin (.buf 1) (.buf 2)))), the source (.ite (.cmp .sgt (.buf 1) (.buf 2)) (.leaf (.sub (.buf 1) (.buf 2))) (.leaf (.sub (.buf 2) (.buf 1)))), and the two differ under some assignment of the conditions (joinOk))",
+   "level1_reason": "UNKNOWN (openObligation: the machine stores (.leaf (.sub (.ac .smax (.buf 1) (.buf 2)) (.ac .smin (.buf 1) (.buf 2)))), the source (.ite (.cmp .sgt (.buf 1) (.buf 2)) (.leaf (.sub (.buf 1) (.buf 2))) (.leaf (.sub (.buf 2) (.buf 1)))), and the two differ under some assignment of the conditions, or the folds of loops differ (joinF))",
    "level2": false,
-   "level2_reason": "UNKNOWN (openObligation: the machine stores (.leaf (.sub (.ac .smax (.buf 1) (.buf 2)) (.ac .smin (.buf 1) (.buf 2)))), the source (.ite (.cmp .sgt (.buf 1) (.buf 2)) (.leaf (.sub (.buf 1) (.buf 2))) (.leaf (.sub (.buf 2) (.buf 1)))), and the two differ under some assignment of the conditions (joinOk))",
+   "level2_reason": "UNKNOWN (openObligation: the machine stores (.leaf (.sub (.ac .smax (.buf 1) (.buf 2)) (.ac .smin (.buf 1) (.buf 2)))), the source (.ite (.cmp .sgt (.buf 1) (.buf 2)) (.leaf (.sub (.buf 1) (.buf 2))) (.leaf (.sub (.buf 2) (.buf 1)))), and the two differ under some assignment of the conditions, or the folds of loops differ (joinF))",
    "source": {
     "index": 6,
     "ok": false,
@@ -10376,10 +14452,10 @@
     "reason": "not run"
    },
    "kernel": "k_sel_eq0",
-   "level1": false,
-   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported control-flow class (cfTgtAnalyze; docs/support.md))",
+   "level1": true,
+   "level1_reason": null,
    "level2": false,
-   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported control-flow class (cfTgtAnalyze; docs/support.md))",
+   "level2_reason": "UNKNOWN (openObligation: profile checked-async: the control-flow class has no level-2 claim: the timing model of level 2 (RjLLVM.Timing.Async, asyncOkB) is about a straight-line instruction list (List TI), and the body of the class has s_cbranch_execz and EXEC masks (List CI); AsmClaimCF ... .checkedAsync is False (RjLLVM.Strict.AsmClaimCF.not_async). The profile checked-sync has a certificate for the class)",
    "source": {
     "index": 6,
     "ok": false,
@@ -10427,10 +14503,10 @@
     "reason": "not run"
    },
    "kernel": "k_sel_eq0",
-   "level1": false,
-   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported control-flow class (cfTgtAnalyze; docs/support.md))",
+   "level1": true,
+   "level1_reason": null,
    "level2": false,
-   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported control-flow class (cfTgtAnalyze; docs/support.md))",
+   "level2_reason": "UNKNOWN (openObligation: profile checked-async: the control-flow class has no level-2 claim: the timing model of level 2 (RjLLVM.Timing.Async, asyncOkB) is about a straight-line instruction list (List TI), and the body of the class has s_cbranch_execz and EXEC masks (List CI); AsmClaimCF ... .checkedAsync is False (RjLLVM.Strict.AsmClaimCF.not_async). The profile checked-sync has a certificate for the class)",
    "source": {
     "index": 6,
     "ok": false,
@@ -10479,9 +14555,9 @@
    },
    "kernel": "k_sel_eq0",
    "level1": false,
-   "level1_reason": "UNKNOWN (openObligation: the machine stores (.ite (.cmp .eq (.const 0) (.buf 1)) (.leaf (.buf 2)) (.leaf (.buf 1))), the source (.ite (.cmp .eq (.buf 1) (.const 0)) (.leaf (.buf 2)) (.leaf (.buf 1))), and the two differ under some assignment of the conditions (joinOk))",
+   "level1_reason": "UNKNOWN (openObligation: the machine stores (.ite (.cmp .eq (.const 0) (.buf 1)) (.leaf (.buf 2)) (.leaf (.buf 1))), the source (.ite (.cmp .eq (.buf 1) (.const 0)) (.leaf (.buf 2)) (.leaf (.buf 1))), and the two differ under some assignment of the conditions, or the folds of loops differ (joinF))",
    "level2": false,
-   "level2_reason": "UNKNOWN (openObligation: the machine stores (.ite (.cmp .eq (.const 0) (.buf 1)) (.leaf (.buf 2)) (.leaf (.buf 1))), the source (.ite (.cmp .eq (.buf 1) (.const 0)) (.leaf (.buf 2)) (.leaf (.buf 1))), and the two differ under some assignment of the conditions (joinOk))",
+   "level2_reason": "UNKNOWN (openObligation: the machine stores (.ite (.cmp .eq (.const 0) (.buf 1)) (.leaf (.buf 2)) (.leaf (.buf 1))), the source (.ite (.cmp .eq (.buf 1) (.const 0)) (.leaf (.buf 2)) (.leaf (.buf 1))), and the two differ under some assignment of the conditions, or the folds of loops differ (joinF))",
    "source": {
     "index": 6,
     "ok": false,
@@ -10530,9 +14606,9 @@
    },
    "kernel": "k_sel_eq0",
    "level1": false,
-   "level1_reason": "UNKNOWN (openObligation: the machine stores (.ite (.cmp .eq (.const 0) (.buf 1)) (.leaf (.buf 2)) (.leaf (.buf 1))), the source (.ite (.cmp .eq (.buf 1) (.const 0)) (.leaf (.buf 2)) (.leaf (.buf 1))), and the two differ under some assignment of the conditions (joinOk))",
+   "level1_reason": "UNKNOWN (openObligation: the machine stores (.ite (.cmp .eq (.const 0) (.buf 1)) (.leaf (.buf 2)) (.leaf (.buf 1))), the source (.ite (.cmp .eq (.buf 1) (.const 0)) (.leaf (.buf 2)) (.leaf (.buf 1))), and the two differ under some assignment of the conditions, or the folds of loops differ (joinF))",
    "level2": false,
-   "level2_reason": "UNKNOWN (openObligation: the machine stores (.ite (.cmp .eq (.const 0) (.buf 1)) (.leaf (.buf 2)) (.leaf (.buf 1))), the source (.ite (.cmp .eq (.buf 1) (.const 0)) (.leaf (.buf 2)) (.leaf (.buf 1))), and the two differ under some assignment of the conditions (joinOk))",
+   "level2_reason": "UNKNOWN (openObligation: the machine stores (.ite (.cmp .eq (.const 0) (.buf 1)) (.leaf (.buf 2)) (.leaf (.buf 1))), the source (.ite (.cmp .eq (.buf 1) (.const 0)) (.leaf (.buf 2)) (.leaf (.buf 1))), and the two differ under some assignment of the conditions, or the folds of loops differ (joinF))",
    "source": {
     "index": 6,
     "ok": false,
@@ -10784,10 +14860,10 @@
     "reason": "not run"
    },
    "kernel": "k_sel_ugt_c",
-   "level1": false,
-   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported control-flow class (cfTgtAnalyze; docs/support.md))",
+   "level1": true,
+   "level1_reason": null,
    "level2": false,
-   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported control-flow class (cfTgtAnalyze; docs/support.md))",
+   "level2_reason": "UNKNOWN (openObligation: profile checked-async: the control-flow class has no level-2 claim: the timing model of level 2 (RjLLVM.Timing.Async, asyncOkB) is about a straight-line instruction list (List TI), and the body of the class has s_cbranch_execz and EXEC masks (List CI); AsmClaimCF ... .checkedAsync is False (RjLLVM.Strict.AsmClaimCF.not_async). The profile checked-sync has a certificate for the class)",
    "source": {
     "index": 6,
     "ok": false,
@@ -10835,10 +14911,10 @@
     "reason": "not run"
    },
    "kernel": "k_sel_ugt_c",
-   "level1": false,
-   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported control-flow class (cfTgtAnalyze; docs/support.md))",
+   "level1": true,
+   "level1_reason": null,
    "level2": false,
-   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported control-flow class (cfTgtAnalyze; docs/support.md))",
+   "level2_reason": "UNKNOWN (openObligation: profile checked-async: the control-flow class has no level-2 claim: the timing model of level 2 (RjLLVM.Timing.Async, asyncOkB) is about a straight-line instruction list (List TI), and the body of the class has s_cbranch_execz and EXEC masks (List CI); AsmClaimCF ... .checkedAsync is False (RjLLVM.Strict.AsmClaimCF.not_async). The profile checked-sync has a certificate for the class)",
    "source": {
     "index": 6,
     "ok": false,
@@ -16255,19 +20331,19 @@
    },
    "join": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "joinX": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "kernel": "k_uniform_add",
-   "level1": false,
-   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
-   "level2": false,
-   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
    "source": {
     "index": null,
     "obligations": 0,
@@ -16289,13 +20365,12 @@
     "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.buf 1) (.ac .add (.arg 3) (.const 7))) } : RjLLVM.Gen.EWSpec)"
    },
    "target": {
-    "cls": 191,
-    "index": 13,
-    "ok": false,
-    "reason": "class 191: not accepted by classify"
-   },
-   "target_cat": "s_add_co_i32 (opcode)",
-   "target_inst": "s_add_co_i32 s2, s2, s3"
+    "expr": "(.ac .xor (.buf 1) (.ac .add (.arg 3) (.const 7)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
   },
   {
    "class": "straight",
@@ -16307,19 +20382,19 @@
    },
    "join": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "joinX": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "kernel": "k_uniform_add",
-   "level1": false,
-   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
-   "level2": false,
-   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
    "source": {
     "index": null,
     "obligations": 0,
@@ -16341,13 +20416,12 @@
     "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.buf 1) (.ac .add (.arg 3) (.const 7))) } : RjLLVM.Gen.EWSpec)"
    },
    "target": {
-    "cls": 191,
-    "index": 25,
-    "ok": false,
-    "reason": "class 191: not accepted by classify"
-   },
-   "target_cat": "s_add_co_i32 (opcode)",
-   "target_inst": "s_add_co_i32 s2, s2, s3"
+    "expr": "(.ac .xor (.buf 1) (.ac .add (.arg 3) (.const 7)))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
   },
   {
    "class": "straight",
@@ -16359,19 +20433,19 @@
    },
    "join": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "joinX": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "kernel": "k_uniform_add",
-   "level1": false,
-   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
-   "level2": false,
-   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
    "source": {
     "index": null,
     "obligations": 0,
@@ -16393,13 +20467,12 @@
     "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.buf 1) (.ac .add (.arg 3) (.const 7))) } : RjLLVM.Gen.EWSpec)"
    },
    "target": {
-    "cls": 191,
-    "index": 9,
-    "ok": false,
-    "reason": "class 191: not accepted by classify"
-   },
-   "target_cat": "s_add_co_i32 (opcode)",
-   "target_inst": "s_add_co_i32 s2, s2, 7"
+    "expr": "(.ac .xor (.ac .add (.arg 3) (.const 7)) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
   },
   {
    "class": "straight",
@@ -16411,19 +20484,19 @@
    },
    "join": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "joinX": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "kernel": "k_uniform_add",
-   "level1": false,
-   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
-   "level2": false,
-   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
    "source": {
     "index": null,
     "obligations": 0,
@@ -16445,13 +20518,12 @@
     "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.buf 1) (.ac .add (.arg 3) (.const 7))) } : RjLLVM.Gen.EWSpec)"
    },
    "target": {
-    "cls": 191,
-    "index": 9,
-    "ok": false,
-    "reason": "class 191: not accepted by classify"
-   },
-   "target_cat": "s_add_co_i32 (opcode)",
-   "target_inst": "s_add_co_i32 s2, s2, 7"
+    "expr": "(.ac .xor (.ac .add (.arg 3) (.const 7)) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
   },
   {
    "class": "straight",
@@ -17064,6 +21136,210 @@
     "out": 0,
     "reason": ""
    }
+  },
+  {
+   "class": null,
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": false,
+    "reason": "UNKNOWN (unsupportedSource: the source: line 19: the kernel calls @llvm.amdgcn.workgroup.id.x; the class calls only @llvm.amdgcn.workitem.id.x and the intrinsics @llvm.smin.i32, @llvm.smax.i32, @llvm.umin.i32, @llvm.umax.i32, @llvm.abs.i32)"
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "kernel": "k_wgid_x",
+   "level1": false,
+   "level1_reason": "UNKNOWN (unsupportedSource: the source: line 19: the kernel calls @llvm.amdgcn.workgroup.id.x; the class calls only @llvm.amdgcn.workitem.id.x and the intrinsics @llvm.smin.i32, @llvm.smax.i32, @llvm.umin.i32, @llvm.umax.i32, @llvm.abs.i32)",
+   "level2": false,
+   "level2_reason": "UNKNOWN (unsupportedSource: the source: line 19: the kernel calls @llvm.amdgcn.workgroup.id.x; the class calls only @llvm.amdgcn.workitem.id.x and the intrinsics @llvm.smin.i32, @llvm.smax.i32, @llvm.umin.i32, @llvm.umax.i32, @llvm.abs.i32)",
+   "source": {
+    "index": 4,
+    "ok": false,
+    "reason": "instruction shape: LeanNanoLlvm.AST.Instruction.call\n  (LeanNanoLlvm.AST.LlvmRetType.ret (LeanNanoLlvm.AST.LlvmType.int 32))\n  { nnan := false, ninf := false, nsz := false, arcp : ..."
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": false,
+    "reason": "cfSrcAnalyze"
+   },
+   "sourceX": {
+    "index": 4,
+    "ok": false,
+    "reason": "instruction shape: LeanNanoLlvm.AST.Instruction.call\n  (LeanNanoLlvm.AST.LlvmRetType.ret (LeanNanoLlvm.AST.LlvmType.int 32))\n  { nnan := false, ninf := false, nsz := false, arcp : ..."
+   },
+   "sourceX_cat": "call @llvm.amdgcn.workgroup.id.x",
+   "sourceX_inst": "%w = tail call i32 @llvm.amdgcn.workgroup.id.x()",
+   "source_cat": "call @llvm.amdgcn.workgroup.id.x",
+   "source_inst": "%w = tail call i32 @llvm.amdgcn.workgroup.id.x()",
+   "target": {
+    "cls": 1,
+    "index": 1,
+    "ok": false,
+    "reason": "class 1: not accepted by classify"
+   },
+   "target_cat": "s_mov_b32 (opcode)",
+   "target_inst": "s_mov_b32 s4, ttmp6"
+  },
+  {
+   "class": null,
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": false,
+    "reason": "UNKNOWN (unsupportedSource: the source: line 19: the kernel calls @llvm.amdgcn.workgroup.id.x; the class calls only @llvm.amdgcn.workitem.id.x and the intrinsics @llvm.smin.i32, @llvm.smax.i32, @llvm.umin.i32, @llvm.umax.i32, @llvm.abs.i32)"
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "kernel": "k_wgid_x",
+   "level1": false,
+   "level1_reason": "UNKNOWN (unsupportedSource: the source: line 19: the kernel calls @llvm.amdgcn.workgroup.id.x; the class calls only @llvm.amdgcn.workitem.id.x and the intrinsics @llvm.smin.i32, @llvm.smax.i32, @llvm.umin.i32, @llvm.umax.i32, @llvm.abs.i32)",
+   "level2": false,
+   "level2_reason": "UNKNOWN (unsupportedSource: the source: line 19: the kernel calls @llvm.amdgcn.workgroup.id.x; the class calls only @llvm.amdgcn.workitem.id.x and the intrinsics @llvm.smin.i32, @llvm.smax.i32, @llvm.umin.i32, @llvm.umax.i32, @llvm.abs.i32)",
+   "source": {
+    "index": 4,
+    "ok": false,
+    "reason": "instruction shape: LeanNanoLlvm.AST.Instruction.call\n  (LeanNanoLlvm.AST.LlvmRetType.ret (LeanNanoLlvm.AST.LlvmType.int 32))\n  { nnan := false, ninf := false, nsz := false, arcp : ..."
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": false,
+    "reason": "cfSrcAnalyze"
+   },
+   "sourceX": {
+    "index": 4,
+    "ok": false,
+    "reason": "instruction shape: LeanNanoLlvm.AST.Instruction.call\n  (LeanNanoLlvm.AST.LlvmRetType.ret (LeanNanoLlvm.AST.LlvmType.int 32))\n  { nnan := false, ninf := false, nsz := false, arcp : ..."
+   },
+   "sourceX_cat": "call @llvm.amdgcn.workgroup.id.x",
+   "sourceX_inst": "%w = tail call i32 @llvm.amdgcn.workgroup.id.x()",
+   "source_cat": "call @llvm.amdgcn.workgroup.id.x",
+   "source_inst": "%w = tail call i32 @llvm.amdgcn.workgroup.id.x()",
+   "target": {
+    "cls": 1,
+    "index": 0,
+    "ok": false,
+    "reason": "class 1: not accepted by classify"
+   },
+   "target_cat": "s_mov_b32 (opcode)",
+   "target_inst": "s_mov_b32 s4, ttmp6"
+  },
+  {
+   "class": null,
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": false,
+    "reason": "UNKNOWN (unsupportedSource: the source: line 19: the kernel calls @llvm.amdgcn.workgroup.id.x; the class calls only @llvm.amdgcn.workitem.id.x and the intrinsics @llvm.smin.i32, @llvm.smax.i32, @llvm.umin.i32, @llvm.umax.i32, @llvm.abs.i32)"
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "kernel": "k_wgid_x",
+   "level1": false,
+   "level1_reason": "UNKNOWN (unsupportedSource: the source: line 19: the kernel calls @llvm.amdgcn.workgroup.id.x; the class calls only @llvm.amdgcn.workitem.id.x and the intrinsics @llvm.smin.i32, @llvm.smax.i32, @llvm.umin.i32, @llvm.umax.i32, @llvm.abs.i32)",
+   "level2": false,
+   "level2_reason": "UNKNOWN (unsupportedSource: the source: line 19: the kernel calls @llvm.amdgcn.workgroup.id.x; the class calls only @llvm.amdgcn.workitem.id.x and the intrinsics @llvm.smin.i32, @llvm.smax.i32, @llvm.umin.i32, @llvm.umax.i32, @llvm.abs.i32)",
+   "source": {
+    "index": 4,
+    "ok": false,
+    "reason": "instruction shape: LeanNanoLlvm.AST.Instruction.call\n  (LeanNanoLlvm.AST.LlvmRetType.ret (LeanNanoLlvm.AST.LlvmType.int 32))\n  { nnan := false, ninf := false, nsz := false, arcp : ..."
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": false,
+    "reason": "cfSrcAnalyze"
+   },
+   "sourceX": {
+    "index": 4,
+    "ok": false,
+    "reason": "instruction shape: LeanNanoLlvm.AST.Instruction.call\n  (LeanNanoLlvm.AST.LlvmRetType.ret (LeanNanoLlvm.AST.LlvmType.int 32))\n  { nnan := false, ninf := false, nsz := false, arcp : ..."
+   },
+   "sourceX_cat": "call @llvm.amdgcn.workgroup.id.x",
+   "sourceX_inst": "%w = tail call i32 @llvm.amdgcn.workgroup.id.x()",
+   "source_cat": "call @llvm.amdgcn.workgroup.id.x",
+   "source_inst": "%w = tail call i32 @llvm.amdgcn.workgroup.id.x()",
+   "target": {
+    "cls": 185,
+    "index": 2,
+    "ok": false,
+    "reason": "class 185: not accepted by classify"
+   },
+   "target_cat": "s_getreg_b32 (opcode)",
+   "target_inst": "s_getreg_b32 s4, hwreg(HW_REG_IB_STS2, 6, 4)"
+  },
+  {
+   "class": null,
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": false,
+    "reason": "UNKNOWN (unsupportedSource: the source: line 19: the kernel calls @llvm.amdgcn.workgroup.id.x; the class calls only @llvm.amdgcn.workitem.id.x and the intrinsics @llvm.smin.i32, @llvm.smax.i32, @llvm.umin.i32, @llvm.umax.i32, @llvm.abs.i32)"
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "kernel": "k_wgid_x",
+   "level1": false,
+   "level1_reason": "UNKNOWN (unsupportedSource: the source: line 19: the kernel calls @llvm.amdgcn.workgroup.id.x; the class calls only @llvm.amdgcn.workitem.id.x and the intrinsics @llvm.smin.i32, @llvm.smax.i32, @llvm.umin.i32, @llvm.umax.i32, @llvm.abs.i32)",
+   "level2": false,
+   "level2_reason": "UNKNOWN (unsupportedSource: the source: line 19: the kernel calls @llvm.amdgcn.workgroup.id.x; the class calls only @llvm.amdgcn.workitem.id.x and the intrinsics @llvm.smin.i32, @llvm.smax.i32, @llvm.umin.i32, @llvm.umax.i32, @llvm.abs.i32)",
+   "source": {
+    "index": 4,
+    "ok": false,
+    "reason": "instruction shape: LeanNanoLlvm.AST.Instruction.call\n  (LeanNanoLlvm.AST.LlvmRetType.ret (LeanNanoLlvm.AST.LlvmType.int 32))\n  { nnan := false, ninf := false, nsz := false, arcp : ..."
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": false,
+    "reason": "cfSrcAnalyze"
+   },
+   "sourceX": {
+    "index": 4,
+    "ok": false,
+    "reason": "instruction shape: LeanNanoLlvm.AST.Instruction.call\n  (LeanNanoLlvm.AST.LlvmRetType.ret (LeanNanoLlvm.AST.LlvmType.int 32))\n  { nnan := false, ninf := false, nsz := false, arcp : ..."
+   },
+   "sourceX_cat": "call @llvm.amdgcn.workgroup.id.x",
+   "sourceX_inst": "%w = tail call i32 @llvm.amdgcn.workgroup.id.x()",
+   "source_cat": "call @llvm.amdgcn.workgroup.id.x",
+   "source_inst": "%w = tail call i32 @llvm.amdgcn.workgroup.id.x()",
+   "target": {
+    "cls": 185,
+    "index": 2,
+    "ok": false,
+    "reason": "class 185: not accepted by classify"
+   },
+   "target_cat": "s_getreg_b32 (opcode)",
+   "target_inst": "s_getreg_b32 s4, hwreg(HW_REG_IB_STS2, 6, 4)"
   },
   {
    "class": "straight",
@@ -17883,31 +22159,31 @@
   }
  ],
  "summary": {
-  "accepted_seq": 253,
-  "accepted_tv3": 181,
+  "accepted_seq": 330,
+  "accepted_tv3": 250,
   "by_class": {
    "controlFlow": {
-    "level1": 4,
+    "level1": 8,
     "level2": 0,
     "n": 12
    },
    "none": {
     "level1": 0,
     "level2": 0,
-    "n": 76
+    "n": 80
    },
    "obligations": {
-    "level1": 72,
-    "level2": 72,
-    "n": 76
+    "level1": 80,
+    "level2": 80,
+    "n": 84
    },
    "straight": {
-    "level1": 181,
-    "level2": 172,
-    "n": 188
+    "level1": 250,
+    "level2": 241,
+    "n": 260
    }
   },
-  "contract_ok_kernels": 69,
+  "contract_ok_kernels": 89,
   "errors": 0,
   "join_failures": [
    [
@@ -17919,18 +22195,33 @@
     "k_clamp",
     "O3-gisel",
     "UNKNOWN (openObligation: the machine computes (.ac .smax (.ac .smin (.ac .smax (.buf 1) (.const 4294967196)) (.const 100)) (.ac .smin (.buf 1) (.const 4294967196))), the source (.ac .smin (.ac .smax ("
+   ],
+   [
+    "k_s_andn",
+    "O0-gisel",
+    "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), a"
+   ],
+   [
+    "k_s_andn",
+    "O3-gisel",
+    "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), a"
+   ],
+   [
+    "k_s_andn",
+    "O3-sdag",
+    "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (.ac .mul (.buf 1) (.ac .xor (.ac .and (.arg 3) (.const 1000)) (.const 1000))), a"
    ]
   ],
-  "kernels": 88,
-  "level1": 257,
+  "kernels": 109,
+  "level1": 338,
   "level1_causes": [
    [
     "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
     9
    ],
    [
-    "UNKNOWN (unsupportedTarget: the kernel body is not of the supported control-flow class (cfTgtAnalyze; docs/support.md))",
-    5
+    "UNKNOWN (openObligation: the machine computes (.ac .mul (.buf 1) (.ac .and (.const 1000) (.not (.arg 3)))), the source (",
+    3
    ],
    [
     "UNKNOWN (openObligation: the machine computes (.ac .smax (.ac .smin (.ac .smax (.buf 1) (.const 4294967196)) (.const 100",
@@ -17941,57 +22232,61 @@
     2
    ],
    [
+    "UNKNOWN (unsupportedTarget: the kernel body is not of the supported control-flow class (cfTgtAnalyze; docs/support.md))",
+    1
+   ],
+   [
     "UNKNOWN (openObligation: the machine stores (.leaf (.sub (.ac .smax (.buf 1) (.buf 2)) (.ac .smin (.buf 1) (.buf 2)))), ",
     1
    ]
   ],
-  "level2": 244,
+  "level2": 321,
   "levels_per_config": {
    "O0-gisel": {
-    "level1": 64,
-    "level2": 61,
-    "n": 88
+    "level1": 85,
+    "level2": 80,
+    "n": 109
    },
    "O0-sdag": {
-    "level1": 65,
-    "level2": 62,
-    "n": 88
+    "level1": 87,
+    "level2": 82,
+    "n": 109
    },
    "O3-gisel": {
-    "level1": 64,
-    "level2": 60,
-    "n": 88
+    "level1": 83,
+    "level2": 79,
+    "n": 109
    },
    "O3-sdag": {
-    "level1": 64,
-    "level2": 61,
-    "n": 88
+    "level1": 83,
+    "level2": 80,
+    "n": 109
    }
   },
   "per_config": {
    "O0-gisel": {
-    "n": 88,
-    "seq": 63,
-    "tv3": 45
+    "n": 109,
+    "seq": 82,
+    "tv3": 62
    },
    "O0-sdag": {
-    "n": 88,
-    "seq": 64,
-    "tv3": 46
+    "n": 109,
+    "seq": 84,
+    "tv3": 64
    },
    "O3-gisel": {
-    "n": 88,
-    "seq": 63,
-    "tv3": 45
+    "n": 109,
+    "seq": 82,
+    "tv3": 62
    },
    "O3-sdag": {
-    "n": 88,
-    "seq": 63,
-    "tv3": 45
+    "n": 109,
+    "seq": 82,
+    "tv3": 62
    }
   },
-  "records": 352,
-  "sourceX_ok_kernels": 66,
+  "records": 436,
+  "sourceX_ok_kernels": 86,
   "source_causes": [
    [
     "getelementptr",
@@ -18040,6 +22335,10 @@
    [
     "urem (constant)",
     1
+   ],
+   [
+    "call @llvm.amdgcn.workgroup.id.x",
+    1
    ]
   ],
   "source_causes_plain": [
@@ -18049,7 +22348,7 @@
    ],
    [
     "shl (register)",
-    3
+    4
    ],
    [
     "mul nsw",
@@ -18112,6 +22411,10 @@
     1
    ],
    [
+    "add nuw nsw",
+    1
+   ],
+   [
     "icmp sgt",
     1
    ],
@@ -18150,9 +22453,13 @@
    [
     "urem (constant)",
     1
+   ],
+   [
+    "call @llvm.amdgcn.workgroup.id.x",
+    1
    ]
   ],
-  "source_ok_kernels": 47,
+  "source_ok_kernels": 65,
   "target_causes": [
    [
     "v_mul_hi_u32 (opcode)",
@@ -18183,6 +22490,10 @@
     5
    ],
    [
+    "v_bitop3_b32 (opcode)",
+    4
+   ],
+   [
     "v_cmp_eq_u32_e64 (opcode)",
     4
    ],
@@ -18200,10 +22511,6 @@
    ],
    [
     "global_store_b8 (opcode)",
-    4
-   ],
-   [
-    "s_add_co_i32 (opcode)",
     4
    ],
    [
@@ -18239,6 +22546,14 @@
     2
    ],
    [
+    "s_mov_b32 (opcode)",
+    2
+   ],
+   [
+    "s_getreg_b32 (opcode)",
+    2
+   ],
+   [
     "s_movk_i32 (opcode)",
     1
    ],
@@ -18251,6 +22566,6 @@
     1
    ]
   ],
-  "target_ok": 259
+  "target_ok": 339
  }
 }

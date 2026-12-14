@@ -200,7 +200,7 @@ accepts the kernel: straight-line (`srcAnalyze`), then straight-line with obliga
 
 | Class | Level 2 | Level 1 | Fixtures |
 |---|---|---|---|
-| Straight-line: one block, buffers indexed by `workitem.id.x`, 32-bit `load`, `add`, `sub`, `mul`, `and`, `or`, `xor`, shifts by a constant, `llvm.smin/smax/umin/umax.i32`, `llvm.abs.i32`, one `store` | yes | yes | `fill_i32`, `add3_i32` (`-O3` and `-O0`), `xorsub_i32`, `shlor_i32`, `madd_i32`, `relu_i32`, `minmax_i32`, `not_i32`, `lshrc_i32` |
+| Straight-line: one block, buffers indexed by `workitem.id.x`, 32-bit `load`, `add`, `sub`, `mul`, `and`, `or`, `xor`, shifts by a constant, `llvm.smin/smax/umin/umax.i32`, `llvm.abs.i32`, one `store`; uniform computations on the scalar argument (SALU code with SCC writes: `s_add/sub_co`, bitwise, shifts, `s_bfe_u32/i32`, `s_min/max`, `s_lshl{1..4}_add_u32`, `s_not_b32`, `s_abs_i32`) | yes | yes | `fill_i32`, `add3_i32` (`-O3` and `-O0`), `xorsub_i32`, `shlor_i32`, `madd_i32`, `relu_i32`, `minmax_i32`, `not_i32`, `lshrc_i32`, `sbfe_i32`, `smaska_i32`, `sshl_i32`, `smax_i32` (each also `_gi`: `-global-isel=1`) |
 | Straight-line with definedness obligations: `nsw`/`nuw`, `or disjoint`, `exact`, shifts by a register, `llvm.abs` with `is_int_min_poison` | yes | yes | `add_nsw_i32`, `ordisj_i32`, `shlv_i32`, `abs_i32` |
 | Control flow: `icmp`, `br i1`, `phi`, `select`; divergent if/else with EXEC masks; uniform branches on SCC; loops with a constant trip count (unrolled) or a trip count that is a kernel argument | no (UNKNOWN) | yes | `ifelse_i32`, `select_i32`, `uniform_i32`, `sum4_i32`, `sum_n_i32`, `prod_n_i32` |
 

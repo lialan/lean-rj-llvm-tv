@@ -300,7 +300,7 @@ fi
 # contract that does not state exactly the source's obligations is INVALID INPUT (3). All the
 # verdicts come before any Lean run.
 if python3 -I scripts/asm_words.py --asm "$fill/kernel.s" --kernel fill_i32 >/dev/null 2>&1; then
-cls="ifelse_i32 select_i32 uniform_i32 sum4_i32 sum_n_i32 prod_n_i32 add_nsw_i32 relu_i32 abs_i32 shlv_i32 minmax_i32 ordisj_i32 not_i32 lshrc_i32"
+cls="ifelse_i32 select_i32 uniform_i32 sum4_i32 sum_n_i32 prod_n_i32 add_nsw_i32 relu_i32 abs_i32 shlv_i32 minmax_i32 ordisj_i32 not_i32 lshrc_i32 sbfe_i32 smaska_i32 sshl_i32 smax_i32"
 for k in $cls; do
   "$rjtv" contract --source "fixtures/$k/input.ll" --kernel "$k" >"$tmp/m/$k.json" 2>/dev/null ||
     fail "contract_$k" "rjtv contract failed"
@@ -344,6 +344,20 @@ mut("minmax_i32", "minmax_maxmin", "v_minmax_u32 v1, v1, v2, s10", "v_maxmin_u32
 mut("ordisj_i32", "ordisj_and", "v_or_b32_e32 v1, v2, v1", "v_and_b32_e32 v1, v2, v1")
 mut("not_i32", "not_mov", "v_not_b32_e32 v1, v1", "v_mov_b32_e32 v1, v1")
 mut("lshrc_i32", "lshrc_const", "v_lshrrev_b32_e32 v1, 5, v1", "v_lshrrev_b32_e32 v1, 4, v1")
+# SALU on the scalar argument: a wrong field offset or width, a wrong mask, shift or constant
+mut("sbfe_i32", "sbfe_offset", "s_bfe_u32 s0, s2, 0x80004", "s_bfe_u32 s0, s2, 0x80005")
+mut("sbfe_i32", "sbfe_width", "s_bfe_u32 s0, s2, 0x80004", "s_bfe_u32 s0, s2, 0x70004")
+mut("sbfe_i32", "sbfe_signed", "s_bfe_u32 s0, s2, 0x80004", "s_bfe_i32 s0, s2, 0x80004")
+mut("sbfe_i32_gi", "sbfe_gi_width", "s_bfe_u32 s0, s2, 0x80004", "s_bfe_u32 s0, s2, 0x90004")
+mut("smaska_i32", "smaska_mask", "s_and_b32 s0, s2, 0x1ffffff", "s_and_b32 s0, s2, 0xffffff")
+mut("smaska_i32", "smaska_bfe_width", "s_and_b32 s0, s2, 0x1ffffff", "s_bfe_u32 s0, s2, 0x180000")
+mut("smaska_i32", "smaska_bfe_offset", "s_and_b32 s0, s2, 0x1ffffff", "s_bfe_u32 s0, s2, 0x190001")
+mut("smaska_i32", "smaska_or", "s_and_b32 s0, s2, 0x1ffffff", "s_or_b32 s0, s2, 0x1ffffff")
+mut("sshl_i32", "sshl_amount", "s_lshl_b32 s0, s2, 2", "s_lshl_b32 s0, s2, 3")
+mut("sshl_i32", "sshl_lshr", "s_lshl_b32 s0, s2, 2", "s_lshr_b32 s0, s2, 2")
+mut("smax_i32", "smax_min", "s_max_i32 s0, s2, 3", "s_min_i32 s0, s2, 3")
+mut("smax_i32", "smax_unsigned", "s_max_i32 s0, s2, 3", "s_max_u32 s0, s2, 3")
+mut("smax_i32", "smax_const", "s_max_i32 s0, s2, 3", "s_max_i32 s0, s2, 4")
 # input.ll
 mut("ifelse_i32", "src_cf_const", "icmp samesign ult i32 %i, 16", "icmp samesign ult i32 %i, 17",
     "input.ll")
@@ -365,6 +379,9 @@ mut("relu_i32", "src_relu_const", "@llvm.smax.i32(i32 %x, i32 0)", "@llvm.smax.i
     "input.ll")
 mut("not_i32", "src_not_const", "xor i32 %x, -1", "xor i32 %x, -2", "input.ll")
 mut("lshrc_i32", "src_lshrc_const", "lshr i32 %x, 5", "lshr i32 %x, 6", "input.ll")
+mut("sbfe_i32", "src_sbfe_shift", "lshr i32 %s, 4", "lshr i32 %s, 5", "input.ll")
+mut("sbfe_i32", "src_sbfe_mask", "and i32 %t, 255", "and i32 %t, 127", "input.ll")
+mut("smaska_i32", "src_smaska_mask", "and i32 %s, 33554431", "and i32 %s, 16777215", "input.ll")
 # contracts: the obligation dropped, weakened (nuw in place of nsw), doubled; an obligation on
 # a kernel without one
 for k in ["add_nsw_i32", "abs_i32", "shlv_i32", "ordisj_i32"]:
@@ -387,15 +404,22 @@ for mk in cf_cmpx_gt:ifelse_i32 cf_xor_const:ifelse_i32 cf_restore_and:ifelse_i3
     sumn_cmp_one:sum_n_i32 sumn_br_scc0:sum_n_i32 sumn_counter_keep:sum_n_i32 sumn_clamp:sum_n_i32 \
     prodn_cmp_eq:prod_n_i32 prodn_counter_up:prod_n_i32 prodn_xor_a:prod_n_i32 nsw_sub:add_nsw_i32 \
     relu_min:relu_i32 relu_const:relu_i32 abs_min:abs_i32 shlv_swap:shlv_i32 \
-    minmax_maxmin:minmax_i32 ordisj_and:ordisj_i32 not_mov:not_i32 lshrc_const:lshrc_i32; do
+    minmax_maxmin:minmax_i32 ordisj_and:ordisj_i32 not_mov:not_i32 lshrc_const:lshrc_i32 \
+    sbfe_offset:sbfe_i32 sbfe_width:sbfe_i32 sbfe_signed:sbfe_i32 smaska_mask:smaska_i32 \
+    smaska_bfe_width:smaska_i32 smaska_bfe_offset:smaska_i32 smaska_or:smaska_i32 \
+    sshl_amount:sshl_i32 sshl_lshr:sshl_i32 smax_min:smax_i32 smax_unsigned:smax_i32 \
+    smax_const:smax_i32; do
   m="${mk%%:*}" k="${mk##*:}"
   prove_case "$m" "$tmp/m/$m.s" "fixtures/$k/input.ll" "$k" "$tmp/m/$k.json" 2
 done
+prove_case sbfe_gi_width "$tmp/m/sbfe_gi_width.s" fixtures/sbfe_i32_gi/input.ll sbfe_i32 \
+  "$tmp/m/sbfe_i32.json" 2
 for mk in src_cf_const:ifelse_i32 src_cf_swap:ifelse_i32 src_sel_swap:select_i32 \
     src_uni_cmp:uniform_i32 src_sum4_trip:sum4_i32 src_sumn_clamp:sum_n_i32 src_prodn_xor:prod_n_i32 \
     src_nsw_sub:add_nsw_i32 src_shlv_lshr:shlv_i32 src_ordisj_xor:ordisj_i32 \
     src_minmax_umin:minmax_i32 src_relu_const:relu_i32 src_not_const:not_i32 \
-    src_lshrc_const:lshrc_i32; do
+    src_lshrc_const:lshrc_i32 src_sbfe_shift:sbfe_i32 src_sbfe_mask:sbfe_i32 \
+    src_smaska_mask:smaska_i32; do
   m="${mk%%:*}" k="${mk##*:}"
   # The canonical contract of the mutated source (an INVALID INPUT would hide the check).
   "$rjtv" contract --source "$tmp/m/$m.ll" --kernel "$k" >"$tmp/m/$m.json" 2>/dev/null ||

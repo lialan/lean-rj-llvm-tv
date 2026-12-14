@@ -989,6 +989,13 @@ def bfeIE (a : LExpr) (v : Nat) : LExpr :=
   else if w = 32 then inner
   else .ashr inner (32 - w)
 
+/-- The value of `s_and_not1_b32 a, b`: `a & ~b`, or `(a & b) ^ a` when `a` is a constant, the
+form InstCombine gives to `and (xor b, -1), C`. -/
+def andn1E (a b : LExpr) : LExpr :=
+  match a with
+  | .const c => .ac .xor (.ac .and (.const c) b) (.const c)
+  | a => .ac .and a (.not b)
+
 /-- The value as an `LExpr` of the sources' values; `none` for a bit-field extract whose field
 operand is not a constant. -/
 def expr : SOp → LExpr → LExpr → Option LExpr
@@ -1002,7 +1009,7 @@ def expr : SOp → LExpr → LExpr → Option LExpr
   | .nand, a, b => some (.not (.ac .and a b))
   | .nor, a, b => some (.not (.ac .or a b))
   | .xnor, a, b => some (.not (.ac .xor a b))
-  | .andn1, a, b => some (.ac .and a (.not b))
+  | .andn1, a, b => some (andn1E a b)
   | .orn1, a, b => some (.ac .or a (.not b))
   | .not, a, _ => some (.not a)
   | .abs, a, _ => some (.ac .smax (.sub (.const 0) a) a)
@@ -1070,6 +1077,18 @@ theorem bfeIE_eval (a : LExpr) {v : Nat} (hv : v < 2 ^ 32) (ρ : Env) :
       show (LExpr.eval ρ _).sshiftRight _ = _
       rw [hin]
 
+theorem and_xor_self (x y : BitVec 32) : (x &&& y) ^^^ x = x &&& ~~~y := by
+  ext i hi
+  simp only [BitVec.getElem_xor, BitVec.getElem_and, BitVec.getElem_not]
+  cases x[i] <;> cases y[i] <;> rfl
+
+theorem andn1E_eval (a b : LExpr) (ρ : Env) :
+    (andn1E a b).eval ρ = a.eval ρ &&& ~~~(b.eval ρ) := by
+  unfold andn1E
+  split
+  · exact and_xor_self _ _
+  · rfl
+
 /-- **The result of each SALU operation is its `LExpr`.** -/
 theorem eval_expr {op : SOp} {a b e : LExpr} (h : op.expr a b = some e) (ρ : Env) (c : Bool) :
     e.eval ρ = (op.K (a.eval ρ) (b.eval ρ) c).1 := by
@@ -1099,8 +1118,10 @@ theorem eval_expr {op : SOp} {a b e : LExpr} (h : op.expr a b = some e) (ρ : En
       · cases h
     | _ => simp [expr] at h
   all_goals simp only [expr, Option.some.injEq] at h; subst h
-  case mov | mul | addI | subU | subI | and | or | xor | nand | nor | xnor | andn1 | orn1 | not =>
+  case mov | mul | addI | subU | subI | and | or | xor | nand | nor | xnor | orn1 | not =>
     rfl
+  case andn1 =>
+    rw [andn1E_eval]; rfl
   case addU =>
     show _ = (RjArith.Scalar.addCoU32 _ _).1
     rw [addCoU32_fst]; rfl
