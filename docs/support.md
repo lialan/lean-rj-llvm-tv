@@ -11,6 +11,7 @@ outside the tables is `UNKNOWN`.
 | TV1 (function against region, register map) | ADD3 corpus, both code sequences, real `llc` output |
 | TV2 (region with memory) | `fill_i32` and `add3_i32` bodies (`fill_kernel_ids`, `add3_kernel_ids`, inside the TV3 proofs) |
 | TV3 (code object, launch to completion) | `fill_i32` (`RjLLVM.Certificates.Fill.fill_i32_translation_valid`), `add3_i32` at `llc -O3` (`RjLLVM.Certificates.Add3Kernel.add3_i32_translation_valid`) and `-O0` (`RjLLVM.Certificates.Add3KernelO0.add3_i32_O0_translation_valid`); every kernel of the elementwise class through a generated certificate (`RjLLVM.Gen.ew_tv3`, below) |
+| `StrictTV3` (the certificate type, plan §5.1) | every TV3 result above is issued by `rjtv` as one theorem of type `RjLLVM.Strict.StrictTV3` with a profile: `legacy-sync`, `checked-sync`, `checked-async` (`RjLLVM.Strict.Examples.*` for the registry, `RjTV.Gen.strict` for generated certificates; `docs/certificates.md`, `docs/matrix.md`) |
 
 ## Source (LLVM IR)
 
@@ -109,8 +110,10 @@ Fixtures of the class: `fill_i32`, `add3_i32`, `add3_i32_O0`, `xorsub_i32`, `shl
   VGPR lanes change at issue). The `s_wait_*` instructions are therefore already satisfied when
   they issue. A result says nothing about a later completion order; it holds for the model's
   completion rule. The final memory is the memory after the halt, with no pending access.
-  `docs/timing.md` has an asynchronous model and a static scoreboard check of the waits; a
-  passing check upgrades no result (PR 06 must first prove that model refines this one).
+  This is the timing model of the profiles `legacy-sync` and `checked-sync`. The profile
+  `checked-async` adds `EWCheckedAsync` (`docs/timing.md`, PR 06): the asynchronous machine
+  refines this model under its named assumptions A-ASYNC, A-CAPTURE, A-WAIT0, A-STORE-VIS,
+  A-PREFETCH, A-END, with completion for fair runs only.
 * Lane order: the per-lane load and store lemmas cover requests whose lane addresses go up with
   the lane index (`LaneAsc`), as `v0[l] = l` gives. Other coalescer paths are not covered.
 

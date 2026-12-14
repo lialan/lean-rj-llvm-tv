@@ -112,11 +112,18 @@ equality of the outputs of one run",
     "access permissions: every source and target access is within the permission of its \
 buffer (read, write, read_write, unused)"]
 
+/-- The access log: proved outside this certificate type (audit/base), not yet a field of
+`StrictTV3`. -/
+def accessLogNote : String :=
+  "access log: every entry the machine logs from the launch to the halt is EntryPermitted and the \
+faults do not change; proved for every EWTV3 kernel by EWTV3.log_permitted / ew_log_permitted \
+(RjLLVM.Refinement.TgtLog, audit/base); not yet a field of StrictTV3 in this certificate version"
+
 /-- The open obligations of a result of the profile. -/
 def obligations : Profile → List String
-  | .legacySync => legacyGaps ++ [asyncObligation]
-  | .checkedSync => fidelityBoundaries ++ [asyncObligation]
-  | .checkedAsync => fidelityBoundaries ++ asyncBoundaries
+  | .legacySync => legacyGaps ++ [asyncObligation, accessLogNote]
+  | .checkedSync => fidelityBoundaries ++ [asyncObligation, accessLogNote]
+  | .checkedAsync => fidelityBoundaries ++ asyncBoundaries ++ [accessLogNote]
 
 end Profile
 
