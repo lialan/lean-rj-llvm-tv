@@ -1,0 +1,101 @@
+-- SPDX-License-Identifier: MIT
+import RjLLVM.Timing.Table
+import RjLLVM.Gen.Source.Access
+
+/-!
+# The indices of the certificate type `StrictTV3` (plan §5.1, PR 07)
+
+This module has the data part of the certificate type: the profile, the contract descriptor and
+the model version. It is light, so the command-line tool `rjtv` imports it and prints the same
+values into the certificate file `Cert.lean`. The type itself is in
+`RjLLVM.Refinement.StrictTV3`.
+
+* `Profile`: `legacySync`, `checkedSync`, `checkedAsync` (docs/certificates.md, "Profiles").
+* `ContractDesc`: the variable part of the contract of an elementwise kernel: the kernel name,
+  and for each parameter its kind (`ptr` buffer or `i32` scalar) and, for a buffer, its access
+  permission. The fixed part (gfx1250, mi455x, wave32, one workgroup of 32 work-items, 128-byte
+  buffers, alignment 4, no null pointer, no overlap with the code object, the kernarg segment and
+  the other buffers) is the definition of the contract class, `EWLaunchContract` and `ewInputs`.
+  `rjtv` reads the descriptor from the user's contract JSON.
+* `ModelVersion`: the timing table version (`RjLLVM.Timing.tableVersion`), the ids of its named
+  assumptions, the environment assumptions, the Lean toolchain and the dependency pins that this
+  library was built for. `ModelVersion.current` is the value of this checkout;
+  `scripts/check_deps.sh` checks `leanToolchain` and `depPins` against `lean-toolchain` and
+  `lake-manifest.json`.
+-/
+
+namespace RjLLVM.Strict
+
+open RjLLVM.Gen RjLLVM.Gen.Source
+
+/-- The semantic profile of a certificate (docs/certificates.md, "Profiles"). -/
+inductive Profile where
+  | legacySync
+  | checkedSync
+  | checkedAsync
+  deriving DecidableEq, Repr
+
+/-- One parameter of the contract: its kind and, for a buffer, its access permission. -/
+structure ArgDesc where
+  kind : Param
+  access : Option Perm
+  deriving DecidableEq, Repr
+
+/-- The variable part of the contract of an elementwise kernel (module docstring). -/
+structure ContractDesc where
+  kernel : String
+  args : List ArgDesc
+  deriving DecidableEq, Repr
+
+/-- The canonical descriptor of the kernel `name` with parameters `ps` and actual source
+accesses `accs`: each buffer has the permission `canonPerm accs k` (the `access` field of the
+canonical contract, `RjLLVMCli.EWContract`). -/
+def ContractDesc.ofSpec (name : String) (ps : List Param) (accs : List Access) : ContractDesc where
+  kernel := name
+  args := ps.zipIdx.map fun (p, k) =>
+    { kind := p, access := if p.isPtr then some (canonPerm accs k) else none }
+
+/-- The Lean toolchain of this checkout (`lean-toolchain`). -/
+def leanToolchain : String := "leanprover/lean4:v4.36.0"
+
+/-- The dependency pins of this checkout (`lake-manifest.json`). -/
+def depPins : List (String × String) :=
+  [("lean-nano-llvm", "ba95e594864f2d7dead4062c3eba923095906add"),
+   ("lean-rj-isa", "c57c53c33c92498c799eb99f051c5e0f87016736"),
+   ("lean-rj-arith", "afb4a5be4ae515041daaa4c82c920bd57910aabb")]
+
+/-- The environment assumptions of every result, by name. Each one is a part of the statement:
+
+* `NoExternalReleases`: no wait-counter completion from outside the wave, i.e. no other agent
+  with memory operations (`EWCheckedSync.envModel`, the target system `ewTgt`);
+* `single-wave`: one workgroup of 32 work-items, one wave32, the device mi455x (`ewInputs`);
+* `contract`: the buffers of `EWLaunchContract` (128 bytes, aligned, not null, no overlap),
+  arbitrary contents and scalars (`ewContract`);
+* `no-concurrent-writer`: no other writer or observer of the buffers (the observation is the
+  final memory of the one wave). -/
+def envAssumptions : List String :=
+  ["NoExternalReleases", "single-wave", "contract", "no-concurrent-writer"]
+
+/-- The model a certificate is about. -/
+structure ModelVersion where
+  /-- `RjLLVM.Timing.tableVersion`. -/
+  timingTable : String
+  /-- The ids of the named assumptions of the timing table (`RjLLVM.Timing.assumptions`). -/
+  timingAssumptions : List String
+  /-- `envAssumptions`. -/
+  environment : List String
+  /-- `leanToolchain`. -/
+  toolchain : String
+  /-- `depPins`. -/
+  deps : List (String × String)
+  deriving DecidableEq, Repr
+
+/-- The model of this checkout. -/
+def ModelVersion.current : ModelVersion where
+  timingTable := RjLLVM.Timing.tableVersion
+  timingAssumptions := RjLLVM.Timing.assumptions.map (·.1)
+  environment := envAssumptions
+  toolchain := leanToolchain
+  deps := depPins
+
+end RjLLVM.Strict

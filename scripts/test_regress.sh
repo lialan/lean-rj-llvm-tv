@@ -113,7 +113,7 @@ prove_case() {
     --out "$tmp/prove_$name" >"$tmp/prove_$name.log" 2>&1
   local got=$?
   local msg
-  msg="$(tail -n 1 "$tmp/prove_$name.log")"
+  msg="$(head -n 1 "$tmp/prove_$name.log")"
   if [ "$got" != "$want" ]; then
     fail "rjtv_prove_$name" "exit $got, expected $want: $msg"
     return

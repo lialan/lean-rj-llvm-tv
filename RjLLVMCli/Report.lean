@@ -1,0 +1,125 @@
+-- SPDX-License-Identifier: MIT
+import Lean.Data.Json
+import RjLLVM.Refinement.StrictModel
+import RjLLVMCli.Profile
+import RjLLVMCli.Verdict
+
+/-!
+# The report of a result
+
+`result.json` and the text output of `rjtv prove`, `replay` and `revalidate` list, for every
+verdict:
+
+* `source_fidelity`: the level (`parser-trusted`) and the boundaries of PR 03 that the theorem
+  keeps as named hypotheses or trusted checks (`RjLLVMCli.Profile.fidelityBoundaries`);
+* `timing_model`: the memory timing model of the claim: synchronous for `legacy-sync` and
+  `checked-sync`; for `checked-async` the asynchronous machine of PR 06 with its model
+  assumptions (A-*, and `Fair` for completion) and its boundary (defined over the decoded
+  instructions, not derived from lean-rj-isa); the timing table version;
+* `environment_assumptions`: `NoExternalReleases`, single wave, the contract, no concurrent
+  writer (`RjLLVM.Strict.envAssumptions`);
+* `trusted`: the trusted components;
+* `open_obligations`: what the result does not prove.
+-/
+
+open Lean
+
+namespace RjLLVMCli
+
+def sourceFidelityJson : Profile → Json
+  | .legacySync => Json.mkObj [("level", "parser-trusted, projected environment"),
+      ("boundaries", toJson ["parser-trusted: the parse runs at elaboration time; the kernel \
+does not check it",
+        "projected environment: each work-item runs with empty function and declaration tables \
+(laneCall); the full module is not related to it by this profile",
+        "the parser drops argument `nofree writeonly` and function attributes; a source property \
+that comes from a dropped attribute is not available to the proof"])]
+  | _ => Json.mkObj [("level", "parser-trusted"),
+      ("boundaries", toJson Profile.fidelityBoundaries)]
+
+def syncModel : String :=
+  "synchronous: every global load and store completes in the machine step that issues it; the \
+s_wait instructions are satisfied when they issue; the observation is the memory after s_endpgm"
+
+def asyncModel : String :=
+  "asynchronous (RjLLVM.Timing.Async, PR 06): each memory request completes at some step after \
+its issue, in any order; the waits, the capture of the sources and the end of the program follow \
+the timing table; the observation is the memory after s_endpgm with no pending request"
+
+def timingModelJson (p : Profile) : Json :=
+  let asm := Json.arr (RjLLVM.Timing.assumptions.toArray.map fun (k, t) =>
+    Json.mkObj [("id", Json.str k), ("text", Json.str t)])
+  match p with
+  | .checkedAsync => Json.mkObj [("model", Json.str asyncModel),
+      ("synchronous", Json.str syncModel),
+      ("table", Json.str RjLLVM.Timing.tableVersion),
+      ("assumptions", asm),
+      ("model_assumptions", toJson ["A-ASYNC", "A-CAPTURE", "A-WAIT0", "A-STORE-VIS",
+        "A-PREFETCH", "A-END", "Fair (completion only)"]),
+      ("boundary", Json.str "the asynchronous machine is defined in this repository over the \
+decoded instructions; it is not derived from lean-rj-isa")]
+  | _ => Json.mkObj [("model", Json.str syncModel),
+      ("table", Json.str RjLLVM.Timing.tableVersion),
+      ("assumptions", asm),
+      ("asynchronous", Json.str "not claimed by this profile (checked-async claims it)")]
+
+/-- The descriptions of `RjLLVM.Strict.envAssumptions`. -/
+def envAssumptionText : List (String × String) := [
+  ("NoExternalReleases", "no wait-counter completion from outside the wave, i.e. no other agent \
+with memory operations (EWCheckedSync.envModel; the target system ewTgt)"),
+  ("single-wave", "one workgroup of 32 work-items, one wave32, the device mi455x (ewInputs)"),
+  ("contract", "the buffers of EWLaunchContract: 128 bytes, 4-byte aligned, not null, no overlap \
+with the code object, the kernarg segment or another buffer; arbitrary contents and scalars"),
+  ("no-concurrent-writer", "no other writer or observer of the buffers; the observation is the \
+final memory of the one wave")]
+
+def envAssumptionsJson : Json :=
+  Json.arr (RjLLVM.Strict.envAssumptions.toArray.map fun k =>
+    Json.mkObj [("id", Json.str k), ("text", Json.str ((envAssumptionText.lookup k).getD ""))])
+
+def trustedComponents : List String := [
+  "the Lean 4 kernel and the toolchain in `toolchain`",
+  "the LLVM IR parser of lean-nano-llvm: it runs at elaboration time (ll_source%, ll_def_of%) \
+and the kernel does not check it again",
+  "the raw-text manifest scanner: the source gate (RjLLVM.SourceGate) and the checked module \
+(RjLLVM.CheckedModule.check); rjtv and ll_source% run them on the text, the kernel does not \
+check them",
+  "the gfx1250 ISA model of lean-rj-isa (it mirrors rocjitsu e74d2436)",
+  "rjtv: the byte comparisons, the contract checks and the contract descriptor it reads from \
+the JSON, the generation of Cert.lean, the reading of the Lean output",
+  "rjdiff, for a COUNTEREXAMPLE only: its interpreter runs on the recorded witness",
+  "LLVM tools (opt, llc, ld.lld at the pinned LLVM dad0d102e174), for the fixtures only: they \
+made the fixture files; a result is about the files, not about the tools"]
+
+/-- The open obligations of a result of profile `p`. -/
+def openObligations (p : Profile) (_v : Verdict) : List String := p.obligations
+
+/-- The report fields of `result.json`. -/
+def reportFields (p : Profile) (v : Verdict) : List (String × Json) := [
+  ("source_fidelity", sourceFidelityJson p),
+  ("timing_model", timingModelJson p),
+  ("environment_assumptions", envAssumptionsJson),
+  ("trusted", toJson trustedComponents),
+  ("open_obligations", toJson (openObligations p v))]
+
+/-- The report as text lines (after the summary line). -/
+def reportLines (p : Profile) (v : Verdict) : List String :=
+  let level := match p with
+    | .legacySync => "parser-trusted, projected environment"
+    | _ => "parser-trusted; boundaries: fidelity, envOk, layoutsWf (named hypotheses), parser"
+  let asm := "A-ASYNC, A-CAPTURE, A-WAIT0, A-STORE-VIS, A-PREFETCH, A-END"
+  let obl := openObligations p v
+  [s!"  source fidelity: {level}",
+   (match p with
+    | .checkedAsync => s!"  timing model: asynchronous (RjLLVM.Timing.Async, defined in this \
+repository over the decoded instructions, not derived from lean-rj-isa); table \
+{RjLLVM.Timing.tableVersion}; model assumptions {asm}, Fair (completion only)"
+    | _ => s!"  timing model: synchronous (accesses complete at issue); table \
+{RjLLVM.Timing.tableVersion}; asynchronous timing not claimed by this profile"),
+   s!"  environment assumptions: {", ".intercalate RjLLVM.Strict.envAssumptions}",
+   "  trusted: Lean kernel and toolchain; lean-nano-llvm parser; raw-text manifest scanner \
+(source gate, checked module); lean-rj-isa model; rjtv; rjdiff (counterexamples only); LLVM tools \
+(fixtures only)",
+   s!"  open obligations ({obl.length}):"] ++ obl.map ("    - " ++ ·)
+
+end RjLLVMCli

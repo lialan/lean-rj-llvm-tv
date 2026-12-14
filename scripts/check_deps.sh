@@ -25,6 +25,16 @@ missing = set(pins) | {"lean-nano-llvm"}
 missing -= set(names)
 if missing:
     sys.exit(f"missing packages: {sorted(missing)}")
+# The pins that the certificate model (RjLLVM.Strict.ModelVersion.current) names.
+import re
+sm = open("RjLLVM/Refinement/StrictModel.lean").read()
+lean_pins = dict(re.findall(r'\("([\w-]+)", "([0-9a-f]{40})"\)', sm))
+revs = {p["name"].strip("«»"): p["rev"] for p in m["packages"]}
+if lean_pins != revs:
+    sys.exit(f"RjLLVM/Refinement/StrictModel.lean depPins {lean_pins} differ from lake-manifest.json {revs}")
+tc = re.search(r'def leanToolchain : String := "([^"]+)"', sm)
+if not tc or tc.group(1) != open("lean-toolchain").read().strip():
+    sys.exit("RjLLVM/Refinement/StrictModel.lean leanToolchain differs from lean-toolchain")
 print("dependency pins: ok (" + ", ".join(f"{p['name'].strip('«»')}@{p['rev'][:12]}" for p in m["packages"]) + ")")
 PY
 for d in .lake/packages/*/; do
