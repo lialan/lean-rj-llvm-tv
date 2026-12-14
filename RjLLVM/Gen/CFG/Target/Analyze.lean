@@ -171,8 +171,13 @@ def maskOf (A : CState) : SrcK → Option BExpr
   | .const v => if v = 0 then some .ff else if v = BitVec.allOnes 32 then some .tt else none
   | .vgpr _ => none
 
-/-- The value after a write of `e` under the condition `g` over `old`. -/
-def guardV (g : BExpr) (e old : CExpr) : CExpr := if g = .tt then e else CExpr.mkIte g e old
+/-- The value after a write of `e` under the condition `g` over `old`: each arm pruned under its
+condition (`CExpr.prune`). -/
+def guardV (g : BExpr) (e old : CExpr) : CExpr :=
+  if g = .tt then e
+  else
+    let as := g.atoms ++ e.atoms ++ old.atoms
+    CExpr.mkIte g (e.prune as g) (old.prune as (.not g))
 
 /-- `v[D]` written with `e` on the lanes of EXEC. -/
 def CState.setV (A : CState) (D : Nat) (e : CExpr) : CState :=
@@ -258,7 +263,7 @@ def CState.step (ps : List Param) (A : CState) (k : Nat) (P : List CI) : CI → 
     else none
   | .xe _ (.cmpx p a c) =>
     match srcL ps A a, srcL ps A c with
-    | some ea, some ec => some { A with g := .and A.g (.cmp p ea ec) }
+    | some ea, some ec => some { A with g := BExpr.mkAnd A.g (.cmp p ea ec) }
     | _, _ => none
   | .xe _ (.saven1 D S) =>
     if D ≤ 101 then

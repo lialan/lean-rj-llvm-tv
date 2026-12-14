@@ -470,4 +470,72 @@ theorem joinOk_sound {s t : CExpr} (h : joinOk s t = true) (ρ : Env) :
     refine ⟨a.eval ρ, hs.symm, ?_⟩
     rw [← ht, ← rnormE_sound ρ b, ← LExpr.eq_of_beq hc, rnormE_sound]
 
+/-! ## Pruning -/
+
+/-- `c` holds under every assignment of `as` where `g` holds. -/
+def implies (as : List Atom) (g c : BExpr) : Bool :=
+  (allBools as.length).all fun bs => !(g.evalA (asg as bs)) || c.evalA (asg as bs)
+
+theorem implies_sound {as : List Atom} {g c : BExpr} (h : implies as g c = true)
+    (hg : ∀ x ∈ g.atoms, x ∈ as) (hc : ∀ x ∈ c.atoms, x ∈ as) (ρ : Env)
+    (hgρ : g.eval ρ = true) : c.eval ρ = true := by
+  obtain ⟨bs, hbs, hα⟩ := exists_asg ρ as
+  have := List.all_eq_true.1 h bs hbs
+  rw [BExpr.evalA_eq g (fun x hx => hα x (hg x hx)), hgρ,
+    BExpr.evalA_eq c (fun x hx => hα x (hc x hx))] at this
+  simpa using this
+
+/-- The selections of `e` that the condition `g` decides are replaced by the arm it selects. -/
+def CExpr.prune (as : List Atom) : BExpr → CExpr → CExpr
+  | g, .ite c a b =>
+    if implies as g c then a.prune as g
+    else if implies as g (.not c) then b.prune as g
+    else .ite c (a.prune as (.and g c)) (b.prune as (.and g (.not c)))
+  | _, e => e
+
+/-- **Pruning keeps the value** on every lane where `g` holds. -/
+theorem CExpr.evalP_prune {as : List Atom} {ρ : Env} :
+    ∀ (g : BExpr) (e : CExpr), (∀ x ∈ g.atoms, x ∈ as) → (∀ x ∈ e.atoms, x ∈ as) →
+      g.eval ρ = true → (e.prune as g).evalP ρ = e.evalP ρ
+  | g, .leaf _, _, _, _ => rfl
+  | g, .unk, _, _, _ => rfl
+  | g, .ite c a b, hg, he, hgρ => by
+    simp only [CExpr.atoms, List.mem_append] at he
+    have hc : ∀ x ∈ c.atoms, x ∈ as := fun x hx => he x (.inl (.inl hx))
+    have ha : ∀ x ∈ a.atoms, x ∈ as := fun x hx => he x (.inl (.inr hx))
+    have hb : ∀ x ∈ b.atoms, x ∈ as := fun x hx => he x (.inr hx)
+    simp only [CExpr.prune]
+    split
+    · rename_i h
+      have := implies_sound h hg hc ρ hgρ
+      simp only [CExpr.evalP, this, ite_true]
+      exact CExpr.evalP_prune g a hg ha hgρ
+    · split
+      · rename_i _ h
+        have := implies_sound h hg (by simpa [BExpr.atoms] using hc) ρ hgρ
+        simp only [BExpr.eval, Bool.not_eq_true'] at this
+        simp only [CExpr.evalP, this, Bool.false_eq_true, ite_false]
+        exact CExpr.evalP_prune g b hg hb hgρ
+      · simp only [CExpr.evalP]
+        split
+        · rename_i hcρ
+          exact CExpr.evalP_prune (.and g c) a
+            (by intro x hx; simp only [BExpr.atoms, List.mem_append] at hx
+                exact hx.elim (hg x) (hc x)) ha
+            (by simp [BExpr.eval, hgρ, hcρ])
+        · rename_i hcρ
+          exact CExpr.evalP_prune (.and g (.not c)) b
+            (by intro x hx; simp only [BExpr.atoms, List.mem_append] at hx
+                exact hx.elim (hg x) (hc x)) hb
+            (by simp [BExpr.eval, hgρ, hcρ])
+
+/-- `a ∧ b`, or `b` when `a` is `tt`. -/
+def BExpr.mkAnd (a b : BExpr) : BExpr := if a = .tt then b else .and a b
+
+theorem BExpr.eval_mkAnd (ρ : Env) (a b : BExpr) : (BExpr.mkAnd a b).eval ρ = (a.eval ρ && b.eval ρ) := by
+  unfold BExpr.mkAnd
+  split
+  · rename_i h; subst h; simp [BExpr.eval]
+  · rfl
+
 end RjLLVM.Gen.CFG

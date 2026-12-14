@@ -91,7 +91,14 @@ theorem evalP_guardV (ρ : Env) (g : BExpr) (e old : CExpr) :
   unfold guardV
   split
   · rename_i h; subst h; rfl
-  · rw [CExpr.evalP_mkIte]; rfl
+  · rw [CExpr.evalP_mkIte]
+    simp only [CExpr.evalP]
+    split
+    · rename_i hg
+      exact CExpr.evalP_prune g e (fun x hx => by simp [hx]) (fun x hx => by simp [hx]) hg
+    · rename_i hg
+      exact CExpr.evalP_prune (.not g) old (fun x hx => by simp [BExpr.atoms] at hx; simp [hx])
+        (fun x hx => by simp [hx]) (by simpa [BExpr.eval] using hg)
 
 theorem execOf_getLsbD_hi (t : WaveState cfg) {l : Nat} (hl : 32 ≤ l) :
     (execOf t).getLsbD l = false := by
@@ -784,8 +791,8 @@ theorem run_inert {t : WaveState cfg} {Mt : Bytes} : ∀ (Q : List CI) {A A' : C
             · cases h1
               refine ⟨⟨fun l hl => ?_, hR.wm, hR.sg, hR.sm, hR.vg, hR.mem0, hR.mem1⟩,
                 fun l hl => ?_⟩
-              · simp only [BExpr.eval, hR.exec l hl, hoff l hl, Bool.false_and]
-              · simp only [BExpr.eval, hoff l hl, Bool.false_and]
+              · simp only [BExpr.eval_mkAnd, hR.exec l hl, hoff l hl, Bool.false_and]
+              · simp only [BExpr.eval_mkAnd, hoff l hl, Bool.false_and]
             · cases h1
           | _ => simp [CI.inert] at hQ
         | _ => simp [CI.inert] at hQ
@@ -814,7 +821,7 @@ theorem stepXE_sound {n : Nat} {x : XK} {A A' : CState} {k : Nat} {P : List CI}
       simp only [XK.W]
       rw [execOf_wCmpxF, BitVec.getLsbD_setWidth, getLsbD_cmpMask, setWidth_getLsbD hl,
         hR.exec l hl, srcL_eval hR ha hl, srcL_eval hR hc hl]
-      simp [BExpr.eval, CmpP.f, hl, show l < 64 by omega]
+      simp [BExpr.eval_mkAnd, BExpr.eval, CmpP.f, hl, show l < 64 by omega]
     · cases h
   | saven1 D S =>
     simp only [CState.step] at h
