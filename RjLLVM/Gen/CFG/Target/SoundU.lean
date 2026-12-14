@@ -4,7 +4,7 @@ import RjLLVM.Gen.CFG.Target.Sound
 /-!
 # Control flow, target side: uniform branches and loops are sound
 
-`CRelU ps M s0 A t Mt`: `CRel`, the path condition `A.pc` holds on every lane, and the abstract
+`CRelU ps M s0 E A t Mt`: `CRel`, the path condition `A.pc` holds on every lane, and the abstract
 SCC (when known) is the machine's SCC on every lane.
 
 * `crelU_merge_left`, `crelU_merge_right`: a wave that meets one of two states whose path
@@ -20,6 +20,7 @@ SCC (when known) is the machine's SCC on every lane.
 -/
 
 set_option maxRecDepth 100000
+set_option linter.unusedSectionVars false
 
 namespace RjLLVM.Gen.CFG.Target
 
@@ -37,14 +38,15 @@ local notation "cfg" => @WaveConfig.gfx1250R RjLLVM.ISA.fillRegs
 variable {inp : Inputs}
 
 /-- The relation with the path condition and SCC. -/
-structure CRelU (ps : List Param) (M : Bytes) (s0 : WaveState cfg) (A : CState)
+structure CRelU (ps : List Param) (M : Bytes) (s0 : WaveState cfg) (E : Nat → Env) (A : CState)
     (t : WaveState cfg) (Mt : Bytes) : Prop where
-  rel : CRel ps M s0 A t Mt
-  pc : ∀ l < 32, A.pc.eval (tgtEnv ps M s0 l) = true
-  scc : ∀ x, A.scc = some x → ∀ l < 32, sccOf t = x.eval (tgtEnv ps M s0 l)
+  rel : CRel ps M s0 E A t Mt
+  pc : ∀ l < 32, A.pc.eval (E l) = true
+  scc : ∀ x, A.scc = some x → ∀ l < 32, sccOf t = x.eval (E l)
 
 section
-variable {ps : List Param} {M : Bytes} {s0 : WaveState cfg}
+variable {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {E : Nat → Env}
+  [hE : EnvOkC ps M s0 E]
 
 /-! ## Joins -/
 
@@ -67,14 +69,14 @@ theorem merge_le {A B C : CState} (h : A.merge B = some C) : CLe A C ∧ CLe B C
 /-- The join, on a wave that meets the state selected by `A.pc` (`q`), and the out of `X`. -/
 theorem crelU_merge {A B C X : CState} {t : WaveState cfg} {Mt : Bytes} (h : A.merge B = some C)
     (q : Bool) (hX : X = if q then A else B)
-    (hq : ∀ l < 32, A.pc.eval (tgtEnv ps M s0 l) = q) (hR : CRelU ps M s0 X t Mt) :
-    CRelU ps M s0 C t Mt := by
+    (hq : ∀ l < 32, A.pc.eval (E l) = q) (hR : CRelU ps M s0 E X t Mt) :
+    CRelU ps M s0 E C t Mt := by
   unfold CState.merge at h
   split at h
   · rename_i heq
     cases h
     have hsel : ∀ {α : Type} (x y : α), ∀ l < 32,
-        (if A.pc.eval (tgtEnv ps M s0 l) then x else y) = if q then x else y := by
+        (if A.pc.eval (E l) then x else y) = if q then x else y := by
       intro α x y l hl; rw [hq l hl]
     have hXout : X.out = A.out := by subst hX; cases q <;> simp [heq]
     have hR' := hR.rel
@@ -85,7 +87,7 @@ theorem crelU_merge {A B C X : CState} {t : WaveState cfg} {Mt : Bytes} (h : A.m
     · show _ = (BExpr.bite A.pc A.g B.g).eval _
       rw [BExpr.eval_bite, hsel _ _ l hl, hR'.exec l hl, hX]
       cases q <;> rfl
-    · show SVOk ps M s0 (if A.sg j = B.sg j then A.sg j else .unk) _
+    · show SVOkE M s0 E (if A.sg j = B.sg j then A.sg j else .unk) _
       split
       · rename_i he
         have := hR'.sg j hj
@@ -134,12 +136,12 @@ theorem crelU_merge {A B C X : CState} {t : WaveState cfg} {Mt : Bytes} (h : A.m
   · cases h
 
 theorem crelU_merge_left {A B C : CState} {t : WaveState cfg} {Mt : Bytes}
-    (h : A.merge B = some C) (hR : CRelU ps M s0 A t Mt) : CRelU ps M s0 C t Mt :=
+    (h : A.merge B = some C) (hR : CRelU ps M s0 E A t Mt) : CRelU ps M s0 E C t Mt :=
   crelU_merge h true rfl hR.pc hR
 
 theorem crelU_merge_right {A B C : CState} {t : WaveState cfg} {Mt : Bytes}
-    (h : A.merge B = some C) (hx : exclOk A B = true) (hR : CRelU ps M s0 B t Mt) :
-    CRelU ps M s0 C t Mt :=
+    (h : A.merge B = some C) (hx : exclOk A B = true) (hR : CRelU ps M s0 E B t Mt) :
+    CRelU ps M s0 E C t Mt :=
   crelU_merge h false rfl (fun l hl => exclOk_sound hx _ (hR.pc l hl)) hR
 
 end
@@ -151,8 +153,8 @@ theorem mergeAt_spec (k : Nat) : ∀ (pend : List (Nat × CState)) (cur : Option
     mergeAt k cur pend = some (cur', pend') →
     (∀ e ∈ pend', e ∈ pend ∧ e.1 ≠ k) ∧ (∀ e ∈ pend, e.1 ≠ k → e ∈ pend') ∧
     ∀ X, (cur = some X ∨ (k, X) ∈ pend) → ∃ C, cur' = some C ∧ CLe X C ∧
-      ∀ {ps : List Param} {M : Bytes} {s0 t : WaveState cfg} {Mt : Bytes},
-        CRelU ps M s0 X t Mt → CRelU ps M s0 C t Mt
+      ∀ {ps : List Param} {M : Bytes} {s0 t : WaveState cfg} {Mt : Bytes} {E : Nat → Env} [EnvOkC ps M s0 E],
+        CRelU ps M s0 E X t Mt → CRelU ps M s0 E C t Mt
   | [], cur, cur', pend', h => by
     simp only [mergeAt, Option.some.injEq, Prod.mk.injEq] at h
     obtain ⟨rfl, rfl⟩ := h
@@ -412,12 +414,13 @@ theorem stepR_cases {ps : List Param} {Pall : List CI} {k : Nat} {cur : Option C
 /-! ## Branches -/
 
 section
-variable {ps : List Param} {M : Bytes} {s0 : WaveState cfg}
+variable {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {E : Nat → Env}
+  [hE : EnvOkC ps M s0 E]
 
 /-- **A SOPP branch is taken exactly when its abstract condition holds.** -/
 theorem takenC_sound {A : CState} {cls : Nat} {c : BExpr} {t : WaveState cfg} {Mt : Bytes}
-    (h : takenC A cls = some c) (hR : CRelU ps M s0 A t Mt) :
-    ∀ l < 32, brCond cls t = c.eval (tgtEnv ps M s0 l) := by
+    (h : takenC A cls = some c) (hR : CRelU ps M s0 E A t Mt) :
+    ∀ l < 32, brCond cls t = c.eval (E l) := by
   intro l hl
   unfold takenC at h
   split at h
@@ -427,17 +430,17 @@ theorem takenC_sound {A : CState} {cls : Nat} {c : BExpr} {t : WaveState cfg} {M
   · simp only [brCond, hR.scc c h l hl]
   · cases h
 
-theorem crelU_brPostC {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRelU ps M s0 A t Mt)
-    (c : Bool) (n j : Nat) : CRelU ps M s0 A (brPostC c t n j) Mt :=
+theorem crelU_brPostC {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRelU ps M s0 E A t Mt)
+    (c : Bool) (n j : Nat) : CRelU ps M s0 E A (brPostC c t n j) Mt :=
   ⟨crel_keep hR.rel (execOf_brPostC c t n j) (wm_brPostC c t n j)
     (fun _ _ => readCell_brPostC c t n j (by simp) (by simp))
     (fun _ _ => readCell_brPostC c t n j (by simp) (by simp))
     (readCell_brPostC c t n j (by simp) (by simp)), hR.pc,
     fun x hx l hl => by rw [sccOf_brPostC]; exact hR.scc x hx l hl⟩
 
-theorem crelU_withPc {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRelU ps M s0 A t Mt)
-    {p : BExpr} (hp : ∀ l < 32, p.eval (tgtEnv ps M s0 l) = true) :
-    CRelU ps M s0 { A with pc := p } t Mt :=
+theorem crelU_withPc {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRelU ps M s0 E A t Mt)
+    {p : BExpr} (hp : ∀ l < 32, p.eval (E l) = true) :
+    CRelU ps M s0 E { A with pc := p } t Mt :=
   ⟨crel_congr hR.rel rfl rfl rfl rfl rfl rfl, hp, hR.scc⟩
 
 end
@@ -449,17 +452,17 @@ the analysis has the current state or a pending state `X`, a wave and bytes that
 the accesses of the final state allowed, the machine region reaches its exit, where the run
 invariant holds with a wave and bytes that meet the final state. -/
 theorem runF_reach (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M : Bytes}
-    {s0 : WaveState cfg} {b : BitVec 64} {code : Array (BitVec 32)} {L : Layout}
+    {s0 : WaveState cfg} {E : Nat → Env} [EnvOkC ps M s0 E] {b : BitVec 64} {code : Array (BitVec 32)} {L : Layout}
     (hs : code.size < 2 ^ 32) (Pr : Isa.cdna5.State cfg → Prop) {Pall : List CI}
     (hF : CFacts b code 0 Pall) :
     ∀ (fuel k : Nat) (cur : Option CState) (pend : List (Nat × CState)) (Af : CState),
       runF ps Pall fuel k cur pend = some Af → CBnd ps L M s0 Af →
       ∀ (w : Nat) (X : CState) (st : Isa.cdna5.State cfg) (t : WaveState cfg) (Mt : Bytes),
         ((w = k ∧ cur = some X) ∨ (w, X) ∈ pend) → MInv inp b code {} L st t Mt →
-        t.pc = b + BitVec.ofNat 64 (4 * w) → CRelU ps M s0 X t Mt →
+        t.pc = b + BitVec.ofNat 64 (4 * w) → CRelU ps M s0 E X t Mt →
         ∃ u v Mv, Reach ((mregion b code.size Pr).sys (mmachine cfg Table.forms5 inp))
             ((mregion b code.size Pr).exitTest (mmachine cfg Table.forms5 inp)) st (.exit u) ∧
-          MInv inp b code {} L u v Mv ∧ CRel ps M s0 Af v Mv
+          MInv inp b code {} L u v Mv ∧ CRel ps M s0 E Af v Mv
   | 0, _, _, _, _, h, _, _, _, _, _, _, _, _, _, _ => by simp [runF] at h
   | fuel + 1, k, cur, pend, Af, h, hB, w, X, st, t, Mt, hpos, hJ, hpc, hR => by
     simp only [runF] at h
@@ -503,7 +506,7 @@ theorem runF_reach (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M : By
               ((runF_le fuel _ _ _ h).1 _ rfl))
           obtain ⟨u, t', Mt', h1, hk, hJ', hpc', hR', hscc⟩ :=
             item_sound hrel hI hnb hst hJ hpc hRA.rel hB''
-          have hRU : CRelU ps M s0
+          have hRU : CRelU ps M s0 E
               { A'' with pc := A.pc, scc := if i.keepsScc then A''.scc else none } t' Mt' := by
             refine ⟨crel_congr hR' rfl rfl rfl rfl rfl rfl, hRA.pc, fun x hx l hl => ?_⟩
             simp only at hx
@@ -522,10 +525,10 @@ theorem runF_reach (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M : By
               {w2 : Nat} {Y : CState}, runF ps Pall fuel k2 cur2 pend2 = some Af →
               ((w2 = k2 ∧ cur2 = some Y) ∨ (w2, Y) ∈ pend2) →
               (brPostC (brCond cls t) t n j).pc = b + BitVec.ofNat 64 (4 * w2) →
-              CRelU ps M s0 Y (brPostC (brCond cls t) t n j) Mt →
+              CRelU ps M s0 E Y (brPostC (brCond cls t) t n j) Mt →
               ∃ u v Mv, Reach ((mregion b code.size Pr).sys (mmachine cfg Table.forms5 inp))
                   ((mregion b code.size Pr).exitTest (mmachine cfg Table.forms5 inp)) st
-                  (.exit u) ∧ MInv inp b code {} L u v Mv ∧ CRel ps M s0 Af v Mv := by
+                  (.exit u) ∧ MInv inp b code {} L u v Mv ∧ CRel ps M s0 E Af v Mv := by
             intro k2 cur2 pend2 w2 Y hr hp hpc2 hRY
             obtain ⟨v, w', Mw, hv, hJv, hRv⟩ := runF_reach hrel hs Pr hF fuel _ _ _ Af hr hB _ _ u
               _ Mt hp hJ' hpc2 hRY

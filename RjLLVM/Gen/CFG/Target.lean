@@ -63,7 +63,7 @@ theorem cfTgtAnalyze_spec {ps : List Param} {body : Array (BitVec 32)} {r : CTgt
 theorem crel_init (ps : List Param) (M : Bytes) {s0 : WaveState cfg}
     (hv : ∀ l < 32, s0.readCell (.vgpr 0 l) = BitVec.ofNat 32 l)
     (hex : ∀ l < 32, (execOf s0).getLsbD l = true) (hr : Ready s0) :
-    CRel ps M s0 CState.init s0 M := by
+    CRel ps M s0 (tgtEnv ps M s0) CState.init s0 M := by
   refine ⟨fun l hl => ?_, fun l hl => hr.wm l (hex l hl), fun j _ => ?_, fun j _ b hb => ?_,
     fun r l hl v hv' => ?_, fun _ => rfl, (fun p e h => by cases h),
     fun b hb => by cases hb⟩
@@ -73,7 +73,7 @@ theorem crel_init (ps : List Param) (M : Bytes) {s0 : WaveState cfg}
     · subst h0; rfl
     · by_cases h1 : j = 1
       · subst h1; rfl
-      · simp only [h0, h1, ↓reduceIte, SVOk]
+      · simp only [h0, h1, ↓reduceIte, SVOkE]
   · simp [CState.init] at hb
   · simp only [CState.init] at hv'
     by_cases h0 : r = 0
@@ -112,7 +112,7 @@ theorem cf_body_reach (hrel : ∀ k, inp.releases k = []) {ps : List Param}
   obtain ⟨u, w, Mt, hu, hJu, hR⟩ : ∃ u w Mt,
       Reach ((mregion b body.size Pr).sys (mmachine cfg Table.forms5 inp))
         ((mregion b body.size Pr).exitTest (mmachine cfg Table.forms5 inp)) st (.exit u) ∧
-      MInv inp b body {} L u w Mt ∧ CRel ps M s0 A w Mt := by
+      MInv inp b body {} L u w Mt ∧ CRel ps M s0 (tgtEnv ps M s0) A w Mt := by
     unfold runAll at hA
     split at hA
     · rename_i A0 h0
