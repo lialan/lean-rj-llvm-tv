@@ -5,10 +5,12 @@ import RjLLVM.Fill.Code
 import RjLLVM.Gen.CFG.Cond
 import RjLLVM.Gen.CFG.Examples
 import RjLLVM.Gen.CFG.ExamplesU
+import RjLLVM.Gen.CFG.Fold
 import RjLLVM.Gen.CFG.Source
 import RjLLVM.Gen.CFG.Source.Analyze
 import RjLLVM.Gen.CFG.Source.Entry
 import RjLLVM.Gen.CFG.Source.Examples
+import RjLLVM.Gen.CFG.Source.Loop
 import RjLLVM.Gen.CFG.Source.Spec
 import RjLLVM.Gen.CFG.Source.Steps
 import RjLLVM.Gen.CFG.Source.Walk
