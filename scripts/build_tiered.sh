@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+#
+# Build the library in memory tiers. `LEAN_NUM_THREADS` limits both the threads of one `lean`
+# process and the number of modules that lake builds at the same time, so one value cannot suit
+# every module:
+#
+#   heavy   the ELF-parse checks (`*/Parse.lean`): 42-63 GB each. Built RJTV_MEM_GB / 64 at a
+#           time.
+#   medium  the body-fact and instance modules (`Gen/Target/Examples`, `Refinement/Examples`,
+#           the generated `Tgt` modules): up to 25 GB each. Built RJTV_MEM_GB / 26 at a time.
+#   rest    every other module: below 4 GB each. Built with RJTV_THREADS (default 50).
+#
+# RJTV_MEM_GB is the memory that the build may use. The default is MemAvailable. On the CI
+# runner, set it below the MemoryMax of the runner service.
+#
+# Usage: scripts/build_tiered.sh [extra lake targets...]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+avail=$(awk '/MemAvailable/ { print int($2 / 1048576) }' /proc/meminfo)
+mem=${RJTV_MEM_GB:-$avail}
+threads=${RJTV_THREADS:-50}
+heavy_jobs=$(( mem / 64 )); (( heavy_jobs >= 1 )) || heavy_jobs=1
+medium_jobs=$(( mem / 26 )); (( medium_jobs >= 1 )) || medium_jobs=1
+
+mods() { sed 's/\.lean$//; s#/#.#g' | sort; }
+heavy=$(find RjLLVM -name Parse.lean | mods)
+medium=$( { echo RjLLVM/Gen/Target/Examples.lean; echo RjLLVM/Refinement/Examples.lean;
+            find RjLLVM/Gen/Kernels -name Tgt.lean; } | mods)
+
+stamp() { date +%s; }
+t0=$(stamp)
+echo "build_tiered: memory ${mem} GB; heavy ${heavy_jobs} at a time, medium ${medium_jobs}," \
+  "rest ${threads} threads"
+# shellcheck disable=SC2086
+LEAN_NUM_THREADS=$heavy_jobs lake build $heavy
+t1=$(stamp)
+# shellcheck disable=SC2086
+LEAN_NUM_THREADS=$medium_jobs lake build $medium
+t2=$(stamp)
+LEAN_NUM_THREADS=$threads lake build "$@"
+t3=$(stamp)
+echo "build_tiered: heavy $((t1 - t0)) s, medium $((t2 - t1)) s, rest $((t3 - t2)) s," \
+  "total $((t3 - t0)) s"
