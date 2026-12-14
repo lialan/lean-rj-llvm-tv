@@ -60,6 +60,19 @@ def wrongContract : ContractDesc :=
 theorem fill_accesses : srcAccesses fill_i32_def fill_i32_spec = some [⟨0, .write⟩] := by
   decide +kernel
 
+/-- The control-flow analysis also accepts `fill_i32` (one leaf, no condition). -/
+theorem fill_cf_src : RjLLVM.Gen.CFG.cfSrcAnalyze fill_i32_def fill_i32_dl =
+    some ⟨[.ptr, .i32], 0, .leaf (.arg 1)⟩ := by
+  decide +kernel
+
+theorem fill_cf_accesses : RjLLVM.Gen.CFG.cfSrcAccesses fill_i32_def ⟨[.ptr, .i32], 0, .leaf (.arg 1)⟩ =
+    some [⟨0, .write⟩] := by
+  decide +kernel
+
+/-- The analysis with obligations accepts `fill_i32` with no obligation. -/
+theorem fill_src_x : srcAnalyzeX fill_i32_def fill_i32_dl = some (fill_i32_spec, []) := by
+  decide +kernel
+
 /-- The contract descriptor is the canonical one of the source: a wrong permission has no
 proof, in any profile. -/
 theorem fill_wrong_access {code : Array (BitVec 32)} {p : Profile} {m : ModelVersion} :
@@ -75,8 +88,36 @@ theorem fill_wrong_access {code : Array (BitVec 32)} {p : Profile} {m : ModelVer
     cases ha
     revert hc
     decide +kernel
-  rintro ⟨-, h⟩
-  cases p <;> obtain ⟨sp, hb, -⟩ := h <;> exact key sp hb
+  have keyCF : ∀ sp,
+      ¬ BoundCF ⟨fill_i32_src, fill_i32_def, fill_i32_dl, AsmExamples.fill_i32_top⟩ "fill_i32"
+        wrongContract sp := by
+    rintro sp ⟨hs, accs, ha, hc⟩
+    rw [fill_cf_src] at hs
+    cases hs
+    rw [fill_cf_accesses] at ha
+    cases ha
+    revert hc
+    decide +kernel
+  have keyObl : ∀ sp obls,
+      ¬ BoundObl ⟨fill_i32_src, fill_i32_def, fill_i32_dl, AsmExamples.fill_i32_top⟩ "fill_i32"
+        wrongContract sp obls := by
+    rintro sp obls ⟨hs, accs, ha, hc⟩
+    rw [fill_src_x] at hs
+    cases hs
+    rw [fill_accesses] at ha
+    cases ha
+    revert hc
+    decide +kernel
+  rintro ⟨-, h | h | h⟩
+  · cases p <;> obtain ⟨sp, hb, -⟩ := h <;> exact key sp hb
+  · cases p
+    · exact h.elim
+    · obtain ⟨sp, hb, -⟩ := h; exact keyCF sp hb
+    · exact h.elim
+  · cases p
+    · exact h.elim
+    · obtain ⟨sp, obls, hb, -⟩ := h; exact keyObl sp obls hb
+    · obtain ⟨sp, obls, hb, -⟩ := h; exact keyObl sp obls hb
 
 /-- Words that are not of the form `ewText body` (no common prologue) have no proof, in any
 profile. -/
@@ -90,15 +131,31 @@ theorem no_prologue_no_proof {src : Source} {e : String} {c : ContractDesc} {p :
       omega
     simp only [h2, List.size_toArray, List.length_cons, List.length_nil] at h1
     omega
-  rintro ⟨-, h⟩
-  cases p with
-  | legacySync => obtain ⟨sp, -, body, hcode, -⟩ := h; exact key body hcode
-  | checkedSync => obtain ⟨sp, -, -, body, hcode, -⟩ := h; exact key body hcode
-  | checkedAsync => obtain ⟨sp, -, -, body, hcode, -⟩ := h; exact key body hcode
+  rintro ⟨-, h | h | h⟩
+  · cases p with
+    | legacySync => obtain ⟨sp, -, body, hcode, -⟩ := h; exact key body hcode
+    | checkedSync => obtain ⟨sp, -, -, body, hcode, -⟩ := h; exact key body hcode
+    | checkedAsync => obtain ⟨sp, -, -, body, hcode, -⟩ := h; exact key body hcode
+  · cases p with
+    | legacySync => exact h.elim
+    | checkedSync => obtain ⟨sp, -, -, body, hcode, -⟩ := h; exact key body hcode
+    | checkedAsync => exact h.elim
+  · cases p with
+    | legacySync => exact h.elim
+    | checkedSync => obtain ⟨sp, -, -, -, body, hcode, -⟩ := h; exact key body hcode
+    | checkedAsync => obtain ⟨sp, -, -, -, body, hcode, -⟩ := h; exact key body hcode
 
-/-- The claim version of this checkout (`RjLLVM.Strict.claimVersion`): 3, the assembly path
-with `ModuleEnv` and the full module `ewFullAt`. -/
-theorem claim_version : ModelVersion.current.claim = 3 := rfl
+/-- The claim version of this checkout (`RjLLVM.Strict.claimVersion`): 4, the assembly path
+with three kernel classes (`AsmClaimEW`, `AsmClaimCF`, `AsmClaimObl`). -/
+theorem claim_version : ModelVersion.current.claim = 4 := rfl
+
+/-- A certificate type of claim version 3 has no proof. -/
+theorem no_claim_3 {src : Source} {code : Array (BitVec 32)} {e : String} {c : ContractDesc}
+    {p : Profile} : ¬ StrictAsm src code e c p { ModelVersion.current with claim := 3 } := by
+  intro h
+  have := congrArg ModelVersion.claim h.model_current
+  revert this
+  decide +kernel
 
 /-- A certificate type of claim version 2 has no proof. -/
 theorem no_old_claim {src : Source} {code : Array (BitVec 32)} {e : String} {c : ContractDesc}
@@ -117,13 +174,19 @@ theorem fill_module :
 /-- The `checked-sync` registry theorem of `fill_i32`, against the full module of its source
 with the module's own tables and layout. -/
 theorem fill_sync_module :
-    ∃ sp mem fns decls,
+    ∃ (sp : EWSpec) (C : RjLLVM.Refinement.TV3.EWIn → Prop) (mem : LeanNanoLlvm.Semantics.MemoryState)
+      (fns : LeanNanoLlvm.AssocMap LeanNanoLlvm.AST.FunctionId LeanNanoLlvm.AST.Definition)
+      (decls : LeanNanoLlvm.AssocMap LeanNanoLlvm.AST.FunctionId LeanNanoLlvm.AST.Declaration),
       ∃ ht : ModuleTables ⟨fill_i32_src, fill_i32_def, fill_i32_dl, AsmExamples.fill_i32_top⟩
         "fill_i32" mem fns decls,
-      ∃ hout : isPtrAt sp.params sp.out = true, ∃ body,
-        AsmExamples.FillI32.code = ewText body ∧ EntrySat AsmExamples.FillI32.code sp ∧
-        ∀ eb init, EntryOn AsmExamples.FillI32.code sp eb init →
-          AsmSync fill_i32_def fill_i32_dl sp body eb init
+      ∃ hout : isPtrAt sp.params sp.out = true, (∀ i, C i → RjLLVM.Refinement.TV3.ewC sp i) ∧
+        ∃ body, AsmExamples.FillI32.code = ewText body ∧ EntrySat AsmExamples.FillI32.code sp ∧
+        ∀ eb init, EntryOnC C AsmExamples.FillI32.code sp eb init → ∃ hsat : ∃ i, C i,
+          RjLLVM.Refinement.Strict (RjLLVM.Refinement.TV3.contractOf C hsat)
+            (RjLLVM.Refinement.TV3.ewFullAt fns decls fill_i32_def fill_i32_dl sp init
+              (RjLLVM.Refinement.TV3.moduleLayout mem ht.wf ht.inacc hout))
+            (RjLLVM.Refinement.TV3.ewTgtAt init) ∧
+          ClassSync fill_i32_def fill_i32_dl sp C init
             (RjLLVM.Refinement.TV3.ewFullAt fns decls fill_i32_def fill_i32_dl sp init
               (RjLLVM.Refinement.TV3.moduleLayout mem ht.wf ht.inacc hout)) :=
   StrictAsm.checkedSync_module AsmExamples.FillI32.sync
@@ -131,13 +194,15 @@ theorem fill_sync_module :
 /-- The `checked-async` registry theorem of `add3_i32` (`-O3`), against the full module of its
 source with the module's own tables and layout. -/
 theorem add3_async_module :
-    ∃ sp mem fns decls,
+    ∃ (sp : EWSpec) (C : RjLLVM.Refinement.TV3.EWIn → Prop) (mem : LeanNanoLlvm.Semantics.MemoryState)
+      (fns : LeanNanoLlvm.AssocMap LeanNanoLlvm.AST.FunctionId LeanNanoLlvm.AST.Definition)
+      (decls : LeanNanoLlvm.AssocMap LeanNanoLlvm.AST.FunctionId LeanNanoLlvm.AST.Declaration),
       ∃ ht : ModuleTables ⟨add3_i32_src, add3_i32_def, add3_i32_dl, AsmExamples.add3_i32_top⟩
         "add3_i32" mem fns decls,
-      ∃ hout : isPtrAt sp.params sp.out = true, ∃ body,
-        AsmExamples.Add3I32.code = ewText body ∧ EntrySat AsmExamples.Add3I32.code sp ∧
-        ∀ eb init, EntryOn AsmExamples.Add3I32.code sp eb init → ∃ P k0,
-          RjLLVM.Refinement.Async.EWCheckedAsyncAt add3_i32_def add3_i32_dl sp body eb init
+      ∃ hout : isPtrAt sp.params sp.out = true, (∀ i, C i → RjLLVM.Refinement.TV3.ewC sp i) ∧
+        ∃ body, AsmExamples.Add3I32.code = ewText body ∧ EntrySat AsmExamples.Add3I32.code sp ∧
+        ∀ eb init, EntryOnC C AsmExamples.Add3I32.code sp eb init → ∃ P k0,
+          ClassAsyncAt add3_i32_def add3_i32_dl sp C (oblOW sp) body init
             (RjLLVM.Refinement.TV3.ewFullAt fns decls add3_i32_def add3_i32_dl sp init
               (RjLLVM.Refinement.TV3.moduleLayout mem ht.wf ht.inacc hout)) P k0 :=
   StrictAsm.checkedAsync_module AsmExamples.Add3I32.async

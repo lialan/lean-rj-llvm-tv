@@ -138,7 +138,7 @@ structure AsmAsyncEvidence (D dl sp body eb init) : Prop where
   full : ∀ fns decls, (envOk : envOk fns decls = true) → ∀ Lf, (layoutsWf : LayoutsWf sp Lf) →
     ∃ P k0, Async.EWCheckedAsyncAt D dl sp body eb init (ewFullAt fns decls D dl sp init Lf) P k0
 
-def AsmClaim (src : Source) (code : Array (BitVec 32)) (entry : String) (c : ContractDesc) :
+def AsmClaimEW (src : Source) (code : Array (BitVec 32)) (entry : String) (c : ContractDesc) :
     Profile → Prop
   | .legacySync => ∃ sp, Bound src entry c sp ∧ ∃ body, code = ewText body ∧
       EntrySat code sp ∧ EWTV3E src.defn src.dl sp body
@@ -150,11 +150,47 @@ def AsmClaim (src : Source) (code : Array (BitVec 32)) (entry : String) (c : Con
         AsmSyncEvidence src.defn src.dl sp body eb init ∧
           AsmAsyncEvidence src.defn src.dl sp body eb init
 
+-- claim version 4: three kernel classes (RjLLVM/Refinement/StrictClass.lean)
+def AsmClaim (src : Source) (code : Array (BitVec 32)) (entry : String) (c : ContractDesc)
+    (p : Profile) : Prop :=
+  AsmClaimEW src code entry c p ∨ AsmClaimCF src code entry c p ∨ AsmClaimObl src code entry c p
+
 structure StrictAsm (src : Source) (code : Array (BitVec 32)) (entry : String)
     (contract : ContractDesc) (profile : Profile) (model : ModelVersion) : Prop where
   model_current : model = ModelVersion.current
   claim : AsmClaim src code entry contract profile
 ```
+
+### The kernel classes (claim version 4)
+
+`AsmClaim` is the disjunction of the claims of three kernel classes. The checked module
+(`RjLLVM.CheckedModule.check`) gives the class of a kernel: the first analysis that accepts the
+definition (`docs/support.md`, "Kernel classes of `rjtv prove`").
+
+* `AsmClaimEW`: the straight-line class (`srcAnalyze`); the claim of each profile is described
+  in the next section. Constructors `StrictAsm.sync_of_checks`, `async_of_checks`.
+* `AsmClaimObl`: the class with definedness obligations (`srcAnalyzeX defn dl = some (sp, obls)`,
+  `obls ≠ []`). `BoundObl` requires the contract descriptor to be `ContractDesc.ofSpecX`: the
+  canonical descriptor of `sp` with `pre := obls`. The contract of the class is `oblC sp obls`
+  (the launch contract and `OblsHold obls`, every obligation in every work-item), and the
+  certificate checks `oblsSatB obls = true`, so the contract has an input
+  (`ClassSync.contract_sat`). `checkedSync`: `ClassEvidence` and the per-instruction access trace
+  `OblAccess`; `checkedAsync`: also `ClassAsyncEvidence`. `legacySync`: `False`. Constructors
+  `StrictAsm.obl_sync_of_checks`, `obl_async_of_checks` (the checks of
+  `RjLLVM.Gen.SeqTV.ew_seq_tv` and `sat : oblsSatB obls = true`).
+* `AsmClaimCF`: the control-flow class (`cfSrcAnalyze`, `cfTgtAnalyze` with the per-item facts
+  `CFacts`, `joinOk`). `BoundCF` requires the descriptor of `cfSrcAccesses`. `checkedSync`:
+  `ClassEvidence` against the projected source and the full module `ewFullAt` on the launch
+  contract `cfC sp`. `checkedAsync` and `legacySync`: `False` (`AsmClaimCF.not_async`): there is
+  no level-2 claim, because the timing model of level 2 (`RjLLVM.Timing.Async`, `asyncOkB`) is
+  about a straight-line instruction list (`List TI`), and the body of the class has
+  `s_cbranch_execz` and EXEC masks (`List CI`). `rjtv prove --profile checked-async` gives
+  UNKNOWN (`openObligation`, "no level-2 claim") for the class, before any Lean run.
+  Constructor `StrictAsm.cf_sync_of_checks`.
+
+`StrictAsm.checkedSync_module` and `StrictAsm.checkedAsync_module` give the end-to-end statement
+of every class against the full module of its source. A certificate type of claim version 3 has
+no proof (`RjLLVMTest/StrictAsm.lean`, `no_claim_3`).
 
 ### The full module
 
@@ -180,7 +216,7 @@ of a code object.) `ewFullAt_fidelity` proves
 `full_source_defined` and `seqRunE_detPath`); `ewFullAt_equiv`: the two behaviours are equal on
 the contract.
 
-### The claim of each profile
+### The claim of each profile (straight-line class)
 
 So the claim of `checked-sync` is `ModuleEnv src entry` and, for every input of the contract and
 every machine state that meets the entry assumption for the words (a family `init` of states,
@@ -229,9 +265,9 @@ The indices:
 | `src` | `ll_source% userSource "K"`: the user's text, and the definition, the DataLayout and the parsed module (`TopLevel`) that the parser of lean-nano-llvm gives for it. `ll_source%` runs the source gate (`RjLLVM.SourceGate`) and the checked module (`RjLLVM.CheckedModule.check`) at elaboration time and stops with an error if either rejects the text. |
 | `code` | the instruction words (`userCode`), word for word the words of `kernel.s` (assembled) or of the kernel symbol of `kernel.hsaco`. |
 | `entry` | the kernel symbol. |
-| `contract` | `ContractDesc`: the kernel name and, for each parameter, its kind and access permission, read from the user's contract JSON. `Bound` requires it to be the canonical descriptor of the source. The fixed part of the contract (gfx1250, mi455x, one wave32, 128-byte buffers, no overlap) is `EWLaunchContract`. |
+| `contract` | `ContractDesc`: the kernel name and, for each parameter, its kind and access permission, read from the user's contract JSON, and `pre`, the definedness obligations of the class with obligations (the contract's field `pre`, next table; `[]` for the other classes). `Bound` (`BoundObl`, `BoundCF`) requires it to be the canonical descriptor of the source. The fixed part of the contract (gfx1250, mi455x, one wave32, 128-byte buffers, no overlap) is `EWLaunchContract`. |
 | `profile` | `.checkedSync` or `.checkedAsync` (next section). `.legacySync` exists in the type; `rjtv prove` does not issue it. |
-| `model` | `ModelVersion`: the version of the claim (`claim`, `RjLLVM.Strict.claimVersion`; 3 since `StrictAsm` has `ModuleEnv` and the full module `ewFullAt`), the timing table version, the ids of its assumptions, the environment assumptions, the Lean toolchain and the dependency pins. It must be `ModelVersion.current`, so a certificate of another model or of an older claim does not check. |
+| `model` | `ModelVersion`: the version of the claim (`claim`, `RjLLVM.Strict.claimVersion`; 3 since `StrictAsm` has `ModuleEnv` and the full module `ewFullAt`, 4 since `AsmClaim` has the three kernel classes and `ContractDesc` the precondition `pre`), the timing table version, the ids of its assumptions, the environment assumptions, the Lean toolchain and the dependency pins. It must be `ModelVersion.current`, so a certificate of another model or of an older claim does not check. |
 
 The constructors `StrictAsm.legacy_of_checks`, `sync_of_checks` and `async_of_checks` take the
 per-kernel checks (the source analysis, the body analysis and its per-instruction facts, the
@@ -276,9 +312,33 @@ wrong VERIFIED: the theorems the kernel checks (`ew_tv3_entry`, `EWCheckedSyncAt
 `ew_checked_async_at`, `TV3At.log_permitted`) are proved once for every kernel of the class, and
 their premises are facts about the source text and the words that the kernel evaluates.
 
+## Obligations in the contract
+
+For a kernel of the class with obligations, `rjtv contract` writes the obligations in the field
+`pre` of the contract JSON, one entry per obligation, in the order of `srcAnalyzeX`:
+
+```json
+"pre": [
+  { "text": "add nsw of b[l] and a[l] is not poison in every work-item l (no signed overflow)",
+    "lean": "(.bin (.add false true) (.buf 2) (.buf 1))" }
+]
+```
+
+`text` is for a person (the parameter names of the source; `l` is the work-item ID). `lean` is
+the obligation as a term of type `RjLLVM.Gen.Source.Obl` (`RjLLVMCli.Obl`, `Obl.toLean`); `rjtv`
+reads back only the canonical text that it prints (other text: INVALID INPUT `malformed`). A
+kernel without obligations has no field `pre` (or `[]`). `rjtv prove` requires the contract to
+state exactly the canonical obligations of the source, in order: an obligation dropped, added or
+changed gives INVALID INPUT (`mismatch`, "the definedness obligations of the source …"). The
+obligations go into the `ContractDesc` literal of the certificate type (`pre := [...]`), and
+`result.json` shows them in `contract.pre` and in the claim text; `kernel_class` names the
+class (`straight`, `obligations`, `controlFlow`). An obligation is never dropped. If `oblsSatB`
+fails (no input satisfies the obligations), the verdict is UNKNOWN (`openObligation`) with the
+reason.
+
 ## Generated certificates
 
-For a kernel of the elementwise class (`docs/support.md`, "Generated certificates"), `rjtv prove`
+For a kernel of the straight-line class (`docs/support.md`, "Generated certificates"), `rjtv prove`
 writes and builds these modules under `--out`. There is no ELF module (no `Hsaco`, `Parse`,
 `Note` or `Launch`).
 
@@ -306,6 +366,18 @@ The `.olean` files go to `--out/build`. The order of the steps:
 5. After a failure in step 2, 3 or 4, with `--target`, `rjdiff` runs on the code object
    (`Counterexamples`). With `--asm` there is no code object to run: the verdict stays UNKNOWN.
 6. `lean` builds the five modules in order, then checks `Cert.lean`.
+
+The other classes have the same five modules, with these contents:
+
+| Module | Class with obligations | Control-flow class |
+|---|---|---|
+| `Src` | `srcAnalyzeX defn dl = some (spec, obls)` (`RjLLVMCli.srcOblText`) | `cfSrcAnalyze defn dl = some spec`, `spec : CFSpec` printed as Lean (`RjLLVMCli.srcCFText`, `RjLLVMCli/CFG.lean`) |
+| `Tgt` | as for the straight-line class | `cfTgtAnalyze params body = some result` (`CTgtResult`), `∀ b, CFacts b body 0 result.prog` (`cfg_facts`) (`tgtCFText`) |
+| `Join` | the join checks of `ew_seq_tv`, `code = ewText body`, the size bounds, `sat : oblsSatB obls = true` by `decide +kernel` (`joinOblText`) | `joinOk spec.val result.val = true`, the output, the bounds, `code = ewText body`, the size bounds (`joinCFText`) |
+| `Strict` | `StrictAsm.obl_sync_of_checks` / `obl_async_of_checks`; the descriptor has `pre := obls` (`strictAsmTextOf`) | `StrictAsm.cf_sync_of_checks` (checked-sync only) |
+
+The ELF path (no `--asm`, no `--target`) generates only the straight-line class; the other
+classes give UNKNOWN ("use --asm or --target").
 
 Resources (`xorsub_i32`, 28 words, measured on the assembly path): `checked-sync` about 64 s and
 5.8 GB peak; the strict replay the same. The ELF path took about 4 minutes and 25 GB.

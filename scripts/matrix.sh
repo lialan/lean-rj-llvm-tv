@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: MIT
 # The regression matrix of the certificate tool (plan §5.2, PR 07; docs/matrix.md).
 #
-# For each of the six fixtures (fill_i32, add3_i32, add3_i32_O0, xorsub_i32, shlor_i32, madd_i32)
-# and each profile that `rjtv prove` issues (checked-sync, checked-async) it runs `rjtv prove` on
+# For each fixture (the straight-line fixtures fill_i32, add3_i32, add3_i32_O0, xorsub_i32,
+# shlor_i32, madd_i32; the kernel classes of docs/support.md: the control-flow fixtures ifelse_i32,
+# select_i32 and the coverage fixtures add_nsw_i32, relu_i32, abs_i32, shlv_i32, minmax_i32,
+# ordisj_i32, not_i32, lshrc_i32, some of them with definedness obligations) and each profile that `rjtv prove` issues (checked-sync, checked-async) it runs `rjtv prove` on
 # input.ll and the fixture's kernel.s (`--asm`: the certificate is a `StrictAsm` theorem about the
 # instruction words that the pinned llvm-mc gives) and then `rjtv replay --strict` on the
 # certificate; it does the same for input.raw.ll
@@ -15,7 +17,9 @@
 # parse on the assembly path; docs/support.md).
 #
 # A row passes only if prove gives VERIFIED and the strict replay gives the same verdict. Every
-# other verdict (UNKNOWN, unsupported, skipped) counts as not passed. The O0 and O3 rows of
+# other verdict (UNKNOWN, unsupported, skipped) counts as not passed. The checked-async row of a
+# control-flow fixture (ifelse_i32, select_i32) is not a pass: its expected result is UNKNOWN
+# (openObligation, "no level-2 claim"; AsmClaimCF … .checkedAsync is False), before any Lean run. The O0 and O3 rows of
 # add3_i32 are separate proofs, each bound to its own instruction words.
 #
 # Usage: scripts/matrix.sh [--out FILE.md]   (default build/matrix.md; FILE.json is written too)
@@ -57,11 +61,14 @@ timed() { # timed <time file> <log> <cmd...>: run, record wall seconds and peak 
 
 cases="$work/cases.tsv"
 : >"$cases"
-for fx in fill_i32 add3_i32 add3_i32_O0 xorsub_i32 shlor_i32 madd_i32; do
+FIXTURES="fill_i32 add3_i32 add3_i32_O0 xorsub_i32 shlor_i32 madd_i32 ifelse_i32 select_i32
+  add_nsw_i32 relu_i32 abs_i32 shlv_i32 minmax_i32 ordisj_i32 not_i32 lshrc_i32"
+for fx in $FIXTURES; do
   kernel="${fx%_O0}"
   case "$kernel" in
     fill_i32) con=contracts/fill32.json ;;
     add3_i32) con=contracts/add3_32.json ;;
+    ifelse_i32 | select_i32) con="contracts/$kernel.json" ;;
     *)
       con="$work/$kernel.json"
       "$rjtv" contract --source "fixtures/$fx/input.ll" --kernel "$kernel" >"$con" 2>/dev/null ||
@@ -81,7 +88,10 @@ run_case() { # run_case <fx> <kernel> <contract> <input> <profile>: one row of t
   local fx="$1" kernel="$2" con="$3" input="$4" profile="$5"
   local src="fixtures/$fx/$input" tag="$fx.$input.$profile"
   local cert="$work/$tag" pexit rexit rline
-  if [ "$no_proof" = 1 ] && [ "$input" = input.ll ] && [ "$profile" != legacy-sync ]; then
+  local cfa=0
+  case "$fx:$profile" in ifelse_i32:checked-async | select_i32:checked-async) cfa=1 ;; esac
+  if [ "$no_proof" = 1 ] && [ "$input" = input.ll ] && [ "$profile" != legacy-sync ] &&
+    [ "$cfa" = 0 ]; then
     printf '%s\t%s\t%s\t%s\t-\t-\t-\t-\t-\t-\n' "$fx" "$input" "$profile" "SKIPPED" >>"$rows"
     return
   fi
@@ -118,6 +128,7 @@ wait
 echo "matrix: wall $((SECONDS - m_t0)) s"
 
 python3 - "$rows" "$out_md" "$out_json" "$no_proof" "$(git rev-parse HEAD 2>/dev/null)" <<'EOF'
+CF = {"ifelse_i32", "select_i32"}
 import json, sys, datetime
 rows_f, out_md, out_json, no_proof, head = sys.argv[1:6]
 V = {0: "VERIFIED", 1: "COUNTEREXAMPLE", 2: "UNKNOWN", 3: "INVALID INPUT"}
@@ -158,7 +169,13 @@ for line in open(rows_f):
     thm = j.get("library_theorem") or "-"
     passed = pexit == 0 and rexit == 0 and matches and prof_ctor in ty and \
         ty.startswith("StrictAsm ")
-    if inp == "input.ll":
+    cfa = r["fixture"] in CF and prof == "checked-async"
+    r["kernel_class"] = j.get("kernel_class")
+    r["pre"] = len((j.get("contract") or {}).get("pre") or [])
+    if inp == "input.ll" and cfa:
+        # no level-2 claim for the control-flow class: UNKNOWN, never VERIFIED
+        expected = pexit == 2 and reason == "openObligation" and "no level-2" in detail
+    elif inp == "input.ll":
         expected = passed
     else:
         expected = pexit == 2 and reason == "sourceUndefined" and rexit == 2 and matches
@@ -176,13 +193,16 @@ for line in open(rows_f):
              axioms=j.get("axioms"), prove_s=secs(pt), prove_peak_gib=peak(pt),
              replay_s=secs(rt), replay_peak_gib=peak(rt), passed=passed, expected=expected)
     rows.append(r)
-FX = ["fill_i32", "add3_i32", "add3_i32_O0", "xorsub_i32", "shlor_i32", "madd_i32"]
+FX = ["fill_i32", "add3_i32", "add3_i32_O0", "xorsub_i32", "shlor_i32", "madd_i32",
+      "ifelse_i32", "select_i32", "add_nsw_i32", "relu_i32", "abs_i32", "shlv_i32", "minmax_i32",
+      "ordisj_i32", "not_i32", "lshrc_i32"]
 PR = ["checked-sync", "checked-async", "legacy-sync"]
 rows.sort(key=lambda r: (FX.index(r["fixture"]), r["input"], PR.index(r["profile"])))
 npass = sum(r["passed"] for r in rows)
 nexp = sum(r["expected"] for r in rows)
 bad = [r for r in rows if not r["expected"]]
-ll = [r for r in rows if r["input"] == "input.ll" and r["status"] != "REFUSED"]
+ll = [r for r in rows if r["input"] == "input.ll" and r["status"] != "REFUSED"
+      and not (r["fixture"] in CF and r["profile"] == "checked-async")]
 gate = "MET" if all(r["passed"] for r in ll) and not bad else "NOT MET"
 now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 md = []
@@ -195,20 +215,27 @@ md.append("A row passes only if `rjtv prove --profile P` gives VERIFIED with a t
           "result counts as not passed. `input.raw.ll` is opt's raw output with "
           "`amdgpu-no-workitem-id-x`: its expected result is UNKNOWN (sourceUndefined), not a pass. "
           "A `legacy-sync` row checks that prove refuses that profile (INVALID INPUT). "
+          "The checked-async row of a control-flow fixture (`ifelse_i32`, `select_i32`) expects "
+          "UNKNOWN (openObligation): the control-flow class has no level-2 claim. Class: the "
+          "kernel class of `result.json` (`straight`, `obligations` with the number of "
+          "obligations in the contract's `pre`, `controlFlow`). "
           "Hashes are the first 12 hex digits of the sha256. Time in seconds, peak memory in GiB "
           "(the largest process of the run).\n")
-md.append("| Fixture | Input | Profile | prove | replay --strict | Theorem type | source | kernel.s | contract | Cert.lean | prove s / GiB | replay s / GiB | Passed |")
-md.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+md.append("| Fixture | Input | Profile | Class | prove | replay --strict | Theorem type | source | kernel.s | contract | Cert.lean | prove s / GiB | replay s / GiB | Passed |")
+md.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 for r in rows:
     if r["status"] == "REFUSED":
-        md.append(f"| `{r['fixture']}` | {r['input']} | {r['profile']} | {r['prove']} (refused, as "
+        md.append(f"| `{r['fixture']}` | {r['input']} | {r['profile']} | - | {r['prove']} (refused, as "
                   f"expected) | - | - | - | - | - | - | {r['prove_s']} / - | - | "
                   f"{'expected' if r['expected'] else 'NOT expected'} |")
         continue
     if r["status"] == "SKIPPED":
-        md.append(f"| `{r['fixture']}` | {r['input']} | {r['profile']} | SKIPPED (NO_PROOF) | - | - | - | - | - | - | - | - | no |")
+        md.append(f"| `{r['fixture']}` | {r['input']} | {r['profile']} | - | SKIPPED (NO_PROOF) | - | - | - | - | - | - | - | - | no |")
         continue
-    md.append(f"| `{r['fixture']}` | {r['input']} | {r['profile']} | {r['prove']} | {r['replay']} | "
+    kc = r.get("kernel_class") or "-"
+    if kc == "obligations":
+        kc += f" ({r['pre']})"
+    md.append(f"| `{r['fixture']}` | {r['input']} | {r['profile']} | {kc} | {r['prove']} | {r['replay']} | "
               f"`{r['theorem_type']}` | `{r['source_sha256']}` | `{r['target_sha256']}` | "
               f"`{r['contract_sha256']}` | `{r['certificate_sha256']}` | "
               f"{r['prove_s']} / {r['prove_peak_gib']} | {r['replay_s']} / {r['replay_peak_gib']} | "

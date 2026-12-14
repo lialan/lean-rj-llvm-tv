@@ -1,7 +1,5 @@
 -- SPDX-License-Identifier: MIT
-import RjLLVM.Refinement.StrictTV3
-import RjLLVM.Refinement.TgtLog
-import RjLLVM.Gen.Entry
+import RjLLVM.Refinement.StrictClass
 
 /-!
 # `StrictAsm`: the certificate type from LLVM IR to the instruction words
@@ -48,7 +46,27 @@ the buffers: the image of `ewSrcAt D dl sp init`, as `ewFull … F Lf` is the im
 `SourceFidelity (ewC sp) (ewSrcAt D dl sp init).beh (ewFullAt …)` for every `fns decls` with
 `envOk` and every `Lf` with `LayoutsWf`.
 
-## The claim of each profile (`AsmClaim`)
+## The kernel classes (claim version 4)
+
+`AsmClaim src code entry c p` is the claim of one of three kernel classes
+(`RjLLVM.Refinement.StrictClass`, module docstring):
+
+* `AsmClaimEW`: the straight-line class; its claim is described below (claim version 3).
+* `AsmClaimCF`: the control-flow class (`cfSrcAnalyze`, `cfTgtAnalyze`, `joinOk`). Profile
+  `checkedSync` only: `ClassEvidence` (`Strict` against the projected source and the full module
+  `ewFullAt` on the launch contract, termination of every run, the permitted access log, the
+  environment model, the per-work-item theorems, `SourceFidelity` of `ewFullAt`). The claim of
+  `checkedAsync` and `legacySync` is `False`.
+* `AsmClaimObl`: the class with definedness obligations (`srcAnalyzeX`). The obligations are the
+  precondition `c.pre` of the contract descriptor; the contract of the class is `oblC sp obls`
+  (the launch contract and `OblsHold obls`), and it has an input (`ClassSync.contract_sat`).
+  Profiles `checkedSync` (`ClassEvidence` and the per-instruction access trace `OblAccess`) and
+  `checkedAsync` (also `ClassAsyncEvidence`).
+
+`StrictAsm.checkedSync_module` and `StrictAsm.checkedAsync_module` give the end-to-end statement
+of every class against the full module of its source.
+
+## The claim of each profile of the straight-line class (`AsmClaimEW`)
 
 Every profile has `Bound` (the source analysis gives `sp`; the contract is the canonical
 descriptor), `code = ewText body` for some `body`, and `EntrySat`. `checkedSync` and
@@ -96,6 +114,12 @@ join), the contract and model equations, `code = ewText body` and the size bound
 `kernel_rfl`), as `StrictTV3.sync_of_checks` does. They use `ew_tv3_entry`,
 `EWCheckedSyncAt.of_tv3At`, `TV3At.log_permitted`, `ew_checked_async_at` and
 `ewFullAt_fidelity`, the theorems of the ELF path without the launch step.
+
+`StrictAsm.cf_sync_of_checks` takes the checks of `RjLLVM.Gen.CFG.cf_tv` (`cfSrcAnalyze`,
+`cfTgtAnalyze` and `CFacts`, `joinOk`) and the contract descriptor of `cfSrcAccesses`.
+`StrictAsm.obl_sync_of_checks` and `StrictAsm.obl_async_of_checks` take the checks of
+`RjLLVM.Gen.SeqTV.ew_seq_tv` (`srcAnalyzeX`), the satisfiability check `oblsSatB` of the
+obligations, and the contract descriptor `ContractDesc.ofSpecX` with the obligations as `pre`.
 -/
 
 set_option maxRecDepth 100000
@@ -109,6 +133,9 @@ open RjIsa.Verify.AccessLog (key)
 open RjLLVM.Gen RjLLVM.Gen.Target RjLLVM.Gen.Source
 open RjLLVM.Refinement RjLLVM.Refinement.TV3
 open RjLLVM.CheckedModule (envOk)
+open RjLLVM.Gen.CFG (CFSpec cfSrcAnalyze cfSrcAccesses joinOk)
+open RjLLVM.Gen.CFG.Target (CTgtResult cfTgtAnalyze CFacts)
+open RjLLVM.LLVM.Projection (LaneIn)
 
 set_option warn.classDefReducibility false
 attribute [local instance high] RjLLVM.ISA.fillRegs
@@ -116,79 +143,11 @@ attribute [local instance high] RjLLVM.ISA.fillRegs
 set_option hygiene false in
 local notation "cfg" => @WaveConfig.gfx1250R RjLLVM.ISA.fillRegs
 
-/-! ## The entry assumption on the contract -/
-
-/-- The family of entry states `init` (code addresses `eb`) meets the entry assumption for the
-words `code` on every input of the contract of `sp`. -/
-def EntryOn (code : Array (BitVec 32)) (sp : EWSpec) (eb : EWIn → Nat)
-    (init : EWIn → Isa.cdna5.State cfg) : Prop :=
-  ∀ i, ewC sp i → AbiEntry code sp.params i.bases i.bufs i.args (eb i) (init i)
-
-/-- **Non-vacuity**: on every input of the contract, some machine state meets the entry
-assumption for the words `code`. -/
-def EntrySat (code : Array (BitVec 32)) (sp : EWSpec) : Prop :=
-  ∀ i, ewC sp i → ∃ b st, AbiEntry code sp.params i.bases i.bufs i.args b st
-
-/-- `EntrySat` from the size bounds of `abiEntry_sat`. -/
-theorem entrySat_of_bounds {code : Array (BitVec 32)} {sp : EWSpec}
-    (hcs : 4 * code.size + 128 ≤ ewCodeEnd - ewCodeBase) (hks : kargSize sp.params ≤ 4096) :
-    EntrySat code sp :=
-  fun i hi => abiEntry_sat hcs hks hi i.bufs i.args
-
-/-! ## The level-1 content -/
-
-/-- **The level-1 claim at the entry states** (module docstring): `EWCheckedSyncAt` and the
-permitted access log. -/
-structure AsmSync (D : Definition) (dl : DataLayout) (sp : EWSpec) (body : Array (BitVec 32))
-    (eb : EWIn → Nat) (init : EWIn → Isa.cdna5.State cfg) (Full : Beh EWIn (Result TV3.Obs)) :
-    Prop where
-  checked : EWCheckedSyncAt D dl sp body eb init Full
-  log : ∀ i, ewC sp i → ∀ inp : Inputs, NoExternalReleases inp →
-    ∃ v, Reach (mstep cfg Table.forms5 inp) noExit (init i) (.halt v) ∧
-      (∀ o, Reach (mstep cfg Table.forms5 inp) noExit (init i) o → o.Done → o = .halt v) ∧
-      ∃ es : List RjIsa.Mem.Access,
-        v.cu.mem.vm.log = (init i).cu.mem.vm.log ++ es.toArray ∧
-        v.cu.mem.vm.faults = (init i).cu.mem.vm.faults ∧
-        ∀ e ∈ es, EntryPermitted sp.params i.bases sp.out (key e)
-
-/-- **The checked-sync evidence at the entry states** (module docstring): `AsmSync` against the
-projected source, PR 03's per-work-item theorems, the proved `SourceFidelity` of the full
-module `ewFullAt`, `AsmSync` against `ewFullAt fns decls …` for every module table that `envOk`
-accepts and every family of layouts with `LayoutsWf`, and a family of such layouts. -/
-structure AsmSyncEvidence (D : Definition) (dl : DataLayout) (sp : EWSpec)
-    (body : Array (BitVec 32)) (eb : EWIn → Nat) (init : EWIn → Isa.cdna5.State cfg) : Prop where
-  projected : AsmSync D dl sp body eb init (ewSrcAt D dl sp init).beh
-  lane : LaneFidelity D dl sp
-  fidelity : ∀ (fns : AssocMap FunctionId Definition) (decls : AssocMap FunctionId Declaration),
-    (envOk : envOk fns decls = true) → ∀ Lf, (layoutsWf : LayoutsWf sp Lf) →
-      SourceFidelity (ewC sp) (ewSrcAt D dl sp init).beh (ewFullAt fns decls D dl sp init Lf)
-  full : ∀ (fns : AssocMap FunctionId Definition) (decls : AssocMap FunctionId Declaration),
-    (envOk : envOk fns decls = true) → ∀ Lf, (layoutsWf : LayoutsWf sp Lf) →
-      AsmSync D dl sp body eb init (ewFullAt fns decls D dl sp init Lf)
-  layout_exists : ∃ Lf, LayoutsWf sp Lf
-
-/-- **The asynchronous evidence at the entry states**: `EWCheckedAsyncAt` against the projected
-source, and against the full module `ewFullAt fns decls D dl sp init Lf` for every module table
-that `envOk` accepts and every family of layouts with `LayoutsWf`. -/
-structure AsmAsyncEvidence (D : Definition) (dl : DataLayout) (sp : EWSpec)
-    (body : Array (BitVec 32)) (eb : EWIn → Nat) (init : EWIn → Isa.cdna5.State cfg) : Prop where
-  projected : ∃ P k0, Async.EWCheckedAsyncAt D dl sp body eb init (ewSrcAt D dl sp init).beh P k0
-  full : ∀ (fns : AssocMap FunctionId Definition) (decls : AssocMap FunctionId Declaration),
-    (envOk : envOk fns decls = true) → ∀ Lf, (layoutsWf : LayoutsWf sp Lf) →
-      ∃ P k0, Async.EWCheckedAsyncAt D dl sp body eb init (ewFullAt fns decls D dl sp init Lf) P k0
-
-/-- **The claim of each profile** (module docstring). -/
-def AsmClaim (src : Source) (code : Array (BitVec 32)) (entry : String) (c : ContractDesc) :
-    Profile → Prop
-  | .legacySync => ∃ sp, Bound src entry c sp ∧ ∃ body, code = ewText body ∧
-      EntrySat code sp ∧ EWTV3E src.defn src.dl sp body
-  | .checkedSync => ∃ sp, Bound src entry c sp ∧ ModuleEnv src entry ∧
-      ∃ body, code = ewText body ∧ EntrySat code sp ∧ ∀ eb init, EntryOn code sp eb init →
-        AsmSyncEvidence src.defn src.dl sp body eb init
-  | .checkedAsync => ∃ sp, Bound src entry c sp ∧ ModuleEnv src entry ∧
-      ∃ body, code = ewText body ∧ EntrySat code sp ∧ ∀ eb init, EntryOn code sp eb init →
-        AsmSyncEvidence src.defn src.dl sp body eb init ∧
-          AsmAsyncEvidence src.defn src.dl sp body eb init
+/-- **The claim of each profile** (module docstring): the claim of one of the three kernel
+classes (`AsmClaimEW`, `AsmClaimCF`, `AsmClaimObl`; `RjLLVM.Refinement.StrictClass`). -/
+def AsmClaim (src : Source) (code : Array (BitVec 32)) (entry : String) (c : ContractDesc)
+    (p : Profile) : Prop :=
+  AsmClaimEW src code entry c p ∨ AsmClaimCF src code entry c p ∨ AsmClaimObl src code entry c p
 
 /-- **The certificate type of the assembly path** (module docstring). -/
 structure StrictAsm (src : Source) (code : Array (BitVec 32)) (entry : String)
@@ -202,39 +161,6 @@ variable {text : String} {D : Definition} {dl : DataLayout} {top : TopLevel} {na
   {c : ContractDesc} {m : ModelVersion} {sp : EWSpec}
   {code body : Array (BitVec 32)} {r : TgtResult}
 
-/-- **`AsmSync`** from the `TV3At` instance, the entry assumption on the contract, the target
-analysis facts and the bundle of PR 03. -/
-theorem AsmSync.of_tv3At {eb : EWIn → Nat} {init : EWIn → Isa.cdna5.State cfg}
-    (h : TV3At D dl sp init) (hE : EntryOn (ewText body) sp eb init)
-    (hptr : isPtrAt sp.params sp.out = true)
-    (htgt : tgtAnalyze sp.params body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog)
-    (hkr : r.kargRead ≤ 4096) (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out)
-    (hout : r.out = sp.out) {Full : Beh EWIn (Refinement.Result TV3.Obs)}
-    (hF : SourceFidelity (ewC sp) (ewSrcAt D dl sp init).beh Full) :
-    AsmSync D dl sp body eb init Full where
-  checked := EWCheckedSyncAt.of_tv3At h hE hptr htgt hfacts hkr hloads hout hF
-  log := h.log_permitted hE hptr htgt hfacts hkr hloads hout
-
-/-- **The checked-sync evidence at the entry states** from the per-kernel checks. -/
-theorem AsmSyncEvidence.of_checks (hsrc : srcAnalyze D dl = some sp)
-    (htgt : tgtAnalyze sp.params body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog)
-    (hjoin : rnormE sp.expr = rnormE r.expr) (hout : r.out = sp.out) (hwf : sp.wf = true)
-    (hkr : r.kargRead ≤ 4096) (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out)
-    (hlen : sp.params.length ≤ 2 ^ 20) {eb : EWIn → Nat} {init : EWIn → Isa.cdna5.State cfg}
-    (hE : EntryOn (ewText body) sp eb init) : AsmSyncEvidence D dl sp body eb init := by
-  have hwf' : isPtrAt sp.params sp.out = true ∧ sp.expr.wf sp.params = true := by
-    simpa [EWSpec.wf] using hwf
-  have h : TV3At D dl sp init := (ew_tv3_entry hsrc (ew_kernel htgt hfacts) hjoin hout hwf hkr
-    (fun k hk => (hloads k hk).1) hlen).toAt hE
-  exact {
-    projected := AsmSync.of_tv3At h hE hwf'.1 htgt hfacts hkr hloads hout
-      ⟨Refines.refl _ _, h.src_defined hwf'.1⟩
-    lane := LaneFidelity.of_analyze hsrc
-    fidelity := fun _ _ henv _ hL => ewFullAt_fidelity hsrc henv hL
-    full := fun _ _ henv _ hL => AsmSync.of_tv3At h hE hwf'.1 htgt hfacts hkr hloads hout
-      (ewFullAt_fidelity hsrc henv hL)
-    layout_exists := RjLLVM.Refinement.TV3.layout_exists hwf'.1 }
-
 /-- **A `legacySync` certificate of the assembly path** from the checks of `ew_tv3_entry`. -/
 theorem StrictAsm.legacy_of_checks (hsrc : srcAnalyze D dl = some sp)
     (hc : (srcAccesses D sp).map (ContractDesc.ofSpec name sp.params) = some c)
@@ -246,7 +172,7 @@ theorem StrictAsm.legacy_of_checks (hsrc : srcAnalyze D dl = some sp)
     (hlen : sp.params.length ≤ 2 ^ 20) :
     StrictAsm ⟨text, D, dl, top⟩ code name c .legacySync m where
   model_current := hm
-  claim := ⟨sp, Bound.of_checks hsrc hc, body, hcode, entrySat_of_bounds hcs hks,
+  claim := .inl ⟨sp, Bound.of_checks hsrc hc, body, hcode, entrySat_of_bounds hcs hks,
     ew_tv3_entry hsrc (ew_kernel htgt hfacts) hjoin hout hwf hkr hloads hlen⟩
 
 /-- **A `checkedSync` certificate of the assembly path** from the checks of `ew_tv3_entry`, the
@@ -263,7 +189,7 @@ theorem StrictAsm.sync_of_checks (hsrc : srcAnalyze D dl = some sp)
     (hlen : sp.params.length ≤ 2 ^ 20) :
     StrictAsm ⟨text, D, dl, top⟩ code name c .checkedSync m where
   model_current := hm
-  claim := ⟨sp, Bound.of_checks hsrc hc, ModuleEnv.of_checks hmod hdef, body, hcode,
+  claim := .inl ⟨sp, Bound.of_checks hsrc hc, ModuleEnv.of_checks hmod hdef, body, hcode,
     entrySat_of_bounds hcs hks,
     fun _ _ hE => AsmSyncEvidence.of_checks hsrc htgt hfacts hjoin hout hwf hkr hloads hlen
       (hcode ▸ hE)⟩
@@ -283,7 +209,7 @@ theorem StrictAsm.async_of_checks (hsrc : srcAnalyze D dl = some sp)
     StrictAsm ⟨text, D, dl, top⟩ code name c .checkedAsync m where
   model_current := hm
   claim := by
-    refine ⟨sp, Bound.of_checks hsrc hc, ModuleEnv.of_checks hmod hdef, body, hcode,
+    refine .inl ⟨sp, Bound.of_checks hsrc hc, ModuleEnv.of_checks hmod hdef, body, hcode,
       entrySat_of_bounds hcs hks, fun eb init hE' => ?_⟩
     have hE : EntryOn (ewText body) sp eb init := hcode ▸ hE'
     have hwf' : isPtrAt sp.params sp.out = true ∧ sp.expr.wf sp.params = true := by
@@ -297,6 +223,72 @@ theorem StrictAsm.async_of_checks (hsrc : srcAnalyze D dl = some sp)
     exact ⟨hs, ⟨⟨r.prog, k0, ha _ hs.projected⟩,
       fun fns decls henv Lf hL => ⟨r.prog, k0, ha _ (hs.full fns decls henv Lf hL)⟩⟩⟩
 
+/-- **A `checkedSync` certificate of the control-flow class** from the checks of
+`RjLLVM.Gen.CFG.cf_tv` (`cfSrcAnalyze`, `cfTgtAnalyze` and the facts, `joinOk`), the contract
+permission of the loads, the source accesses (`cfSrcAccesses`), the module checks, and the
+contract and model equations (`ClassEvidence.of_cf_checks`). -/
+theorem StrictAsm.cf_sync_of_checks {sp : CFSpec} {r : CTgtResult}
+    (hsrc : cfSrcAnalyze D dl = some sp)
+    (hc : (cfSrcAccesses D sp).map (ContractDesc.ofSpec name sp.params) = some c)
+    (hm : m = ModelVersion.current) (hmod : moduleOkB top dl = true)
+    (hdef : moduleDef top dl name = some D) (hcode : code = ewText body)
+    (hcs : 4 * code.size + 128 ≤ ewCodeEnd - ewCodeBase) (hks : kargSize sp.params ≤ 4096)
+    (htgt : cfTgtAnalyze sp.params body = some r) (hfacts : ∀ b, CFacts b body 0 r.prog)
+    (hjoin : joinOk sp.val r.val = true) (hout : r.out = sp.out) (hwf : sp.wf = true)
+    (hkr : r.kargRead ≤ 4096) (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out)
+    (hlen : sp.params.length ≤ 2 ^ 20) :
+    StrictAsm ⟨text, D, dl, top⟩ code name c .checkedSync m where
+  model_current := hm
+  claim := .inr (.inl ⟨sp, BoundCF.of_checks hsrc hc, ModuleEnv.of_checks hmod hdef, body, hcode,
+    entrySat_of_bounds hcs hks, fun _ _ hE =>
+      ClassEvidence.of_cf_checks hsrc htgt hfacts hjoin hout hwf hkr hloads hlen
+        (hcode ▸ hE)⟩)
+
+/-- **A `checkedSync` certificate of the class with obligations** from the checks of
+`RjLLVM.Gen.SeqTV.ew_seq_tv` (`srcAnalyzeX`, `tgtAnalyze` and the facts, `rnormE`), the
+satisfiability check of the obligations (`oblsSatB`), the contract permission of the loads, the
+source accesses, the module checks, and the contract (with the obligations as `pre`) and model
+equations. -/
+theorem StrictAsm.obl_sync_of_checks {obls : List Obl}
+    (hsrc : srcAnalyzeX D dl = some (sp, obls))
+    (hc : (srcAccesses D sp).map (fun accs => ContractDesc.ofSpecX name sp.params accs obls) =
+      some c)
+    (hm : m = ModelVersion.current) (hmod : moduleOkB top dl = true)
+    (hdef : moduleDef top dl name = some D) (hcode : code = ewText body)
+    (hcs : 4 * code.size + 128 ≤ ewCodeEnd - ewCodeBase) (hks : kargSize sp.params ≤ 4096)
+    (htgt : tgtAnalyze sp.params body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog)
+    (hjoin : rnormE sp.expr = rnormE r.expr) (hout : r.out = sp.out) (hwf : sp.wf = true)
+    (hkr : r.kargRead ≤ 4096) (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out)
+    (hlen : sp.params.length ≤ 2 ^ 20) (hsat : oblsSatB obls = true) :
+    StrictAsm ⟨text, D, dl, top⟩ code name c .checkedSync m where
+  model_current := hm
+  claim := .inr (.inr ⟨sp, obls, BoundObl.of_checks hsrc hc, ModuleEnv.of_checks hmod hdef, body,
+    hcode, entrySat_of_bounds hcs hks, fun _ _ hE =>
+      oblEvidence_of_checks hsrc htgt hfacts hjoin hout hwf hkr hloads hlen hsat (hcode ▸ hE)⟩)
+
+/-- **A `checkedAsync` certificate of the class with obligations** from the checks of
+`obl_sync_of_checks` and the Boolean timing check `asyncOkB` of the kernel text
+(`ClassAsyncAt.of_checks`). -/
+theorem StrictAsm.obl_async_of_checks {obls : List Obl}
+    (hsrc : srcAnalyzeX D dl = some (sp, obls))
+    (hc : (srcAccesses D sp).map (fun accs => ContractDesc.ofSpecX name sp.params accs obls) =
+      some c)
+    (hm : m = ModelVersion.current) (hmod : moduleOkB top dl = true)
+    (hdef : moduleDef top dl name = some D) (hcode : code = ewText body)
+    (hcs : 4 * code.size + 128 ≤ ewCodeEnd - ewCodeBase) (hks : kargSize sp.params ≤ 4096)
+    (htgt : tgtAnalyze sp.params body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog)
+    (hjoin : rnormE sp.expr = rnormE r.expr) (hout : r.out = sp.out) (hwf : sp.wf = true)
+    (hkr : r.kargRead ≤ 4096) (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out)
+    (hlen : sp.params.length ≤ 2 ^ 20) (hsat : oblsSatB obls = true) {k0 : Nat}
+    (hck : RjLLVM.Timing.Async.asyncOkB (ewText body) k0 r.prog = true) :
+    StrictAsm ⟨text, D, dl, top⟩ code name c .checkedAsync m where
+  model_current := hm
+  claim := .inr (.inr ⟨sp, obls, BoundObl.of_checks hsrc hc, ModuleEnv.of_checks hmod hdef, body,
+    hcode, entrySat_of_bounds hcs hks, fun _ _ hE =>
+      ⟨oblEvidence_of_checks hsrc htgt hfacts hjoin hout hwf hkr hloads hlen hsat (hcode ▸ hE),
+        oblAsync_of_checks hsrc htgt hfacts hjoin hout hwf hkr hloads hlen hsat hck
+          (hcode ▸ hE)⟩⟩)
+
 /-! ## Elementary facts -/
 
 /-- A certificate of the assembly path is about the model of this library. -/
@@ -304,56 +296,134 @@ theorem StrictAsm.model_eq {src : Source} {p : Profile} (h : StrictAsm src code 
     m = ModelVersion.current :=
   h.model_current
 
-/-- The claim is not vacuous: on every input of the contract, some machine state meets the entry
-assumption. -/
+/-- The claim is not vacuous: on every input of the launch contract, some machine state meets
+the entry assumption (for the class with obligations, the contract is a part of it). -/
 theorem StrictAsm.entry_sat {src : Source} {p : Profile} (h : StrictAsm src code name c p m) :
-    ∃ sp, Bound src name c sp ∧ EntrySat code sp := by
-  obtain ⟨-, hc⟩ := h
-  cases p with
-  | legacySync => obtain ⟨sp, hb, -, -, hs, -⟩ := hc; exact ⟨sp, hb, hs⟩
-  | checkedSync => obtain ⟨sp, hb, -, -, -, hs, -⟩ := hc; exact ⟨sp, hb, hs⟩
-  | checkedAsync => obtain ⟨sp, hb, -, -, -, hs, -⟩ := hc; exact ⟨sp, hb, hs⟩
+    ∃ sp : EWSpec, EntrySat code sp := by
+  obtain ⟨-, hc | hc | hc⟩ := h
+  · cases p with
+    | legacySync => obtain ⟨sp, -, -, -, hs, -⟩ := hc; exact ⟨sp, hs⟩
+    | checkedSync => obtain ⟨sp, -, -, -, -, hs, -⟩ := hc; exact ⟨sp, hs⟩
+    | checkedAsync => obtain ⟨sp, -, -, -, -, hs, -⟩ := hc; exact ⟨sp, hs⟩
+  · cases p with
+    | legacySync => exact hc.elim
+    | checkedSync => obtain ⟨sp, -, -, -, -, hs, -⟩ := hc; exact ⟨_, hs⟩
+    | checkedAsync => exact hc.elim
+  · cases p with
+    | legacySync => exact hc.elim
+    | checkedSync => obtain ⟨sp, -, -, -, -, -, hs, -⟩ := hc; exact ⟨sp, hs⟩
+    | checkedAsync => obtain ⟨sp, -, -, -, -, -, hs, -⟩ := hc; exact ⟨sp, hs⟩
 
-/-- **The ELF path is a special case.** A `checkedSync` certificate of the assembly path, for the
-text of a code object with `ObjFacts`, gives the evidence at the launched states of the code
-object (`ew_launch_abiEntry`). -/
-theorem StrictAsm.launched {src : Source} {B : ByteArray}
-    (h : StrictAsm src code name c .checkedSync m) :
+/-- **The ELF path is a special case** (straight-line class). A `checkedSync` claim of the
+straight-line class, for the text of a code object with `ObjFacts`, gives the evidence at the
+launched states of the code object (`ew_launch_abiEntry`). -/
+theorem AsmClaimEW.launched {src : Source} {B : ByteArray}
+    (h : AsmClaimEW src code name c .checkedSync) :
     ∃ sp, Bound src name c sp ∧ ∃ body, code = ewText body ∧
       ∀ F : ObjFacts B name sp.params body,
         AsmSyncEvidence src.defn src.dl sp body (fun _ => ewCodeBase + F.entryVaddr) (stF F) := by
-  obtain ⟨-, sp, hb, -, body, hcode, -, hall⟩ := h
+  obtain ⟨sp, hb, -, body, hcode, -, hall⟩ := h
   exact ⟨sp, hb, body, hcode, fun F => hall _ _ fun _ hi => hcode ▸ stF_abiEntry F hi⟩
 
 /-- **A `checkedSync` certificate of the assembly path against the full module of its source,
-end to end.** The module's own tables (`ModuleTables`) and the layout of its own memory
-(`moduleLayout`): for every family of entry states that meets the entry assumption on the
-contract, `AsmSync` against `ewFullAt` of them, with no hypothesis. -/
+end to end**, for each of the three classes. The module's own tables (`ModuleTables`) and the
+layout of its own memory (`moduleLayout`): for every family of entry states that meets the
+entry assumption on the contract `C` of the class, `Strict` against `ewFullAt` of them and the
+permitted access log, with no hypothesis. -/
 theorem StrictAsm.checkedSync_module {src : Source}
     (h : StrictAsm src code name c .checkedSync m) :
-    ∃ sp mem fns decls, ∃ ht : ModuleTables src name mem fns decls,
-      ∃ hout : isPtrAt sp.params sp.out = true, ∃ body, code = ewText body ∧ EntrySat code sp ∧
-        ∀ eb init, EntryOn code sp eb init →
-          AsmSync src.defn src.dl sp body eb init
+    ∃ (sp : EWSpec) (C : EWIn → Prop) (mem : MemoryState) (fns : AssocMap FunctionId Definition)
+      (decls : AssocMap FunctionId Declaration), ∃ ht : ModuleTables src name mem fns decls,
+      ∃ hout : isPtrAt sp.params sp.out = true, (∀ i, C i → ewC sp i) ∧ ∃ body,
+        code = ewText body ∧ EntrySat code sp ∧
+        ∀ eb init, EntryOnC C code sp eb init → ∃ hsat : ∃ i, C i,
+          Strict (contractOf C hsat)
+            (ewFullAt fns decls src.defn src.dl sp init (moduleLayout mem ht.wf ht.inacc hout))
+            (ewTgtAt init) ∧
+          ClassSync src.defn src.dl sp C init
             (ewFullAt fns decls src.defn src.dl sp init (moduleLayout mem ht.wf ht.inacc hout)) := by
-  obtain ⟨-, sp, hb, ⟨mem, fns, decls, ht⟩, body, hcode, hsat, hall⟩ := h
-  have hout := out_ptr_of_analyze hb.spec
-  exact ⟨sp, mem, fns, decls, ht, hout, body, hcode, hsat, fun eb init hE =>
-    (hall eb init hE).full fns decls ht.envOk _ (ht.layoutsWf hout)⟩
+  obtain ⟨-, hc | hc | hc⟩ := h
+  · obtain ⟨sp, hb, ⟨mem, fns, decls, ht⟩, body, hcode, hsat, hall⟩ := hc
+    have hout := out_ptr_of_analyze hb.spec
+    refine ⟨sp, ewC sp, mem, fns, decls, ht, hout, fun _ hi => hi, body, hcode, hsat,
+      fun eb init hE => ?_⟩
+    have hs := (hall eb init hE).full fns decls ht.envOk _ (ht.layoutsWf hout)
+    have hcs := ClassSync.of_asmSync hs
+    exact ⟨hcs.contract_sat, hcs.full, hcs⟩
+  · obtain ⟨sp, hb, ⟨mem, fns, decls, ht⟩, body, hcode, hsat, hall⟩ := hc
+    have hout := RjLLVM.LLVM.Projection.cf_out_ptr hb.spec
+    refine ⟨sp.toEW, cfC sp, mem, fns, decls, ht, hout, fun _ hi => hi, body, hcode, hsat,
+      fun eb init hE => ?_⟩
+    have hs := (hall eb init hE).full fns decls ht.envOk _ (ht.layoutsWf hout)
+    exact ⟨hs.contract_sat, hs.full, hs⟩
+  · obtain ⟨sp, obls, hb, ⟨mem, fns, decls, ht⟩, body, hcode, hsat, hall⟩ := hc
+    have hout := out_ptr_of_analyzeX hb.spec
+    refine ⟨sp, oblC sp obls, mem, fns, decls, ht, hout, fun _ hi => hi.1, body, hcode, hsat,
+      fun eb init hE => ?_⟩
+    have hs := (hall eb init hE).1.full fns decls ht.envOk _ (ht.layoutsWf hout)
+    exact ⟨hs.contract_sat, hs.full, hs⟩
 
 /-- **A `checkedAsync` certificate of the assembly path against the full module of its source,
-end to end** (as `checkedSync_module`, with `EWCheckedAsyncAt`). -/
+end to end**, for each class with a level-2 claim (the straight-line class and the class with
+obligations; the control-flow class has none, `AsmClaimCF.not_async`): as `checkedSync_module`,
+with `ClassAsyncAt` (`EWCheckedAsyncAt` on the contract `C`; `ClassAsyncAt.of_ew`). -/
 theorem StrictAsm.checkedAsync_module {src : Source}
     (h : StrictAsm src code name c .checkedAsync m) :
+    ∃ (sp : EWSpec) (C : EWIn → Prop) (mem : MemoryState) (fns : AssocMap FunctionId Definition)
+      (decls : AssocMap FunctionId Declaration), ∃ ht : ModuleTables src name mem fns decls,
+      ∃ hout : isPtrAt sp.params sp.out = true, (∀ i, C i → ewC sp i) ∧ ∃ body,
+        code = ewText body ∧ EntrySat code sp ∧
+        ∀ eb init, EntryOnC C code sp eb init → ∃ P k0,
+          ClassAsyncAt src.defn src.dl sp C (oblOW sp) body init
+            (ewFullAt fns decls src.defn src.dl sp init (moduleLayout mem ht.wf ht.inacc hout))
+            P k0 := by
+  obtain ⟨-, hc | hc | hc⟩ := h
+  · obtain ⟨sp, hb, ⟨mem, fns, decls, ht⟩, body, hcode, hsat, hall⟩ := hc
+    have hout := out_ptr_of_analyze hb.spec
+    refine ⟨sp, ewC sp, mem, fns, decls, ht, hout, fun _ hi => hi, body, hcode, hsat,
+      fun eb init hE => ?_⟩
+    obtain ⟨P, k0, ha⟩ := (hall eb init hE).2.full fns decls ht.envOk _ (ht.layoutsWf hout)
+    exact ⟨P, k0, ClassAsyncAt.of_ew ((hall eb init hE).1.full fns decls ht.envOk _
+      (ht.layoutsWf hout)) ha⟩
+  · exact hc.elim
+  · obtain ⟨sp, obls, hb, ⟨mem, fns, decls, ht⟩, body, hcode, hsat, hall⟩ := hc
+    have hout := out_ptr_of_analyzeX hb.spec
+    exact ⟨sp, oblC sp obls, mem, fns, decls, ht, hout, fun _ hi => hi.1, body, hcode, hsat,
+      fun eb init hE => (hall eb init hE).2.full fns decls ht.envOk _ (ht.layoutsWf hout)⟩
+
+/-- **A `checkedAsync` certificate of the straight-line class against the full module of its
+source, end to end** (as `checkedSync_module`, with `EWCheckedAsyncAt`). -/
+theorem AsmClaimEW.checkedAsync_module {src : Source}
+    (h : AsmClaimEW src code name c .checkedAsync) :
     ∃ sp mem fns decls, ∃ ht : ModuleTables src name mem fns decls,
       ∃ hout : isPtrAt sp.params sp.out = true, ∃ body, code = ewText body ∧ EntrySat code sp ∧
         ∀ eb init, EntryOn code sp eb init → ∃ P k0,
           Async.EWCheckedAsyncAt src.defn src.dl sp body eb init
             (ewFullAt fns decls src.defn src.dl sp init (moduleLayout mem ht.wf ht.inacc hout))
             P k0 := by
-  obtain ⟨-, sp, hb, ⟨mem, fns, decls, ht⟩, body, hcode, hsat, hall⟩ := h
+  obtain ⟨sp, hb, ⟨mem, fns, decls, ht⟩, body, hcode, hsat, hall⟩ := h
   have hout := out_ptr_of_analyze hb.spec
   exact ⟨sp, mem, fns, decls, ht, hout, body, hcode, hsat, fun eb init hE =>
     (hall eb init hE).2.full fns decls ht.envOk _ (ht.layoutsWf hout)⟩
+
+/-- **A `checkedAsync` certificate of the class with obligations against the full module of its
+source, end to end** (as `checkedSync_module`, with `ClassAsyncAt`). -/
+theorem AsmClaimObl.checkedAsync_module {src : Source}
+    (h : AsmClaimObl src code name c .checkedAsync) :
+    ∃ sp obls mem fns decls, ∃ ht : ModuleTables src name mem fns decls,
+      ∃ hout : isPtrAt sp.params sp.out = true, ∃ body, code = ewText body ∧ EntrySat code sp ∧
+        ∀ eb init, EntryOnC (oblC sp obls) code sp eb init → ∃ P k0,
+          ClassAsyncAt src.defn src.dl sp (oblC sp obls) (oblOW sp) body init
+            (ewFullAt fns decls src.defn src.dl sp init (moduleLayout mem ht.wf ht.inacc hout))
+            P k0 := by
+  obtain ⟨sp, obls, hb, ⟨mem, fns, decls, ht⟩, body, hcode, hsat, hall⟩ := h
+  have hout := out_ptr_of_analyzeX hb.spec
+  exact ⟨sp, obls, mem, fns, decls, ht, hout, body, hcode, hsat, fun eb init hE =>
+    (hall eb init hE).2.full fns decls ht.envOk _ (ht.layoutsWf hout)⟩
+
+/-- A `checkedAsync` certificate of the control-flow class does not exist (level 2 is not
+claimed for the class; module docstring of `RjLLVM.Refinement.StrictClass`). -/
+theorem AsmClaimCF.not_async {src : Source} : ¬ AsmClaimCF src code name c .checkedAsync :=
+  id
 
 end RjLLVM.Strict

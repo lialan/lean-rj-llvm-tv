@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT
 import Lean.Data.Json
-import RjLLVMCli.Gen
+import RjLLVMCli.Asm
 import RjLLVMCli.Gate
 
 /-!
@@ -18,7 +18,15 @@ entry for each stage of the generated path. `scripts/coverage.py` reads it.
   kernel text between the common prologue and `s_endpgm`), with the parameters of the
   signature. On a rejection, `word` is the word offset in the body of the first instruction that
   `classify` or the abstract step does not accept, and `cls` its decoder class;
-* `join`: the join checks of the generated certificate (`joinCheck`).
+* `join`: the join checks of the generated certificate (`joinCheck`);
+* `class`: the kernel class of the checked module (`straight`, `obligations`, `controlFlow`;
+  `null` if the checked module rejects the source); `sourceCF`: `cfSrcAnalyze` on the parsed
+  definition;
+* `level1`, `level2`: every check that the certificate of profile `checked-sync` (level 1) or
+  `checked-async` (level 2) decides passes for the class (`RjLLVMCli.classCheck` on the kernel
+  text of the body: the checked module, the analyses, the join, the loads, the size bounds,
+  `oblsSatB`, and for level 2 `asyncOkB`; level 2 is false for the control-flow class), with the
+  first failure in `level1_reason`, `level2_reason`. Without `--body` both are false.
 
 The command proves nothing. It runs the same analyses as `rjtv prove`, and gives the place of
 the first rejection.
@@ -76,13 +84,6 @@ def stepWhy (Γ : Ctx) (st : Stored) : SInstr → String
   | .store .. => if st.isSome then "a second store" else "store (address or value)"
   | .mm .. => "minimum or maximum: an operand is not an i32 value"
   | .abs .. => "absolute value: the operand is not an i32 value"
-
-/-- An obligation as a Lean term. -/
-def Obl.toLean : Obl → String
-  | .bin op a b => s!"(.bin ({reprStr op}) {LExpr.toLean a} {LExpr.toLean b})"
-  | .notMin a => s!"(.notMin {LExpr.toLean a})"
-
-def oblsLean (obls : List Obl) : String := "[" ++ ", ".intercalate (obls.map Obl.toLean) ++ "]"
 
 /-- **The diagnosis of `srcAnalyzeX` and of `srcAnalyze`**: the extended analysis (with
 definedness obligations) and the plain one (no obligation). The plain analysis rejects at the
@@ -195,6 +196,9 @@ def scan (srcP kernel : String) (bodyP : Option String) : IO UInt32 := do
   let mut tgt : Diag := { ok := false, reason := "no body" }
   let mut join : Diag := { ok := false, reason := "not run" }
   let mut joinX : Diag := { ok := false, reason := "not run" }
+  let kernel? := (kernelOf source kernel).toOption
+  let mut level1 : Option String := some "no body"
+  let mut level2 : Option String := some "no body"
   if let some bp := bodyP then
     match ← readBody bp with
     | .error e => tgt := { ok := false, reason := e }
@@ -216,9 +220,33 @@ def scan (srcP kernel : String) (bodyP : Option String) : IO UInt32 := do
               | .ok () => { ok := true }
               | .error v => { ok := false, reason := verdictText v }
           | none => joinX := { ok := false, reason := "no source specification" }
+        let lv (p : Profile) : Option String :=
+          match kernel? with
+          | none => some contract.reason
+          | some k =>
+            match classCheck k (ewTextOf body) p with
+            | .ok _ => none
+            | .error (v, _) => some (verdictText v)
+        level1 := lv .checkedSync
+        level2 := lv .checkedAsync
+  let srcCF : Diag := match parsed with
+    | .ok (D, dl) =>
+      match RjLLVM.Gen.CFG.cfSrcAnalyze D dl with
+      | some sp => { ok := true, extra := [("spec", Json.str (CFSpec.toLean sp))] }
+      | none => { ok := false, reason := "cfSrcAnalyze" }
+    | .error e => { ok := false, reason := e }
+  let reasonJ (r : Option String) : Json := match r with
+    | some t => Json.str t
+    | none => Json.null
   IO.println (Json.compress (Json.mkObj [("kernel", Json.str kernel),
     ("contract", contract.json), ("source", src.json), ("target", tgt.json),
-    ("join", join.json), ("sourceX", srcX.json), ("joinX", joinX.json)]))
+    ("join", join.json), ("sourceX", srcX.json), ("joinX", joinX.json),
+    ("sourceCF", srcCF.json),
+    ("class", match kernel? with
+      | some k => Json.str k.checked.cls.id
+      | none => Json.null),
+    ("level1", Json.bool level1.isNone), ("level1_reason", reasonJ level1),
+    ("level2", Json.bool level2.isNone), ("level2_reason", reasonJ level2)]))
   return 0
 
 end RjLLVMCli.Scan

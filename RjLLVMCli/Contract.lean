@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT
 import Lean.Data.Json
 import RjLLVMCli.Verdict
+import RjLLVMCli.Obl
 
 /-!
 # Contract files
@@ -19,7 +20,9 @@ Fields (all checked when present):
   `size_bytes`, an `align` that is a power of two, and a `no_overlap` list of `code_object`,
   `kernarg` or other buffer names (not its own name);
 * `pairwise_disjoint`: names of distinct buffers whose sizes fit together in 2^64 bytes;
-* `no_concurrent_writers`, `no_volatile_atomic_barrier_lds`: booleans.
+* `no_concurrent_writers`, `no_volatile_atomic_barrier_lds`: booleans;
+* `pre`: the definedness obligations (`RjLLVMCli.Obl`): an array of objects with a string
+  `text` and a string `lean`, the obligation in the canonical Lean form of `rjtv contract`.
 -/
 
 open Lean
@@ -133,6 +136,7 @@ def checkContract (j : Json) : Except InvalidReason String := do
   for k in ["no_concurrent_writers", "no_volatile_atomic_barrier_lds"] do
     if let some b := field? j k then
       unless (b.getBool?).toOption.isSome do bad s!"{k} is not a boolean"
+  if let .error m := preOf j then bad s!"the contract's {m}"
   return kernel
 
 end RjLLVMCli

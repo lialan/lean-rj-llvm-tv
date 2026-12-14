@@ -45,6 +45,11 @@ module proves that the two give the same result, and that the full module is def
   (`access_in_bounds`); the 32 work-items in any order end with `out = outWords`
   (`SeqRunE`).
 * `access_sound`: an access of `srcAccesses` is the slot of its buffer in the run.
+* With obligations (`srcAnalyzeX D dl = some (sp, obls)`): `run_detHaltsEX` takes "every
+  obligation of the abstract run holds in `laneEnv bufs args l`" in place of "no obligation";
+  `lane_detHaltsEX`, `seqRunE_ofX`, `full_seqRunX`, `callE_resultsX`, `projection_refines_fullX`
+  and `full_source_definedX` are the results above on inputs where `OblsHold obls bufs args`.
+  The versions without `X` are the instances with `obls = []`.
 -/
 
 set_option linter.unusedSimpArgs false
@@ -227,13 +232,16 @@ theorem read_atI (sp : EWSpec) (bufs : Nat → Fin 32 → BitVec 32) (w : Fin 32
 
 /-! ## The run of one work-item, in any environment -/
 
-theorem run_detHaltsE {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : Nat → BitVec 64}
+/-- The run of work-item `l` from instruction list `ss`, if every obligation of the abstract
+run holds in the work-item's environment `laneEnv bufs args l`. -/
+theorem run_detHaltsEX {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : Nat → BitVec 64}
     (L : Layout sp bases) {bufs : Nat → Fin 32 → BitVec 32} {args : Nat → BitVec 32}
     {w : Fin 32 → BitVec 32} {l : Fin 32} (hphi : D.phisChoiceFree = true)
     (hnr : D.prototype.isNoReturn = false) (hret : D.retType? = some .void) (hdl : DlFacts dl)
     (hB : SrcBases sp bases) (hw : w l = bufs sp.out l) :
     ∀ (ss : List SInstr) (Γ : Ctx) (stored : Stored) (st : MachineState) (fr : CallFrame),
-      absRun Γ stored ss = some (some (sp.out, sp.expr)) → absObl Γ stored ss = [] →
+      absRun Γ stored ss = some (some (sp.out, sp.expr)) →
+      (∀ o ∈ absObl Γ stored ss, o.holds (laneEnv bufs args l) = true) →
       LaneE D dl l.val st fr ss (memAtL L bufs args w l stored) →
       CtxOkI L.ι sp.params (laneEnv bufs args l) bases l.val Γ fr.registers →
       Config.WellFormed (.running st) →
@@ -254,8 +262,11 @@ theorem run_detHaltsE {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : 
     | some p =>
     obtain ⟨Γ', st'⟩ := p
     rw [hs] at hrun
-    have hobl' : oblOf Γ s = [] ∧ absObl Γ' st' ss = [] := by
-      simpa only [absObl, hs, List.append_eq_nil_iff] using hobl
+    have hobl' : (∀ o ∈ oblOf Γ s, o.holds (laneEnv bufs args l) = true) ∧
+        ∀ o ∈ absObl Γ' st' ss, o.holds (laneEnv bufs args l) = true := by
+      simp only [absObl, hs] at hobl
+      exact ⟨fun o ho => hobl o (List.mem_append_left _ ho),
+        fun o ho => hobl o (List.mem_append_right _ ho)⟩
     have hphi' : fr.defn.phisChoiceFree = true := by rw [hS.defn]; exact hphi
     cases s with
     | wid dst fmf nr site =>
@@ -265,7 +276,7 @@ theorem run_detHaltsE {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : 
         rw [exec_widE o hS.frames hS.code hS.allocas hS.allow (by rw [hS.cfg]; rfl)
           (by omega)]
         exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
-      exact run_detHaltsE L hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2 (hS.step _ hS.mem)
+      exact run_detHaltsEX L hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2 (hS.step _ hS.mem)
         (by rw [advance_regs]; exact hΓ.cons dst (.val .lane) trivial) hwf'
     | ext dst op src =>
       simp only [absStep] at hs
@@ -278,7 +289,7 @@ theorem run_detHaltsE {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : 
         have hiff := Step.conversionOp_leaf_iff hS.frames hS.code (leaf_reg (hΓ.get src _ hsrc))
           (fun o => conv_ok _ _ _ op hop l.val l.isLt o)
         refine detHalts_next hiff hwf fun hwf' => ?_
-        exact run_detHaltsE L hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2 (hS.step _ hS.mem)
+        exact run_detHaltsEX L hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2 (hS.step _ hS.mem)
           (by rw [advance_regs]; exact hΓ.cons dst .idx trivial) hwf'
       · cases hs
     | gep dst flags bt p it i =>
@@ -305,13 +316,13 @@ theorem run_detHaltsE {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : 
               rw [exec_gep o hS.frames hS.code (hΓ.get p _ hp) (hΓ.get i _ hi)
                 (hgep 64 _ (can64 flags l.val))]
               exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
-            exact run_detHaltsE L hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2 (hS.step _ hS.mem)
+            exact run_detHaltsEX L hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2 (hS.step _ hS.mem)
               (by rw [advance_regs]; exact hΓ.cons dst (.slot k) hk) hwf'
           · refine detHalts_exec (ncf_gep hS.frames hS.code hphi') (fun o => by
               rw [exec_gep o hS.frames hS.code (hΓ.get p _ hp) (hΓ.get i _ hi)
                 (hgep 32 _ (can32 flags l.val l.isLt))]
               exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
-            exact run_detHaltsE L hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2 (hS.step _ hS.mem)
+            exact run_detHaltsEX L hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2 (hS.step _ hS.mem)
               (by rw [advance_regs]; exact hΓ.cons dst (.slot k) hk) hwf'
         · cases hs
       · cases hs
@@ -333,7 +344,7 @@ theorem run_detHaltsE {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : 
             read_atI sp bufs w l hw k]
           exact bytesToValue_int_concrete _ _ _ 32 _ o hdl.bits32 (by decide)
             (getLogicalBit_valBytes hdl _)
-        · exact run_detHaltsE L hphi hnr hret hdl hB hw ss _ none _ _ hrun hobl'.2
+        · exact run_detHaltsEX L hphi hnr hret hdl hB hw ss _ none _ _ hrun hobl'.2
             (hS.step _ (by rw [hS.mem]; exact bindWildcard_concrete _ _ _))
             (by rw [advance_regs]; exact hΓ.cons dst (.val (.buf k)) trivial) hwf'
       · cases hs
@@ -349,14 +360,14 @@ theorem run_detHaltsE {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : 
             (absOpnd_leafI hΓ hb)
           have hbin := bin_ok op ea eb e b (laneEnv bufs args l) he
             (shift_eval hb (laneEnv bufs args l))
-            (fun hn => absurd hobl'.1 (by simp [oblOf, ha, hb, hn]))
+            (fun hn => hobl'.1 (.bin op ea eb) (by simp [oblOf, ha, hb, hn]))
           have hlift : liftBinaryPure (LlvmType.int 32).scalarType
               (.bv 32 (.value (ea.eval (laneEnv bufs args l))))
               (.bv 32 (.value (eb.eval (laneEnv bufs args l)))) (evalIntBinaryScalarPure op) =
               .ok (.bv 32 (.value (e.eval (laneEnv bufs args l)))) := hbin
           rw [hlift] at hiff
           refine detHalts_next hiff hwf fun hwf' => ?_
-          exact run_detHaltsE L hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2 (hS.step _ hS.mem)
+          exact run_detHaltsEX L hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2 (hS.step _ hS.mem)
             (by rw [advance_regs]; exact hΓ.cons dst (.val e) trivial) hwf'
         · cases hs
       · cases hs
@@ -376,7 +387,7 @@ theorem run_detHaltsE {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : 
           (hB.align _ hk) (hB.fits _ hk) l.isLt
         refine detHalts_store hS.frames hS.code (absOpnd_leafI hΓ hv) (leaf_reg (hΓ.get q _ hq))
           (by rw [hS.dl, hdl.store32]; exact hver) hwf fun hwf' => ?_
-        refine run_detHaltsE L hphi hnr hret hdl hB hw ss _ _ _ _ hrun hobl'.2 (hS.step _ ?_)
+        refine run_detHaltsEX L hphi hnr hret hdl hB hw ss _ _ _ _ hrun hobl'.2 (hS.step _ ?_)
           (by rw [advance_regs]; exact hΓ) hwf'
         simp only [slotP, bufObj]
         rw [hS.mem, bindWildcard_concrete, hS.dl, valueToBytes_i32 hdl, L.write]
@@ -398,7 +409,7 @@ theorem run_detHaltsE {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : 
           rw [exec_mmL o hS.frames hS.code hS.allocas hal
             (fun _ _ _ => absOpnd_leafI hΓ ha) (fun _ _ _ => absOpnd_leafI hΓ hb)]
           exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
-        exact run_detHaltsE L hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2
+        exact run_detHaltsEX L hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2
           (hS.step _ hS.mem) (by rw [advance_regs]; exact hΓ.cons dst (.val (.ac k.op ea eb)) trivial)
           hwf'
       · cases hs
@@ -409,15 +420,33 @@ theorem run_detHaltsE {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : 
         simp only [Option.some.injEq, Prod.mk.injEq] at hs
         obtain ⟨rfl, rfl⟩ := hs
         have hal : st.allowLibcallsFor absName = true := hS.lib _ (by simp [libNames])
-        have hx : p = true → ea.eval (laneEnv bufs args l) ≠ BitVec.intMin 32 := fun hp =>
-          absurd hobl'.1 (by simp [oblOf, ha, hp])
+        have hx : p = true → ea.eval (laneEnv bufs args l) ≠ BitVec.intMin 32 := by
+          intro hp
+          have := hobl'.1 (.notMin ea) (by simp [oblOf, ha, hp])
+          simpa [Obl.holds] using this
         refine detHalts_exec (ncf_abs hS.frames hS.code hphi') (fun o => by
           rw [exec_absL o hS.frames hS.code hS.allocas hal (fun _ _ _ => absOpnd_leafI hΓ ha) hx]
           exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
-        exact run_detHaltsE L hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2
+        exact run_detHaltsEX L hphi hnr hret hdl hB hw ss _ stored _ _ hrun hobl'.2
           (hS.step _ hS.mem) (by rw [advance_regs]; exact hΓ.cons dst (.val (absE ea)) trivial)
           hwf'
       · cases hs
+
+/-- `run_detHaltsEX` without obligations. -/
+theorem run_detHaltsE {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : Nat → BitVec 64}
+    (L : Layout sp bases) {bufs : Nat → Fin 32 → BitVec 32} {args : Nat → BitVec 32}
+    {w : Fin 32 → BitVec 32} {l : Fin 32} (hphi : D.phisChoiceFree = true)
+    (hnr : D.prototype.isNoReturn = false) (hret : D.retType? = some .void) (hdl : DlFacts dl)
+    (hB : SrcBases sp bases) (hw : w l = bufs sp.out l) :
+    ∀ (ss : List SInstr) (Γ : Ctx) (stored : Stored) (st : MachineState) (fr : CallFrame),
+      absRun Γ stored ss = some (some (sp.out, sp.expr)) → absObl Γ stored ss = [] →
+      LaneE D dl l.val st fr ss (memAtL L bufs args w l stored) →
+      CtxOkI L.ι sp.params (laneEnv bufs args l) bases l.val Γ fr.registers →
+      Config.WellFormed (.running st) →
+      DetHalts .void (memAtL L bufs args w l (some (sp.out, sp.expr))) (.running st) :=
+  fun ss Γ stored st fr hrun hobl =>
+    run_detHaltsEX L hphi hnr hret hdl hB hw ss Γ stored st fr hrun
+      (fun o ho => by rw [hobl] at ho; cases ho)
 
 /-! ## The call of a work-item in an environment -/
 
@@ -578,9 +607,33 @@ theorem entryE {D : Definition} {dl : DataLayout} {sp : EWSpec} {argTys : List L
       cases a <;> simp_all [attrOk]
   · exact (decodeAll_sound hss).symm
 
+/-- **One work-item in any environment, with obligations.** For a definition that
+`srcAnalyzeX` maps to `(sp, obls)`, tables where the intrinsic is the work-item ID and any
+layout of the buffers (well-formed memory), on inputs where every obligation holds
+(`OblsHold`), the call of work-item `l` halts and leaves word `l` of `out` set to
+`outWords sp bufs args l`. -/
+theorem lane_detHaltsEX {D : Definition} {dl : DataLayout} {sp : EWSpec} {obls : List Obl}
+    (h : srcAnalyzeX D dl = some (sp, obls)) {bases : Nat → BitVec 64} (hB : SrcBases sp bases)
+    (L : Layout sp bases) (hLwf : ∀ bytes, (L.M bytes).WellFormed)
+    {fns : AssocMap FunctionId Definition} {decls : AssocMap FunctionId Declaration}
+    (henv : envAllow fns decls = true)
+    (bufs : Nat → Fin 32 → BitVec 32) (args : Nat → BitVec 32) (hobl : OblsHold obls bufs args)
+    (w : Fin 32 → BitVec 32) (l : Fin 32) (hw : w l = bufs sp.out l) :
+    DetHalts .void (memL L bufs (bufOf (setW w l (outWords sp bufs args l))))
+      (callE fns decls L D dl bufs args (bufOf w) l.val) := by
+  obtain ⟨hA, argTys, bid, code, tid, ss, hS, hobls⟩ := analyzedX h
+  obtain ⟨st, fr, hc, hL, hctx⟩ := entryE hA hS L hB henv bufs args (bufOf w) l
+  have hwf : Config.WellFormed (.running st) := by
+    show MemoryState.WellFormed st.memory
+    rw [hL.mem]
+    exact hLwf _
+  rw [hc]
+  exact run_detHaltsEX L (args := args) hA.phi hA.nr (retType_void hS.1) (DlFacts.of hA.dl) hB hw
+    ss _ none st fr hS.2.2.2.2.2 (fun o ho => hobl l o (hobls ▸ ho)) hL hctx hwf
+
 /-- **One work-item in any environment.** With tables where the intrinsic is the work-item ID
 and any layout of the buffers (well-formed memory), the call of work-item `l` halts and leaves
-word `l` of `out` set to `outWords sp bufs args l`. -/
+word `l` of `out` set to `outWords sp bufs args l` (`lane_detHaltsEX` without obligations). -/
 theorem lane_detHaltsE {D : Definition} {dl : DataLayout} {sp : EWSpec}
     (h : srcAnalyze D dl = some sp) {bases : Nat → BitVec 64} (hB : SrcBases sp bases)
     (L : Layout sp bases) (hLwf : ∀ bytes, (L.M bytes).WellFormed)
@@ -589,16 +642,8 @@ theorem lane_detHaltsE {D : Definition} {dl : DataLayout} {sp : EWSpec}
     (bufs : Nat → Fin 32 → BitVec 32) (args : Nat → BitVec 32) (w : Fin 32 → BitVec 32)
     (l : Fin 32) (hw : w l = bufs sp.out l) :
     DetHalts .void (memL L bufs (bufOf (setW w l (outWords sp bufs args l))))
-      (callE fns decls L D dl bufs args (bufOf w) l.val) := by
-  obtain ⟨hA, argTys, bid, code, tid, ss, hS, hobl⟩ := analyzed0 h
-  obtain ⟨st, fr, hc, hL, hctx⟩ := entryE hA hS L hB henv bufs args (bufOf w) l
-  have hwf : Config.WellFormed (.running st) := by
-    show MemoryState.WellFormed st.memory
-    rw [hL.mem]
-    exact hLwf _
-  rw [hc]
-  exact run_detHaltsE L (args := args) hA.phi hA.nr (retType_void hS.1) (DlFacts.of hA.dl) hB hw
-    ss _ none st fr hS.2.2.2.2.2 hobl hL hctx hwf
+      (callE fns decls L D dl bufs args (bufOf w) l.val) :=
+  lane_detHaltsEX (srcAnalyze_X h) hB L hLwf henv bufs args (fun _ _ ho => by cases ho) w l hw
 
 /-! ## The projected environment is an instance -/
 
@@ -994,11 +1039,12 @@ inductive SeqRunE (fns : AssocMap FunctionId Definition) (decls : AssocMap Funct
       DetHalts .void (memL L bufs b₁) (callE fns decls L D dl bufs args b i) →
       SeqRunE fns decls D dl L bufs args is b₁ b₂ → SeqRunE fns decls D dl L bufs args (i :: is) b b₂
 
-theorem seqRunE_of {D : Definition} {dl : DataLayout} {sp : EWSpec}
-    (h : srcAnalyze D dl = some sp) {bases : Nat → BitVec 64} (hB : SrcBases sp bases)
+theorem seqRunE_ofX {D : Definition} {dl : DataLayout} {sp : EWSpec} {obls : List Obl}
+    (h : srcAnalyzeX D dl = some (sp, obls)) {bases : Nat → BitVec 64} (hB : SrcBases sp bases)
     (L : Layout sp bases) (hLwf : ∀ bytes, (L.M bytes).WellFormed)
     {fns : AssocMap FunctionId Definition} {decls : AssocMap FunctionId Declaration}
-    (henv : envAllow fns decls = true) (bufs : Nat → Fin 32 → BitVec 32) (args : Nat → BitVec 32) :
+    (henv : envAllow fns decls = true) (bufs : Nat → Fin 32 → BitVec 32) (args : Nat → BitVec 32)
+    (hobl : OblsHold obls bufs args) :
     ∀ (is : List Nat) (w : Fin 32 → BitVec 32), (∀ i ∈ is, i < 32) → is.Nodup →
       (∀ j : Fin 32, j.val ∈ is → w j = bufs sp.out j) →
       SeqRunE fns decls D dl L bufs args is (bufOf w)
@@ -1007,8 +1053,8 @@ theorem seqRunE_of {D : Definition} {dl : DataLayout} {sp : EWSpec}
   | i :: is, w, hlt, hnd, hw => by
     have hi : i < 32 := hlt i List.mem_cons_self
     have hnd' := List.nodup_cons.1 hnd
-    have hl := lane_detHaltsE h hB L hLwf henv bufs args w ⟨i, hi⟩ (hw _ List.mem_cons_self)
-    have ih := seqRunE_of h hB L hLwf henv bufs args is
+    have hl := lane_detHaltsEX h hB L hLwf henv bufs args hobl w ⟨i, hi⟩ (hw _ List.mem_cons_self)
+    have ih := seqRunE_ofX h hB L hLwf henv bufs args hobl is
       (setW w ⟨i, hi⟩ (outWords sp bufs args ⟨i, hi⟩))
       (fun j hj => hlt j (List.mem_cons_of_mem _ hj)) hnd'.2 (fun j hj => by
         have hne : j ≠ ⟨i, hi⟩ := fun he => hnd'.1 (by subst he; exact hj)
@@ -1026,6 +1072,17 @@ theorem seqRunE_of {D : Definition} {dl : DataLayout} {sp : EWSpec}
           simp [hj, setW, hji, this]
     rw [heq] at ih
     exact .cons hl ih
+
+theorem seqRunE_of {D : Definition} {dl : DataLayout} {sp : EWSpec}
+    (h : srcAnalyze D dl = some sp) {bases : Nat → BitVec 64} (hB : SrcBases sp bases)
+    (L : Layout sp bases) (hLwf : ∀ bytes, (L.M bytes).WellFormed)
+    {fns : AssocMap FunctionId Definition} {decls : AssocMap FunctionId Declaration}
+    (henv : envAllow fns decls = true) (bufs : Nat → Fin 32 → BitVec 32) (args : Nat → BitVec 32) :
+    ∀ (is : List Nat) (w : Fin 32 → BitVec 32), (∀ i ∈ is, i < 32) → is.Nodup →
+      (∀ j : Fin 32, j.val ∈ is → w j = bufs sp.out j) →
+      SeqRunE fns decls D dl L bufs args is (bufOf w)
+        (bufOf (fun j => if j.val ∈ is then outWords sp bufs args j else w j)) :=
+  seqRunE_ofX (srcAnalyze_X h) hB L hLwf henv bufs args (fun _ _ ho => by cases ho)
 
 /-- **Definedness of the full module.** For an analysed kernel and the tables of a module that
 `envOk` accepts, with the full module's layouts `Lf` (well-formed memory):
@@ -1073,6 +1130,94 @@ theorem full_source_defined {D : Definition} {dl : DataLayout} {sp : EWSpec}
       rw [ite_eq_left (hperm.mem_iff.2 (List.mem_range.2 j.isLt))]
     rw [heq] at hr
     exact hr
+
+/-! ## The full module with obligations -/
+
+/-- **The full module's sequential run with obligations.** For a definition that `srcAnalyzeX`
+maps to `(sp, obls)` and the tables of a module that `envOk` accepts, with the full module's
+layouts `Lf` (well-formed memory): for bases with the contract `SrcBases`, any launch content
+`bufs` and `i32` arguments `args` on which every obligation holds in every work-item
+(`OblsHold`), the 32 work-items in any order end with `out = outWords sp bufs args`. -/
+theorem full_seqRunX {D : Definition} {dl : DataLayout} {sp : EWSpec} {obls : List Obl}
+    (h : srcAnalyzeX D dl = some (sp, obls)) {fns : AssocMap FunctionId Definition}
+    {decls : AssocMap FunctionId Declaration} (henv : envOk fns decls = true)
+    (Lf : (bases : Nat → BitVec 64) → Layout sp bases)
+    (hLwf : ∀ bases, SrcBases sp bases → ∀ bytes, ((Lf bases).M bytes).WellFormed) :
+    ∀ bases, SrcBases sp bases → ∀ (bufs : Nat → Fin 32 → BitVec 32) (args : Nat → BitVec 32),
+      OblsHold obls bufs args → ∀ (order : List Nat), order.Perm (List.range 32) →
+      SeqRunE fns decls D dl (Lf bases) bufs args order (bufOf (bufs sp.out))
+        (bufOf (outWords sp bufs args)) := by
+  intro bases hB bufs args hobl order hperm
+  have hr := seqRunE_ofX h hB (Lf bases) (hLwf bases hB) (envAllow_of_envOk henv) bufs args hobl
+    order (bufs sp.out) (fun i hi => List.mem_range.1 (hperm.subset hi))
+    (hperm.nodup_iff.2 List.nodup_range) (fun _ _ => rfl)
+  have heq : (fun j : Fin 32 => if j.val ∈ order then outWords sp bufs args j
+      else bufs sp.out j) = outWords sp bufs args := by
+    funext j
+    rw [ite_eq_left (hperm.mem_iff.2 (List.mem_range.2 j.isLt))]
+  rw [heq] at hr
+  exact hr
+
+/-- The contract of a work-item's call with obligations: `LaneIn.ok`, and every obligation
+holds in every work-item (`OblsHold`). -/
+def LaneIn.okX (sp : EWSpec) (obls : List Obl) (i : LaneIn) : Prop :=
+  i.ok sp ∧ OblsHold obls i.bufs i.args
+
+/-- `callE_results` with obligations: in any environment, on an input where every obligation
+holds, the results of the call are exactly `done (some (laneOut sp i))`. -/
+theorem callE_resultsX {D : Definition} {dl : DataLayout} {sp : EWSpec} {obls : List Obl}
+    (h : srcAnalyzeX D dl = some (sp, obls)) {i : LaneIn} (hi : i.okX sp obls)
+    (L : Layout sp i.bases) (hLwf : ∀ bytes, (L.M bytes).WellFormed)
+    {fns : AssocMap FunctionId Definition} {decls : AssocMap FunctionId Declaration}
+    (henv : envAllow fns decls = true) (r : Result (Option (Array MemByte))) :
+    runResult llvmRel isHalted (outObs L) (callE fns decls L D dl i.bufs i.args (bufOf i.w) i.l.val) r
+      ↔ r = .done (some (laneOut sp i)) := by
+  have hd := lane_detHaltsEX h hi.1.1 L hLwf henv i.bufs i.args hi.2 i.w i.l hi.1.2
+  obtain ⟨n, hp'⟩ := detPath_isHalted hd
+  have hout : isPtrAt sp.params sp.out = true := by
+    have := (analyzedX h).1.wf
+    simp only [EWSpec.wf, Bool.and_eq_true] at this
+    exact this.1
+  rw [hp'.runResult_iff, outObs_memL L hout]
+  exact Iff.rfl
+
+/-- **Projection theorem with obligations** (`projection_refines_full` for `srcAnalyzeX`): on
+every input of the contract where every obligation holds (`LaneIn.okX`), the full call and the
+projected call `laneCall` have the same results. -/
+theorem projection_refines_fullX {D : Definition} {dl : DataLayout} {sp : EWSpec}
+    {obls : List Obl} (h : srcAnalyzeX D dl = some (sp, obls))
+    {fns : AssocMap FunctionId Definition} {decls : AssocMap FunctionId Declaration}
+    (henv : envOk fns decls = true) (Lf : (bases : Nat → BitVec 64) → Layout sp bases)
+    (hLwf : ∀ bases, SrcBases sp bases → ∀ bytes, ((Lf bases).M bytes).WellFormed) :
+    Equiv (LaneIn.okX sp obls) (fullBeh fns decls D dl sp Lf) (projBeh D dl sp) := by
+  have hout : isPtrAt sp.params sp.out = true := by
+    have := (analyzedX h).1.wf
+    simp only [EWSpec.wf, Bool.and_eq_true] at this
+    exact this.1
+  have key : ∀ i, i.okX sp obls → ∀ r, fullBeh fns decls D dl sp Lf i r ↔ projBeh D dl sp i r := by
+    intro i hi r
+    simp only [fullBeh, projBeh, laneCall_eq]
+    rw [callE_resultsX h hi _ (hLwf _ hi.1.1) (envAllow_of_envOk henv),
+      callE_resultsX h hi _ (memOf_wf hi.1.1 hout) envAllow_empty]
+  exact ⟨fun i hi o ho => (key i hi o).2 ho, fun i hi o ho => (key i hi o).1 ho⟩
+
+/-- **Definedness of the full module with obligations** (`full_source_defined` for
+`srcAnalyzeX`): every work-item call on every input of the contract where every obligation
+holds (`LaneIn.okX`) has a result, and every result is a normal completion; the 32 work-items
+in any order end with `out = outWords sp bufs args` (`full_seqRunX`). -/
+theorem full_source_definedX {D : Definition} {dl : DataLayout} {sp : EWSpec} {obls : List Obl}
+    (h : srcAnalyzeX D dl = some (sp, obls)) {fns : AssocMap FunctionId Definition}
+    {decls : AssocMap FunctionId Declaration} (henv : envOk fns decls = true)
+    (Lf : (bases : Nat → BitVec 64) → Layout sp bases)
+    (hLwf : ∀ bases, SrcBases sp bases → ∀ bytes, ((Lf bases).M bytes).WellFormed) :
+    SourceDefined (LaneIn.okX sp obls) (fullBeh fns decls D dl sp Lf) ∧
+    (∀ bases, SrcBases sp bases → ∀ (bufs : Nat → Fin 32 → BitVec 32) (args : Nat → BitVec 32),
+      OblsHold obls bufs args → ∀ (order : List Nat), order.Perm (List.range 32) →
+      SeqRunE fns decls D dl (Lf bases) bufs args order (bufOf (bufs sp.out))
+        (bufOf (outWords sp bufs args))) := by
+  refine ⟨fun i hi => ?_, full_seqRunX h henv Lf hLwf⟩
+  have key := callE_resultsX h hi (Lf i.bases) (hLwf _ hi.1.1) (envAllow_of_envOk henv)
+  exact ⟨⟨_, (key _).2 rfl⟩, fun r hr => ⟨_, (key r).1 hr⟩⟩
 
 /-- The full module's layouts of `rjdiff`: the module memory `base`, the buffers at
 `rjdiffIds`, the next address `A bases`. -/

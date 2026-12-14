@@ -50,6 +50,13 @@ inductive Pos where
   | instFlag (opcode : String)
   /-- A metadata attachment of an instruction of the kernel. -/
   | metadata
+  /-- A function attribute of the declaration of the intrinsic `name` of the source analysis
+  (`llvm.{s,u}{min,max}.i32`, `llvm.abs.i32`; `RjLLVM.CheckedModule.libNames`). -/
+  | libFn (name : String)
+  /-- An attribute of parameter `k` of the declaration of the intrinsic `name`. -/
+  | libParam (name : String) (k : Nat)
+  /-- A return attribute of the declaration of the intrinsic `name`. -/
+  | libRet (name : String)
   deriving DecidableEq, Repr
 
 /-- The memory-effect permission of `memory(...)` for argument memory. -/
@@ -105,7 +112,8 @@ inductive Obligation where
   /-- The kernel's accesses (all through pointer parameters) are within `memory(...)`. -/
   | memArg (p : MemPerm)
   /-- The kernel calls no function and no intrinsic other than
-  `llvm.amdgcn.workitem.id.x`. -/
+  `llvm.amdgcn.workitem.id.x` and the intrinsics of the source analysis
+  (`llvm.{s,u}{min,max}.i32`, `llvm.abs.i32`: no memory access, no side effect). -/
   | onlyWid
   /-- The kernel does not call `llvm.amdgcn.<intrinsic>`. -/
   | noCall (intrinsic : String)
@@ -121,6 +129,12 @@ inductive Obligation where
   | targetFeatures (v : String)
   /-- The parameter is a pointer (`ptr addrspace(1)`). -/
   | isPtr (k : Nat)
+  /-- The flag `f` of an instruction `op` is one that the analysis of the kernel's class handles:
+  `samesign` on `icmp` in the control-flow class (`cfSrcAnalyze` accepts it only when both
+  operands are non-negative), `nsw`, `nuw`, `exact`, `disjoint` in the class with definedness
+  obligations (`srcAnalyzeX`: each flagged instruction gives an obligation, a precondition of
+  the contract, `ContractDesc.pre`). -/
+  | flagClass (op f : String)
   deriving DecidableEq, Repr
 
 /-- The class of an accepted field. -/
@@ -152,14 +166,43 @@ def featureHints : List String :=
    "amdgpu-no-heap-ptr", "amdgpu-no-hostcall-ptr", "amdgpu-no-lds-dma",
    "amdgpu-no-multigrid-sync-arg", "amdgpu-no-wwm"]
 
+/-- A function attribute of the declaration of the intrinsic `name` (`llvm.{s,u}{min,max}.i32`,
+`llvm.abs.i32`): a fact about the intrinsic, which the semantics evaluates as a pure function of
+its operands. `nocreateundeforpoison` holds for the minimum and maximum (defined operands give a
+defined result), not for `llvm.abs.i32` (`is_int_min_poison`). -/
+def classifyLibFn (name a : String) : Decision :=
+  match a with
+  | "mustprogress" | "willreturn" | "nofree" | "nosync" | "nounwind" | "norecurse"
+  | "nocallback" | "speculatable" =>
+    .accept .modelled [] s!"{name} has no side effect, no memory access and no UB (the semantics \
+evaluates it as a pure function of its operands)"
+  | "nocreateundeforpoison" =>
+    if name == "llvm.abs.i32" then .unknown s!"nocreateundeforpoison on {name}"
+    else .accept .modelled [] s!"{name} of defined operands is defined (the semantics' intrinsic)"
+  | _ =>
+    if a == "memory(none)" then
+      .accept .modelled [] s!"{name} reads and writes no memory"
+    else .unknown s!"the function attribute {a} of {name}"
+
+/-- A parameter attribute of the declaration of the intrinsic `name`: `immarg` on the `i1`
+operand of `llvm.abs.i32` (the source analysis takes the operand as a constant, `SInstr.abs`). -/
+def classifyLibParam (name : String) (k : Nat) (a : String) : Decision :=
+  if a == "immarg" && name == "llvm.abs.i32" && k == 1 then
+    .accept .modelled [] "the analysis takes the is_int_min_poison operand as a constant"
+  else .unknown s!"the attribute {a} of parameter {k} of {name}"
+
 /-- A function attribute that describes what the kernel does and that the class has. -/
 def classifyFnWord (pos : Pos) (a : String) : Decision :=
+  match pos with
+  | .libFn name => classifyLibFn name a
+  | _ =>
   match a with
   | "mustprogress" | "willreturn" =>
     .accept .modelled [] "every work-item halts (lane_detHalts, full_source_defined)"
   | "nofree" | "nosync" | "nounwind" | "norecurse" | "nocallback" =>
-    .accept .modelled [.onlyWid] "the kernel's only call is llvm.amdgcn.workitem.id.x: no free, \
-no synchronisation, no unwinding, no recursion, no callback"
+    .accept .modelled [.onlyWid] "the kernel calls only llvm.amdgcn.workitem.id.x and the pure \
+intrinsics of the source analysis: no free, no synchronisation, no unwinding, no recursion, no \
+callback"
   | "speculatable" =>
     if pos == .widFn then .accept .modelled [] "the intrinsic has no side effect and no UB \
 (the semantics evaluates it as the work-item ID)"
@@ -268,10 +311,11 @@ def classifyKernelPost (a : String) : Decision :=
 def classifyCallSite (a : String) : Decision :=
   match a with
   | "nounwind" | "nofree" | "nosync" | "willreturn" | "mustprogress" | "nocallback" =>
-    .accept .modelled [] "the work-item intrinsic has no side effect"
+    .accept .modelled [] "the called intrinsic (the work-item ID or a pure intrinsic of the \
+source analysis) has no side effect"
   | _ =>
     if a.startsWith "memory(" && memArgPerm? a == some .none then
-      .accept .modelled [] "the work-item intrinsic reads no memory"
+      .accept .modelled [] "the called intrinsic reads no memory"
     else .unknown s!"the call-site attribute {a}"
 
 /-- A flag or keyword of an instruction. -/
@@ -281,8 +325,15 @@ def classifyFlag (op f : String) : Decision :=
   | "getelementptr", "inbounds" | "getelementptr", "nuw" | "getelementptr", "nusw" =>
     .accept .modelled [] "the slot of work-item l is inside its 128-byte buffer (gep_val)"
   | "call", "tail" => .accept .modelled [] "the semantics models tail calls"
+  | "add", "nsw" | "add", "nuw" | "sub", "nsw" | "sub", "nuw" | "mul", "nsw" | "mul", "nuw"
+  | "shl", "nsw" | "shl", "nuw" | "lshr", "exact" | "ashr", "exact" | "or", "disjoint" =>
+    .accept .modelled [.flagClass op f] s!"{op} {f}: a definedness obligation of the kernel \
+(srcAnalyzeX), stated as a precondition of the contract (ContractDesc.pre)"
+  | "icmp", "samesign" =>
+    .accept .modelled [.flagClass op f] "icmp samesign: cfSrcAnalyze accepts it only when both \
+operands are non-negative, so the flag does not make the result poison"
   | _, "nsw" | _, "nuw" | _, "exact" | _, "disjoint" | _, "samesign" =>
-    .rejected s!"{op} {f}: srcAnalyze accepts only arithmetic without poison-generating flags"
+    .rejected s!"{op} {f}: no analysis of the supported classes handles the flag on {op}"
   | _, "volatile" => .rejected s!"{op} volatile: the contract excludes volatile accesses"
   | _, "atomic" => .rejected s!"{op} atomic: the contract excludes atomic accesses"
   | _, _ => .unknown s!"the flag {f} of {op}"
@@ -308,5 +359,8 @@ def classify (pos : Pos) (a : String) : Decision :=
     | .callSite => classifyCallSite a
     | .instFlag op => classifyFlag op a
     | .metadata => classifyMetadata a
+    | .libFn name => classifyLibFn name a
+    | .libParam name k => classifyLibParam name k a
+    | .libRet name => .unknown s!"the return attribute {a} of {name}"
 
 end RjLLVM.AttrPolicy

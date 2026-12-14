@@ -226,12 +226,23 @@ def preCheck (root : System.FilePath) (kernel : String) (f : Files) :
   return .ok (some e, source)
 
 /-- The contract check of the generated certificate: the contract must be the canonical contract
-of the kernel's specification (`RjLLVMCli.EWContract`). -/
+of the kernel's specification (`RjLLVMCli.EWContract`). First the definedness obligations: the
+field `pre` must state exactly the obligations of the source (`srcAnalyzeX`), in order, else
+INVALID INPUT; no obligation may be dropped. -/
 def genContractCheck (kernel source : String) (contract : ByteArray) : Except Verdict Unit := do
   let (k, sp) ← analyzeSource source kernel
   let some ctext := String.fromUTF8? contract | throw (.invalidInput (.malformed "the contract"))
   let .ok cj := Json.parse ctext | throw (.invalidInput (.malformed "the contract is not valid JSON"))
-  unless jsonEquiv cj (ewContractJson kernel k.paramNames sp k.checked.accesses) do
+  let obls := k.checked.obls
+  let canonPre := preJson k.paramNames obls
+  let userPre := (cj.getObjVal? "pre").toOption.getD (Json.arr #[])
+  unless jsonEquiv userPre canonPre do
+    let want := if obls.isEmpty then "no obligation (no field pre)" else
+      "; ".intercalate (obls.map (oblText k.paramNames))
+    throw (.invalidInput (.mismatch s!"the contract's precondition pre is not the list of the \
+definedness obligations of the source: the source has {obls.length} ({want}); the contract must \
+state each of them, in order, as `rjtv contract` prints them"))
+  unless jsonEquiv cj (ewContractJson kernel k.paramNames sp k.checked.accesses obls) do
     throw (.unknown (.unsupportedSource
       s!"the contract is not the canonical contract of {kernel} (`rjtv contract` prints it)"))
 
@@ -477,6 +488,9 @@ structure Derived where
   witness? : Option Json := none
   /-- The words of the assembly path (format 3), when they were read. -/
   code? : Option CodeInfo := none
+  /-- The checked module of the source, when the source is in a class (the class, the
+  obligations, the parameter names). -/
+  kernel? : Option Kernel := none
 
 /-- The verdict of a request for a profile without a theorem. -/
 def missingVerdict (p : Profile) : Verdict :=
@@ -670,6 +684,7 @@ def deriveAsm (root dir : System.FilePath) (kernel : String) (f : AsmFiles) (p :
   let (source, cj) ← match preCheckInputs kernel f with
     | .ok r => pure r
     | .error v => return { d00 with verdict := v }
+  let d00 := { d00 with kernel? := (kernelOf source kernel).toOption }
   let code ← match ← extractWords root dir f.origin f.origin.copyName kernel with
     | .ok c => pure c
     | .error v => return { d00 with verdict := v }
@@ -697,9 +712,9 @@ def deriveAsm (root dir : System.FilePath) (kernel : String) (f : AsmFiles) (p :
         return { d0 with verdict := v }
       unless hasAsmTemplate p do return { d0 with verdict := missingAsmVerdict p }
       match ← generateAsm dir kernel code.words p with
-      | .error v =>
+      | .error (v, search) =>
         -- A counterexample search needs a code object (`rjdiff` runs it): `--target` only.
-        if f.origin == .hsaco then
+        if f.origin == .hsaco && search then
           let (v', w) ← withCounterexample root dir kernel v mode
           return { d0 with verdict := v', witness? := w }
         return { d0 with verdict := v }
@@ -773,6 +788,17 @@ def renderOrdered (fields : List (String × Json)) : String :=
     s!"  {(Json.str kv.1).compress}: {v}"
   "{\n" ++ ",\n".intercalate (fields.map item) ++ "\n}\n"
 
+/-- The claim of the assembly path for the class of the kernel, with the obligations of the
+contract's precondition `pre` (the class with definedness obligations). -/
+def claimText (d : Derived) (p : Profile) : String :=
+  let base := asmClaimOf (d.kernel?.map (·.checked.cls)) p
+  match d.kernel? with
+  | some k =>
+    if k.checked.obls.isEmpty then base
+    else base ++ s!" The precondition contract.pre ({k.checked.obls.length} obligation(s)): " ++
+      "; ".intercalate (k.checked.obls.map (oblText k.paramNames)) ++ "."
+  | none => base
+
 def resultFields (r : ResultInfo) : List (String × Json) :=
   let input (p : String) (h : Option String) : Json :=
     Json.mkObj [("path", Json.str p), ("sha256", jsonOpt h)]
@@ -799,7 +825,14 @@ def resultFields (r : ResultInfo) : List (String × Json) :=
     ("guarantee", match r.d.verdict with
       | .verified _ => Json.str r.profile.guarantee
       | _ => Json.null),
-    ("claim", Json.str (if r.asm then r.profile.asmClaim else r.profile.claim)),
+    ("claim", Json.str (if r.asm then claimText r.d r.profile else r.profile.claim)),
+    ("kernel_class", match r.d.kernel? with
+      | some k => Json.str k.checked.cls.id
+      | none => Json.null),
+    ("contract", match r.d.kernel? with
+      | some k => Json.mkObj [("class", Json.str k.checked.cls.name),
+          ("pre", preJson k.paramNames k.checked.obls)]
+      | none => Json.null),
     ("theorem", if r.certSha?.isSome then Json.str certTheorem else Json.null),
     ("theorem_type", jsonOpt r.d.theoremType?),
     ("library_theorem", jsonOpt (iss.map (·.libTheorem))),
@@ -1020,9 +1053,9 @@ def genCmd (o : Opts) (root : System.FilePath) : IO UInt32 := do
     | .error v => return ← finish kernel v
   IO.FS.writeFile (out / "code.json") (code.json.compress ++ "\n")
   match ← generateAsm out kernel code.words profile with
-  | .error v => finish kernel v
+  | .error (v, _) => finish kernel v
   | .ok g =>
-    IO.println s!"rjtv: wrote {out / "gen"} spec={EWSpec.toLean g.spec}"
+    IO.println s!"rjtv: wrote {out / "gen"} class={g.kernel.checked.cls.id} spec={g.specText}"
     return 0
 
 /-! ## `replay` and `revalidate` -/
