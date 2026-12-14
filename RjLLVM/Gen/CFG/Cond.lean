@@ -246,6 +246,7 @@ theorem _root_.RjLLVM.Gen.LExpr.beq_refl : ∀ e : LExpr, LExpr.beq e e = true
   | .sub a b => by simp [LExpr.beq, LExpr.beq_refl a, LExpr.beq_refl b]
   | .not a => by simp [LExpr.beq, LExpr.beq_refl a]
   | .shl a _ | .lshr a _ | .ashr a _ => by simp [LExpr.beq, LExpr.beq_refl a]
+  | .shlv a b | .lshrv a b | .ashrv a b => by simp [LExpr.beq, LExpr.beq_refl a, LExpr.beq_refl b]
 
 /-- Equality of atoms that the kernel evaluates. -/
 def Atom.beq (x y : Atom) : Bool := x.k == y.k && LExpr.beq x.a y.a && LExpr.beq x.b y.b

@@ -79,7 +79,7 @@ def isaOp (t : TI) (e : Eff) : AsyncMode.Op cfg :=
     | _ => aluOp n (fun _ => []) none
   | .smov D S => aluOp 1 (movW D S) none
   | .vmov n D a => aluOp n (wUnary D id a) none
-  | .vbin op n D a c => aluOp n (wBinary D op.F a c) none
+  | .vbin op n D a c => aluOp n (op.W D a c) none
   | .vtern op n D a c d => aluOp n (wTernary D op.F a c d) none
 
 /-- The operation of body index `j`. -/
