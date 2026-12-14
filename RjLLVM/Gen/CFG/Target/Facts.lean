@@ -1,0 +1,137 @@
+-- SPDX-License-Identifier: MIT
+import RjLLVM.Gen.CFG.Target.Prog
+
+set_option maxRecDepth 100000
+
+/-!
+# Control flow, target side: the facts of a body by tactic
+
+`cfg_facts` proves `∀ b, CFacts b body 0 P` for a concrete body and item list `P`: it splits
+`CFacts` (`CFacts.cons`, `CFacts.nil`) and proves the fact `CI.Ok b code k i` of each item by
+`cfg_fact`, which selects the tactic of the item's kind: `tgt_fact` for a straight-line
+instruction (`RjLLVM.Gen.Target.Facts`), the `cfg_fact_*` tactics of
+`RjLLVM.Gen.CFG.Target.Isa` for the others. Each item has its own heartbeat budget.
+-/
+
+namespace RjLLVM.Gen.CFG.Target
+
+open RjIsa RjIsa.Machine RjIsa.Exec RjIsa.Logic RjIsa.Logic.Cdna5 RjIsa.Logic.Examples.Cdna5
+  RjIsa.Logic.Cdna5.Auto
+open RjLLVM.Gen.Target
+
+/-- The fact `InstOkW b code k n (wCmpF .vccLo true (CmpP.f p) a c) none` of one
+`v_cmp_*_e32`. -/
+macro "cfg_fact_vcmp32" : tactic => `(tactic| (
+  refine vcmp32_ok (f := ?f) (bd := ?bd) (name := ?name) (m := ?m) (oa := ?oa) (oc := ?oc)
+    (commit := ?commit) ?hp ?hk ?hs ?hd ?hsz ?hf ?hkern ?hsalu ?hbody ?hm ?hxa ?ha ?hc ?hcm
+  case hd => tgt_dec
+  case hp => decide
+  case hk => decide
+  case hs => decide
+  case hsz => rfl
+  case hf => rfl
+  case hkern => rfl
+  case hsalu => rfl
+  case hbody => body_rfl
+  case hm => rfl
+  case hxa => decide
+  case ha => tgt_src
+  case hc => tgt_src
+  case hcm => exact commitIs_vccF _ rfl _
+  done))
+
+/-- The fact `InstOkW b code k n (wCmpF (.sgpr D) false (CmpP.f p) a c) none` of one
+`v_cmp_*_e64`. -/
+macro "cfg_fact_vcmp64" : tactic => `(tactic| (
+  refine vcmp64_ok (f := ?f) (bd := ?bd) (name := ?name) (m := ?m) (oa := ?oa) (oc := ?oc)
+    (commit := ?commit) ?hp ?hk ?hs ?hd ?hsz ?hf ?hkern ?hsalu ?hbody ?hm ?hxa ?ha ?hc ?hcm ?hD
+  case hd => tgt_dec
+  case hp => decide
+  case hk => decide
+  case hs => decide
+  case hsz => rfl
+  case hf => rfl
+  case hkern => rfl
+  case hsalu => rfl
+  case hbody => body_rfl
+  case hm => rfl
+  case hxa => decide
+  case ha => tgt_src
+  case hc => tgt_src
+  case hcm => exact commitIs_sdstF _ rfl (by decide)
+  case hD => decide
+  done))
+
+open Lean Elab Tactic in
+/-- The fact of one item `CI.Ok b code k i`: the tactic of the kind of `i`, and for the SALU
+forms the tactic of the class of its operation (one decode per item: a failed decode is not
+backtracked). -/
+elab "cfg_fact" : tactic => do
+  let t ← instantiateMVars (← getMainTarget)
+  unless t.isAppOfArity ``CI.Ok 4 do throwError "cfg_fact: the goal is not `CI.Ok b code k i`"
+  let i ← Meta.whnf t.getAppArgs[3]!
+  let args := i.getAppArgs
+  let head (e : Expr) : MetaM (Option Name) := return (← Meta.whnf e).getAppFn.constName?
+  evalTactic (← `(tactic| dsimp only [CI.Ok, XK.W, SOp.K, SOp.c, SOp.F, mcell, Option.isNone]))
+  match i.getAppFn.constName? with
+  | some ``CI.ti => evalTactic (← `(tactic| tgt_fact))
+  | some ``CI.smask =>
+    match ← head args[0]! with
+    | some ``SOp.mov => evalTactic (← `(tactic| cfg_fact_smask_at 1 mirrorS_s_mov_b32))
+    | some ``SOp.and => evalTactic (← `(tactic| cfg_fact_smask_at 210 mirrorS_s_and_b32))
+    | some ``SOp.or => evalTactic (← `(tactic| cfg_fact_smask_at 212 mirrorS_s_or_b32))
+    | some ``SOp.xor => evalTactic (← `(tactic| cfg_fact_smask_at 214 mirrorS_s_xor_b32))
+    | some ``SOp.andn1 =>
+      evalTactic (← `(tactic| cfg_fact_smask_at 222 mirrorS_s_and_not1_b32))
+    | _ => throwError "cfg_fact: the SALU operation is not a constructor of `SOp`"
+  | some ``CI.brz => evalTactic (← `(tactic| cfg_fact_brt))
+  | some ``CI.vcmp =>
+    match ← head args[2]! with
+    | some ``Option.none => evalTactic (← `(tactic| cfg_fact_vcmp32))
+    | _ => evalTactic (← `(tactic| cfg_fact_vcmp64))
+  | some ``CI.cnd =>
+    match ← head args[4]! with
+    | some ``Option.none => evalTactic (← `(tactic| cfg_fact_cnd_at 563))
+    | _ => evalTactic (← `(tactic| cfg_fact_cnd_at 724))
+  | some ``CI.xe =>
+    let x ← Meta.whnf args[1]!
+    match x.getAppFn.constName? with
+    | some ``XK.cmpx => evalTactic (← `(tactic| cfg_fact_cmpx))
+    | some ``XK.saven1 => evalTactic (← `(tactic| cfg_fact_saven1))
+    | some ``XK.sexec =>
+      match ← head x.getAppArgs[0]! with
+      | some ``SOp.and => evalTactic (← `(tactic| cfg_fact_sexec_at 210 mirrorS_s_and_b32))
+      | some ``SOp.or => evalTactic (← `(tactic| cfg_fact_sexec_at 212 mirrorS_s_or_b32))
+      | some ``SOp.xor => evalTactic (← `(tactic| cfg_fact_sexec_at 214 mirrorS_s_xor_b32))
+      | some ``SOp.andn1 =>
+        evalTactic (← `(tactic| cfg_fact_sexec_at 222 mirrorS_s_and_not1_b32))
+      | _ => throwError "cfg_fact: the EXEC operation has no `s_*_b32 exec_lo` form"
+    | _ => throwError "cfg_fact: the EXEC writer is not a constructor of `XK`"
+  | _ => throwError "cfg_fact: the item is not a constructor of `CI`"
+
+open Lean Elab Tactic in
+/-- **The facts of a body with control flow**: `∀ b, CFacts b body 0 P` for a concrete body and
+list `P`. Each item's fact is proved by `cfg_fact` with a heartbeat budget of 2000000 and a
+recursion limit of 100000; before it, the word index is reduced to a literal. -/
+elab "cfg_facts" : tactic => do
+  evalTactic (← `(tactic| intro b))
+  evalTactic (← `(tactic| repeat' first | apply CFacts.cons | exact CFacts.nil))
+  let gs ← getGoals
+  for g in gs do
+    unless ← g.isAssigned do
+      withTheReader Core.Context
+          (fun c => { c.setOptions (maxRecDepth.set (maxHeartbeats.set c.options 2000000) 100000)
+            with maxRecDepth := 100000, maxHeartbeats := 2000000 * 1000 }) <|
+        withCurrHeartbeats do
+          let t ← instantiateMVars (← g.getType)
+          let g ← if t.isAppOfArity ``CI.Ok 4 then
+              let k ← Meta.reduce t.getAppArgs[2]!
+              g.replaceTargetDefEq (mkAppN t.getAppFn #[t.getAppArgs[0]!, t.getAppArgs[1]!, k,
+                t.getAppArgs[3]!])
+            else pure g
+          setGoals [g]
+          evalTactic (← `(tactic| cfg_fact))
+          unless (← getUnsolvedGoals).isEmpty do throwError "cfg_facts: a fact is not closed"
+  setGoals []
+
+end RjLLVM.Gen.CFG.Target

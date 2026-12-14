@@ -64,7 +64,8 @@ theorem crel_init (ps : List Param) (M : Bytes) {s0 : WaveState cfg}
     (hex : ∀ l < 32, (execOf s0).getLsbD l = true) (hr : Ready s0) :
     CRel ps M s0 CState.init s0 M := by
   refine ⟨fun l hl => ?_, fun l hl => hr.wm l (hex l hl), fun j _ => ?_, fun j _ b hb => ?_,
-    fun r l hl v hv' => ?_, fun _ => rfl, fun p e h => by cases h⟩
+    fun r l hl v hv' => ?_, fun _ => rfl, (fun p e h => by cases h),
+    fun b hb => by cases hb⟩
   · rw [hex l hl]; rfl
   · simp only [CState.init]
     by_cases h0 : j = 0

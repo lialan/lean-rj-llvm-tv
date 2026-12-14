@@ -12,7 +12,8 @@ the environment of lane `l`:
 
 * `g`: the condition of the lane's EXEC bit (`BExpr`; `tt` at the entry);
 * `sg`: the scalar SGPR values of the straight-line analysis (`SV`: the kernarg pointer, kernarg
-  dwords); `sm`: SGPRs that hold a lane mask, as the condition of the lane's bit;
+  dwords); `sm`: SGPRs that hold a lane mask, as the condition of the lane's bit; `vcc`: the
+  same for VCC_LO;
 * `vg`: each VGPR's lane value as a `CExpr` (`unk` where no instruction wrote it). A VALU write
   or a per-lane load into `v[D]` under the condition `g` gives `ite g new old`
   (`CState.setV`), since the lanes outside EXEC keep their values;
@@ -25,6 +26,9 @@ operations, per-lane loads, CMPX). When the branch is taken EXEC is empty, so ev
 condition `g` is false and the inert items, which write only the lanes of EXEC, leave every
 lane as it is: the state after them describes the wave at the target
 (`RjLLVM.Gen.CFG.Target.Sound`).
+
+A compare (`CI.vcmp`) sets its mask cell to `g ∧ compare`; `v_cndmask_b32` (`CI.cnd`) writes
+`ite m c a` under `g`, where `m` is the mask cell's lane condition.
 
 The SGPRs the analysis tracks are `s0`-`s101`; any other SGPR gives `none`. All functions are
 structurally recursive, so the kernel evaluates `cfTgtAnalyze ps body = some r`.
@@ -61,6 +65,34 @@ def salu2 : Nat → Option SOp
   | 212 => some .or
   | 214 => some .xor
   | 222 => some .andn1
+  | _ => none
+
+/-- The predicate of a `v_cmp_*_e32` class (into VCC): the inverse of `CmpP.cmpE32Cls`. -/
+def cmpE32P : Nat → Option CmpP
+  | 455 => some .slt
+  | 457 => some .sle
+  | 458 => some .sgt
+  | 460 => some .sge
+  | 461 => some .ult
+  | 462 => some .eq
+  | 463 => some .ule
+  | 464 => some .ugt
+  | 465 => some .ne
+  | 466 => some .uge
+  | _ => none
+
+/-- The predicate of a `v_cmp_*_e64` class (into an SGPR): the inverse of `CmpP.cmpE64Cls`. -/
+def cmpE64P : Nat → Option CmpP
+  | 1043 => some .slt
+  | 1045 => some .sle
+  | 1046 => some .sgt
+  | 1048 => some .sge
+  | 1049 => some .ult
+  | 1050 => some .eq
+  | 1051 => some .ule
+  | 1052 => some .ugt
+  | 1053 => some .ne
+  | 1054 => some .uge
   | _ => none
 
 /-- A SALU source: `exec_lo`, an SGPR, or an inline constant. -/
@@ -101,7 +133,31 @@ def cclassify (d : Decode.Cdna5.DecodedInst) (n k : Nat) : Option CI :=
         let a ← srcOf (Cdna5.opnd i.srcs 0)
         let b ← srcOf (Cdna5.opnd i.srcs 1)
         some (.xe n (.cmpx p a b))
-      | none => (classify d n).map .ti
+      | none =>
+        match cmpE32P c, cmpE64P c with
+        | some p, _ => do
+          let a ← srcOf (Cdna5.opnd i.srcs 0)
+          let b ← srcOf (Cdna5.opnd i.srcs 1)
+          some (.vcmp p n none a b)
+        | none, some p => do
+          let D ← sdstOf (Cdna5.opnd i.dsts 0)
+          let a ← srcOf (Cdna5.opnd i.srcs 0)
+          let b ← srcOf (Cdna5.opnd i.srcs 1)
+          some (.vcmp p n (some D) a b)
+        | none, none =>
+          if c = 563 then do
+            let r ← vgprOf? (Cdna5.opnd i.dsts 0)
+            let a ← srcOf (Cdna5.opnd i.srcs 0)
+            let b ← srcOf (Cdna5.opnd i.srcs 1)
+            some (.cnd n r a b none)
+          else if c = 724 then do
+            let r ← vgprOf? (Cdna5.opnd i.dsts 0)
+            let a ← srcOf (Cdna5.opnd i.srcs 0)
+            let b ← srcOf (Cdna5.opnd i.srcs 1)
+            match srcOf (Cdna5.opnd i.srcs 2) with
+            | some (.sgpr x) => some (.cnd n r a b (some x))
+            | _ => none
+          else (classify d n).map .ti
 
 /-- Decode from word `k`; `fuel` bounds the number of instructions. -/
 def decodeFromC (body : Array (BitVec 32)) : Nat → Nat → Option (List CI)
@@ -131,6 +187,8 @@ structure CState where
   sg : Nat → SV
   /-- The lane's bit of an SGPR that holds a lane mask. -/
   sm : Nat → Option BExpr
+  /-- The lane's bit of VCC_LO, when it holds a lane mask. -/
+  vcc : Option BExpr
   vg : Nat → CExpr
   kmax : Nat
   loads : List Nat
@@ -141,6 +199,7 @@ def CState.init : CState where
   g := .tt
   sg := fun j => if j = 0 then .kLo else if j = 1 then .kHi else .unk
   sm := fun _ => none
+  vcc := none
   vg := fun r => if r = 0 then .leaf .lane else .unk
   kmax := 0
   loads := []
@@ -170,6 +229,11 @@ def maskOf (A : CState) : SrcK → Option BExpr
   | .sgpr j => if j ≤ 101 then A.sm j else none
   | .const v => if v = 0 then some .ff else if v = BitVec.allOnes 32 then some .tt else none
   | .vgpr _ => none
+
+/-- The lane condition of a mask cell (`mcell`). -/
+def mbit (A : CState) : Option Nat → Option BExpr
+  | none => A.vcc
+  | some j => if j ≤ 101 then A.sm j else none
 
 /-- The value after a write of `e` under the condition `g` over `old`: each arm pruned under its
 condition (`CExpr.prune`). -/
@@ -250,6 +314,7 @@ def CI.inert : CI → Bool
   | .ti (.wait ..) | .ti (.nop ..) | .ti (.vmov ..) | .ti (.vbin ..) | .ti (.vtern ..)
   | .ti (.lload ..) => true
   | .xe _ (.cmpx ..) => true
+  | .cnd .. => true
   | _ => false
 
 /-- One item at word `k`, followed by the items `P`. -/
@@ -280,6 +345,19 @@ def CState.step (ps : List Param) (A : CState) (k : Nat) (P : List CI) : CI → 
       match skipW P j with
       | some (Q, _) => if Q.all CI.inert then some A else none
       | none => none
+    else none
+  | .vcmp p _ D a c =>
+    match srcL ps A a, srcL ps A c with
+    | some ea, some ec =>
+      match D with
+      | none => some { A with vcc := some (BExpr.mkAnd A.g (.cmp p ea ec)) }
+      | some j => if j ≤ 101 then some (A.setS j (BExpr.mkAnd A.g (.cmp p ea ec))) else none
+    | _, _ => none
+  | .cnd _ r a c x =>
+    if r < 1024 then
+      match srcC ps A a, srcC ps A c, mbit A x with
+      | some ea, some ec, some m => some (A.setV r (CExpr.mkIte m ec ea))
+      | _, _, _ => none
     else none
 
 /-- A list of items from word `k`. -/

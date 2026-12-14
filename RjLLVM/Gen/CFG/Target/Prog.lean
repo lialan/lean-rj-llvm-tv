@@ -14,7 +14,11 @@ code:
 * `xe n x`: an instruction that writes EXEC (`XK`): `v_cmpx_*_e32` (EXEC := EXEC ∧ compare),
   `s_and_not1_saveexec_b32 sD, S` (`s[D]` := EXEC, EXEC := `S` ∧ ¬EXEC), and
   `s_{and,or,xor,and_not1}_b32 exec_lo, a, c`;
-* `brz n j t`: `s_cbranch_execz` with SIMM16 `j`, whose target is the word `t` after it.
+* `brz n j t`: `s_cbranch_execz` with SIMM16 `j`, whose target is the word `t` after it;
+* `vcmp p n D a c`: `v_cmp_<p>_e32 a, c` into VCC (`D = none`) or `v_cmp_<p>_e64 sD, a, c`
+  (`D = some j`): the lane mask EXEC ∧ compare;
+* `cnd n r a c x`: `v_cndmask_b32 v[r], a, c, x` on the lanes of EXEC: `c` where the lane's bit
+  of the mask `x` (VCC or an SGPR, `mcell`) is set, else `a`.
 
 `CI.Ok b code k i` is the fact of the step of `i` at word `k` (`RjLLVM.Gen.CFG.Target.Isa`);
 `CFacts` is the facts of a list that covers the code. `skipW P m` splits `P` at `m` words: the
@@ -107,6 +111,11 @@ def XK.W : XK → WaveState cfg → List Write
 
 /-! ## The items -/
 
+/-- The mask cell of a compare or a `v_cndmask_b32`: VCC_LO (`none`) or `s[D]` (`some D`). -/
+def mcell : Option Nat → Cell
+  | none => .vccLo
+  | some D => .sgpr D
+
 /-- An item of a body with control flow. -/
 inductive CI where
   | ti (i : TI)
@@ -114,6 +123,10 @@ inductive CI where
   | xe (n : Nat) (x : XK)
   /-- `s_cbranch_execz` of `n` words with SIMM16 `j` and target word `t`. -/
   | brz (n j t : Nat)
+  /-- `v_cmp_<p>` of `n` words into the mask cell `mcell D`. -/
+  | vcmp (p : CmpP) (n : Nat) (D : Option Nat) (a c : SrcK)
+  /-- `v_cndmask_b32 v[r], a, c, mcell x` of `n` words. -/
+  | cnd (n r : Nat) (a c : SrcK) (x : Option Nat)
   deriving DecidableEq, Repr
 
 /-- The size in words. -/
@@ -122,6 +135,8 @@ def CI.size : CI → Nat
   | .smask _ n .. => n
   | .xe n _ => n
   | .brz n .. => n
+  | .vcmp _ n .. => n
+  | .cnd n .. => n
 
 /-- **The fact of an item** at word `k` of `code` at `b`. -/
 def CI.Ok (b : BitVec 64) (code : Array (BitVec 32)) (k : Nat) : CI → Prop
@@ -129,6 +144,8 @@ def CI.Ok (b : BitVec 64) (code : Array (BitVec 32)) (k : Nat) : CI → Prop
   | .smask op n D a c => InstOkW b code k n (wSalu (some D) op.c op.K a c) none
   | .xe n x => InstOkE b code k n x.W
   | .brz n j t => BrOkT b code k n j t
+  | .vcmp p n D a c => InstOkW b code k n (wCmpF (mcell D) D.isNone p.f a c) none
+  | .cnd n r a c x => InstOkW b code k n (wCnd r a c (mcell x)) none
 
 /-- The facts of a list of items from word `k`, ending at the code's end. -/
 inductive CFacts (b : BitVec 64) (code : Array (BitVec 32)) : Nat → List CI → Prop

@@ -59,6 +59,8 @@ structure CRel (ps : List Param) (M : Bytes) (s0 : WaveState cfg) (A : CState) (
     (∀ l < 32, a l = (argPtr ps M s0 p).toNat + 4 * l) ∧
     (∀ l < 32, ∀ j < 4, byte l j = dwordByte (e.eval (tgtEnv ps M s0 l)) j) ∧
     Mt = lstoreMem M E a 4 byte
+  vcc : ∀ b, A.vcc = some b → ∀ l < 32,
+    (t.readCell .vccLo).getLsbD l = b.eval (tgtEnv ps M s0 l)
 
 /-- The accesses of the abstract state are allowed. -/
 structure CBnd (ps : List Param) (L : Layout) (M : Bytes) (s0 : WaveState cfg) (A : CState) :
@@ -105,12 +107,6 @@ theorem execOf_getLsbD_hi (t : WaveState cfg) {l : Nat} (hl : 32 ≤ l) :
   have h := execOf_lt t
   rw [BitVec.getLsbD]
   exact Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le h (Nat.pow_le_pow_right (by decide) hl))
-
-theorem wm_postW (t : WaveState cfg) (ws : List Write) (n : Nat) (g : Option WaitTarget) :
-    (postW t ws n g).vgprWriteMaskView = t.vgprWriteMaskView := by
-  cases g with
-  | none => exact wm_post t ws n
-  | some x => exact wm_post t ws n
 
 section
 variable {ps : List Param} {M : Bytes} {s0 : WaveState cfg}
@@ -165,7 +161,7 @@ theorem maskOf_bit {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel ps M
   | execLo =>
     simp only [maskOf, Option.some.injEq] at h
     subst h
-    rw [srcV_execLo, setWidth_getLsbD hl]
+    rw [srcV_execLo_eq, setWidth_getLsbD hl]
     exact hR.exec l hl
   | sgpr j =>
     simp only [maskOf] at h
@@ -199,7 +195,7 @@ theorem crel_vW {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0
     CRel ps M s0 (A.setV D e)
       (postW t (RjIsa.Logic.Examples.Cdna5.vWrites D (execOf t) F (List.range 32)) n g) Mt := by
   refine ⟨fun l hl => ?_, fun l hl => ?_, fun j hj => ?_, fun j hj b hb l hl => ?_,
-    fun r l hl v hv => ?_, hR.mem0, hR.mem1⟩
+    fun r l hl v hv => ?_, hR.mem0, hR.mem1, fun b hb l hl => ?_⟩
   · rw [RjLLVM.Fill.execOf_postW' t n g (plainW_vWrites_range hD _ _)]
     exact hR.exec l hl
   · rw [wm_postW]; exact hR.wm l hl
@@ -227,12 +223,15 @@ theorem crel_vW {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0
     · rw [ite_eq_right hr] at hv
       rw [ite_eq_right (fun h => hr h.1.symm)]
       exact hR.vg r l hl v hv
+  · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp),
+      cellAfter_vWrites_other _ _ _ (by simp)]
+    exact hR.vcc b hb l hl
 
 /-- `v[D]` written under a condition that no lane holds: the wave is unchanged. -/
 theorem crel_setV_off {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
     (hoff : ∀ l < 32, A.g.eval (tgtEnv ps M s0 l) = false) (D : Nat) (e : CExpr) :
     CRel ps M s0 (A.setV D e) t Mt := by
-  refine ⟨hR.exec, hR.wm, hR.sg, hR.sm, fun r l hl v hv => ?_, hR.mem0, hR.mem1⟩
+  refine ⟨hR.exec, hR.wm, hR.sg, hR.sm, fun r l hl v hv => ?_, hR.mem0, hR.mem1, hR.vcc⟩
   simp only [CState.setV] at hv
   split at hv
   · rename_i hr
@@ -243,12 +242,12 @@ theorem crel_setV_off {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel p
 
 theorem crel_loads {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
     (x : List Nat) : CRel ps M s0 { A with loads := x } t Mt :=
-  ⟨hR.exec, hR.wm, hR.sg, hR.sm, hR.vg, hR.mem0, hR.mem1⟩
+  ⟨hR.exec, hR.wm, hR.sg, hR.sm, hR.vg, hR.mem0, hR.mem1, hR.vcc⟩
 
 theorem crel_postW_nil {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
     (n : Nat) (g : Option WaitTarget) : CRel ps M s0 A (postW t [] n g) Mt := by
   refine ⟨fun l hl => ?_, fun l hl => ?_, fun j hj => ?_, fun j hj b hb l hl => ?_,
-    fun r l hl v hv => ?_, hR.mem0, hR.mem1⟩
+    fun r l hl v hv => ?_, hR.mem0, hR.mem1, fun b hb l hl => ?_⟩
   · rw [RjLLVM.Fill.execOf_postW' t n g plainW_nil]; exact hR.exec l hl
   · rw [wm_postW]; exact hR.wm l hl
   · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp), cellAfter_nil]
@@ -257,17 +256,20 @@ theorem crel_postW_nil {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel 
     exact hR.sm j hj b hb l hl
   · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp), cellAfter_nil]
     exact hR.vg r l hl v hv
+  · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp), cellAfter_nil]
+    exact hR.vcc b hb l hl
 
 /-- A branch's post-state: only the PC changes. -/
 theorem crel_brPost {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
     (n j : Nat) : CRel ps M s0 A (brPost t n j) Mt := by
   refine ⟨fun l hl => ?_, fun l hl => ?_, fun i hi => ?_, fun i hi b hb l hl => ?_,
-    fun r l hl v hv => ?_, hR.mem0, hR.mem1⟩
+    fun r l hl v hv => ?_, hR.mem0, hR.mem1, fun b hb l hl => ?_⟩
   · rw [execOf_brPost]; exact hR.exec l hl
   · rw [wm_brPost]; exact hR.wm l hl
   · rw [readCell_brPost t n j (by simp) (by simp)]; exact hR.sg i hi
   · rw [readCell_brPost t n j (by simp) (by simp)]; exact hR.sm i hi b hb l hl
   · rw [readCell_brPost t n j (by simp) (by simp)]; exact hR.vg r l hl v hv
+  · rw [readCell_brPost t n j (by simp) (by simp)]; exact hR.vcc b hb l hl
 
 /-! ## Lane addresses -/
 
@@ -303,6 +305,16 @@ theorem laneAddr_ptrC {A : CState} {t : WaveState cfg} {Mt : Bytes} {S V p : Nat
 
 /-! ## Scalar steps -/
 
+theorem cellAfter_loadW_vccLo (f : Bytes) (D : Nat) (A : BitVec 64) (v : BitVec 32) :
+    ∀ cnt, cellAfter .vccLo (loadW f D cnt A) v = v
+  | 0 => rfl
+  | cnt + 1 => by
+    have e : loadW f D (cnt + 1) A = loadW f D cnt A ++
+        [Operand.Write.word (.sgpr (D + cnt)) (wordOf f (A.toNat + 4 * cnt))] := by
+      simp [loadW, List.range_succ]
+    rw [e, cellAfter_append, cellAfter_loadW_vccLo f D A v cnt]
+    simp
+
 theorem crel_sload {A : CState} {t : WaveState cfg} (hR : CRel ps M s0 A t M) {D cnt S off n : Nat}
     (hD : D + cnt ≤ 128)
     (hA : (sA S (off : Int) (Operand.readLoc t)).toNat = (kernAddr s0).toNat + off) :
@@ -314,7 +326,7 @@ theorem crel_sload {A : CState} {t : WaveState cfg} (hR : CRel ps M s0 A t M) {D
   have hinb : ∀ i < cnt, (Cell.sgpr (D + i)).InBounds cfg := fun i hi =>
     RjLLVM.Add3Kernel.sgpr_inb (by omega)
   refine ⟨fun l hl => ?_, fun l hl => ?_, fun j hj => ?_, fun j hj b hb l hl => ?_,
-    fun r l hl v hv => ?_, hR.mem0, hR.mem1⟩
+    fun r l hl v hv => ?_, hR.mem0, hR.mem1, fun b hb l hl => ?_⟩
   · rw [execOf_post' n (plainW_loadW M _ hinb)]; exact hR.exec l hl
   · rw [wm_post]; exact hR.wm l hl
   · rw [readCell_issuePost_eq _ _ _ (by simp) (by simp), RjLLVM.Add3Kernel.cellAfter_loadW_sgpr]
@@ -335,6 +347,8 @@ theorem crel_sload {A : CState} {t : WaveState cfg} (hR : CRel ps M s0 A t M) {D
       exact hR.sm j hj b hb l hl
   · rw [readCell_issuePost_eq _ _ _ (by simp) (by simp), cellAfter_loadW_vgpr]
     exact hR.vg r l hl v hv
+  · rw [readCell_issuePost_eq _ _ _ (by simp) (by simp), cellAfter_loadW_vccLo]
+    exact hR.vcc b hb l hl
 
 theorem crel_smov {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
     {D S : Nat} (hD : D + 1 ≤ 101) (hS : S + 1 ≤ 101) :
@@ -358,7 +372,7 @@ theorem crel_smov {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel ps M 
         simp [hiD]
       · simp [h0, h1, Ne.symm h0, Ne.symm h1]
   refine ⟨fun l hl => ?_, fun l hl => ?_, fun j hj => ?_, fun j hj b hb l hl => ?_,
-    fun r l hl v hv => ?_, hR.mem0, hR.mem1⟩
+    fun r l hl v hv => ?_, hR.mem0, hR.mem1, fun b hb l hl => ?_⟩
   · rw [RjLLVM.Fill.execOf_postW' t 1 none (plainW_movW hD t)]; exact hR.exec l hl
   · rw [wm_postW]; exact hR.wm l hl
   · rw [key]
@@ -380,6 +394,10 @@ theorem crel_smov {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel ps M 
     simp only [movW, cellAfter_cons_word, cellAfter_nil]
     simp only [reduceCtorEq, false_and, ite_false]
     exact hR.vg r l hl v hv
+  · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp)]
+    simp only [movW, cellAfter_cons_word, cellAfter_nil]
+    simp only [reduceCtorEq, false_and, ite_false]
+    exact hR.vcc b hb l hl
 
 /-- A SGPR set to a lane mask and EXEC set to the lane condition `g'`. -/
 theorem crel_setSG {A : CState} {t t' : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
@@ -388,10 +406,11 @@ theorem crel_setSG {A : CState} {t t' : WaveState cfg} {Mt : Bytes} (hR : CRel p
     (hwm : t'.vgprWriteMaskView = t.vgprWriteMaskView)
     (hs : ∀ j ≤ 101, t'.readCell (.sgpr j) = if j = D then v else t.readCell (.sgpr j))
     (hv : ∀ r l, t'.readCell (.vgpr r l) = t.readCell (.vgpr r l))
+    (hvcc : t'.readCell .vccLo = t.readCell .vccLo)
     (hb : ∀ l < 32, v.getLsbD l = b.eval (tgtEnv ps M s0 l)) :
     CRel ps M s0 { A.setS D b with g := g' } t' Mt := by
   refine ⟨hexec, fun l hl => ?_, fun j hj => ?_, fun j hj b' hb' l hl => ?_,
-    fun r l hl w hw => ?_, hR.mem0, hR.mem1⟩
+    fun r l hl w hw => ?_, hR.mem0, hR.mem1, fun b' hb' l hl => ?_⟩
   · rw [hwm]; exact hR.wm l hl
   · rw [hs j hj]
     simp only [CState.setS]
@@ -404,6 +423,7 @@ theorem crel_setSG {A : CState} {t t' : WaveState cfg} {Mt : Bytes} (hR : CRel p
     · rename_i h; rw [if_pos h, Option.some.injEq] at hb'; subst hb'; exact hb l hl
     · rename_i h; rw [if_neg h] at hb'; exact hR.sm j hj b' hb' l hl
   · rw [hv]; exact hR.vg r l hl w hw
+  · rw [hvcc]; exact hR.vcc b' hb' l hl
 
 /-- A SGPR set to a lane mask. -/
 theorem crel_setS {A : CState} {t t' : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
@@ -411,23 +431,46 @@ theorem crel_setS {A : CState} {t t' : WaveState cfg} {Mt : Bytes} (hR : CRel ps
     (hexec : execOf t' = execOf t) (hwm : t'.vgprWriteMaskView = t.vgprWriteMaskView)
     (hs : ∀ j ≤ 101, t'.readCell (.sgpr j) = if j = D then v else t.readCell (.sgpr j))
     (hv : ∀ r l, t'.readCell (.vgpr r l) = t.readCell (.vgpr r l))
+    (hvcc : t'.readCell .vccLo = t.readCell .vccLo)
     (hb : ∀ l < 32, v.getLsbD l = b.eval (tgtEnv ps M s0 l)) :
     CRel ps M s0 (A.setS D b) t' Mt :=
-  crel_setSG hR (g' := A.g) (fun l hl => by rw [hexec]; exact hR.exec l hl) hwm hs hv hb
+  crel_setSG hR (g' := A.g) (fun l hl => by rw [hexec]; exact hR.exec l hl) hwm hs hv hvcc hb
 
 /-- EXEC set to the lane condition `g'`, every register kept. -/
 theorem crel_setG {A : CState} {t t' : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
     {g' : BExpr} (hexec : ∀ l < 32, (execOf t').getLsbD l = g'.eval (tgtEnv ps M s0 l))
     (hwm : t'.vgprWriteMaskView = t.vgprWriteMaskView)
     (hs : ∀ j ≤ 101, t'.readCell (.sgpr j) = t.readCell (.sgpr j))
-    (hv : ∀ r l, t'.readCell (.vgpr r l) = t.readCell (.vgpr r l)) :
+    (hv : ∀ r l, t'.readCell (.vgpr r l) = t.readCell (.vgpr r l))
+    (hvcc : t'.readCell .vccLo = t.readCell .vccLo) :
     CRel ps M s0 { A with g := g' } t' Mt := by
   refine ⟨hexec, fun l hl => ?_, fun j hj => ?_, fun j hj b hb l hl => ?_,
-    fun r l hl w hw => ?_, hR.mem0, hR.mem1⟩
+    fun r l hl w hw => ?_, hR.mem0, hR.mem1, fun b hb l hl => ?_⟩
   · rw [hwm]; exact hR.wm l hl
   · rw [hs j hj]; exact hR.sg j hj
   · rw [hs j hj]; exact hR.sm j hj b hb l hl
   · rw [hv]; exact hR.vg r l hl w hw
+  · rw [hvcc]; exact hR.vcc b hb l hl
+
+/-- VCC_LO set to the lane mask `b`, every other register kept. -/
+theorem crel_setVcc {A : CState} {t t' : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 A t Mt)
+    {b : BExpr} {v : BitVec 32}
+    (hexec : execOf t' = execOf t) (hwm : t'.vgprWriteMaskView = t.vgprWriteMaskView)
+    (hs : ∀ j ≤ 101, t'.readCell (.sgpr j) = t.readCell (.sgpr j))
+    (hv : ∀ r l, t'.readCell (.vgpr r l) = t.readCell (.vgpr r l))
+    (hvcc : t'.readCell .vccLo = v)
+    (hb : ∀ l < 32, v.getLsbD l = b.eval (tgtEnv ps M s0 l)) :
+    CRel ps M s0 { A with vcc := some b } t' Mt := by
+  refine ⟨fun l hl => ?_, fun l hl => ?_, fun j hj => ?_, fun j hj b' hb' l hl => ?_,
+    fun r l hl w hw => ?_, hR.mem0, hR.mem1, fun b' hb' l hl => ?_⟩
+  · rw [hexec]; exact hR.exec l hl
+  · rw [hwm]; exact hR.wm l hl
+  · rw [hs j hj]; exact hR.sg j hj
+  · rw [hs j hj]; exact hR.sm j hj b' hb' l hl
+  · rw [hv]; exact hR.vg r l hl w hw
+  · simp only [Option.some.injEq] at hb'
+    subst hb'
+    rw [hvcc]; exact hb l hl
 
 end
 
@@ -531,6 +574,24 @@ theorem step_le {ps : List Param} {A A' : CState} {k : Nat} {P : List CI} {i : C
       · split at h
         · cases h; exact CLe.refl _
         · cases h
+      · cases h
+    · cases h
+  | vcmp p n D a c =>
+    simp only [CState.step] at h
+    split at h
+    · cases D with
+      | none => cases h; exact ⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩
+      | some j =>
+        simp only at h
+        split at h
+        · cases h; exact ⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩
+        · cases h
+    · cases h
+  | cnd =>
+    simp only [CState.step] at h
+    split at h
+    · split at h
+      · cases h; exact cle_setV _ _ _
       · cases h
     · cases h
 
@@ -701,7 +762,8 @@ theorem stepTI_sound {i : TI} {A A' : CState} {t : WaveState cfg} {Mt : Bytes}
           omega
         · exact accessOk_sub hBp (ha l hl) (by omega)
         · refine ⟨fun l hl => ?_, fun l hl => ?_, fun j hj => ?_, fun j hj b hb l hl => ?_,
-            fun r l hl v hv' => ?_, (fun h => by cases h), fun p' e' he => ?_⟩
+            fun r l hl v hv' => ?_, (fun h => by cases h), fun p' e' he => ?_,
+            fun b hb l hl => ?_⟩
           · rw [TI.wave, execOf_post' n plainW_nil]; exact hR.exec l hl
           · rw [TI.wave, wm_post]; exact hR.wm l hl
           · rw [TI.wave, readCell_issuePost_eq _ _ _ (by simp) (by simp), cellAfter_nil]
@@ -716,6 +778,8 @@ theorem stepTI_sound {i : TI} {A A' : CState} {t : WaveState cfg} {Mt : Bytes}
               fun l hl j hj => ?_, rfl⟩
             simp only [laneByte, Nat.div_eq_of_lt hj, Nat.mod_eq_of_lt hj, Nat.add_zero,
               hR.vg R l hl _ (hdef l hl), dwordByte]
+          · rw [TI.wave, readCell_issuePost_eq _ _ _ (by simp) (by simp), cellAfter_nil]
+            exact hR.vcc b hb l hl
       · cases h
     · cases h
 
@@ -789,12 +853,19 @@ theorem run_inert {t : WaveState cfg} {Mt : Bytes} : ∀ (Q : List CI) {A A' : C
             simp only [CState.step] at h1
             split at h1
             · cases h1
-              refine ⟨⟨fun l hl => ?_, hR.wm, hR.sg, hR.sm, hR.vg, hR.mem0, hR.mem1⟩,
+              refine ⟨⟨fun l hl => ?_, hR.wm, hR.sg, hR.sm, hR.vg, hR.mem0, hR.mem1, hR.vcc⟩,
                 fun l hl => ?_⟩
               · simp only [BExpr.eval_mkAnd, hR.exec l hl, hoff l hl, Bool.false_and]
               · simp only [BExpr.eval_mkAnd, hoff l hl, Bool.false_and]
             · cases h1
           | _ => simp [CI.inert] at hQ
+        | cnd n r a c x =>
+          simp only [CState.step] at h1
+          split at h1
+          · split at h1
+            · cases h1; exact ⟨crel_setV_off hR hoff _ _, hoff⟩
+            · cases h1
+          · cases h1
         | _ => simp [CI.inert] at hQ
       exact run_inert Q hQ.2 h key.1 key.2
     · cases h
@@ -817,7 +888,7 @@ theorem stepXE_sound {n : Nat} {x : XK} {A A' : CState} {k : Nat} {P : List CI}
     · rename_i ea ec ha hc
       cases h
       refine crel_setG hR (fun l hl => ?_) (wm_post _ _ _) (fun j _ => sgpr_wCmpxF _ _ _ _ _ _)
-        (fun r l => vgpr_wCmpxF _ _ _ _ _ _ _)
+        (fun r l => vgpr_wCmpxF _ _ _ _ _ _ _) (vccLo_wCmpxF _ _ _ _ _)
       simp only [XK.W]
       rw [execOf_wCmpxF, BitVec.getLsbD_setWidth, getLsbD_cmpMask, setWidth_getLsbD hl,
         hR.exec l hl, srcL_eval hR ha hl, srcL_eval hR hc hl]
@@ -831,7 +902,8 @@ theorem stepXE_sound {n : Nat} {x : XK} {A A' : CState} {k : Nat} {P : List CI}
       · rename_i m hm
         cases h
         refine crel_setSG hR (v := (execOf t).setWidth 32) (fun l hl => ?_) (wm_post _ _ _)
-          (fun j hj => sgpr_wSaveN1 _ _ _ _ _ hj) (fun r l => vgpr_wSaveN1 _ _ _ _ _ _)
+          (fun j hj => sgpr_wSaveN1 _ hD _ _ _) (fun r l => vgpr_wSaveN1 _ _ _ _ _ _)
+          (vccLo_wSaveN1 _ _ _ _)
           (fun l hl => by rw [setWidth_getLsbD hl]; exact hR.exec l hl)
         simp only [XK.W]
         rw [execOf_wSaveN1, BitVec.getLsbD_setWidth, BitVec.getLsbD_and, BitVec.getLsbD_not,
@@ -845,7 +917,7 @@ theorem stepXE_sound {n : Nat} {x : XK} {A A' : CState} {k : Nat} {P : List CI}
     · rename_i x y hx hy
       cases h
       refine crel_setG hR (fun l hl => ?_) (wm_post _ _ _) (fun j _ => sgpr_wExecOp _ _ _ _ _ _)
-        (fun r l => vgpr_wExecOp _ _ _ _ _ _ _)
+        (fun r l => vgpr_wExecOp _ _ _ _ _ _ _) (vccLo_wExecOp _ _ _ _ _)
       simp only [XK.W]
       rw [execOf_wExecOp, BitVec.getLsbD_setWidth]
       simp only [show l < 64 by omega, decide_true, Bool.true_and]
@@ -863,11 +935,90 @@ theorem stepSM_sound {op : SOp} {n D : Nat} {a c : SrcK} {A A' : CState} {k : Na
     split at h
     · rename_i x y hx hy
       cases h
-      refine ⟨hD, crel_setS hR (execOf_wSalu _ _ _ _ _ _ _ hD) (wm_postW _ _ _ _)
-        (fun j _ => sgpr_wSalu _ _ _ _ _ _ _ _ hD) (fun r l => vgpr_wSalu _ _ _ _ _ _ _ _ _ hD)
-        (fun l hl => ?_)⟩
+      refine ⟨hD, crel_setS hR (execOf_wSalu _ _ _ _ _ _ _) (wm_postW _ _ _ _)
+        (fun j _ => sgpr_wSalu _ hD _ _ _ _ _ _) (fun r l => vgpr_wSalu _ _ _ _ _ _ _ _ _)
+        (vccLo_wSalu _ _ _ _ _ _ _) (fun l hl => ?_)⟩
       rw [SOp.K_fst]
       exact SOp.getLsbD_F op _ _ hl x y _ (maskOf_bit hR hx hl) (maskOf_bit hR hy hl)
+    · cases h
+  · cases h
+
+end
+
+section
+variable {ps : List Param} {M : Bytes} {s0 : WaveState cfg}
+
+/-- One compare into a mask cell. -/
+theorem stepVcmp_sound {p : CmpP} {n : Nat} {D : Option Nat} {a c : SrcK} {A A' : CState}
+    {k : Nat} {P : List CI} {t : WaveState cfg} {Mt : Bytes}
+    (h : A.step ps k P (.vcmp p n D a c) = some A') (hR : CRel ps M s0 A t Mt) :
+    CRel ps M s0 A' (postW t (wCmpF (mcell D) D.isNone p.f a c t) n none) Mt := by
+  simp only [CState.step] at h
+  split at h
+  · rename_i ea ec ha hc
+    have hbit : ∀ l < 32,
+        (cmpMask ((execOf t).setWidth 32) fun l => p.f (srcV t a l) (srcV t c l)).getLsbD l =
+          (BExpr.mkAnd A.g (.cmp p ea ec)).eval (tgtEnv ps M s0 l) := fun l hl => by
+      rw [getLsbD_cmpMask, setWidth_getLsbD hl, hR.exec l hl, srcL_eval hR ha hl,
+        srcL_eval hR hc hl]
+      simp [BExpr.eval_mkAnd, BExpr.eval, CmpP.f, hl]
+    cases D with
+    | none =>
+      cases h
+      exact crel_setVcc hR (execOf_wCmpF _ _ _ _ _ _ _ (by simp [mcell])) (wm_postW _ _ _ _)
+        (fun j _ => readCell_wCmpF _ _ _ _ _ _ _ (by simp [mcell]) (by simp) (by simp) (by simp))
+        (fun r l => readCell_wCmpF _ _ _ _ _ _ _ (by simp [mcell]) (by simp) (by simp) (by simp))
+        (cell_wCmpF _ _ (by decide) _ _ _ _ _ (by simp [mcell]) (by simp [mcell]) (by simp [mcell])) hbit
+    | some j =>
+      simp only at h
+      split at h
+      · rename_i hj
+        cases h
+        refine crel_setS hR (execOf_wCmpF _ _ _ _ _ _ _ (by simp [mcell])) (wm_postW _ _ _ _)
+          (fun i _ => ?_)
+          (fun r l => readCell_wCmpF _ _ _ _ _ _ _ (by simp [mcell]) (by simp) (by simp) (by simp))
+          (readCell_wCmpF _ _ _ _ _ _ _ (by simp [mcell]) (by simp) (by simp) (by simp)) hbit
+        by_cases hij : i = j
+        · subst hij
+          rw [if_pos rfl]
+          exact cell_wCmpF _ (.sgpr i) (RjLLVM.Add3Kernel.sgpr_inb (by omega)) _ _ _ _ _
+            (by simp) (by simp) (by simp)
+        · rw [if_neg hij]
+          exact readCell_wCmpF _ _ _ _ _ _ _ (by simpa [mcell] using hij) (by simp) (by simp)
+            (by simp)
+      · cases h
+  · cases h
+
+/-- One `v_cndmask_b32`. -/
+theorem stepCnd_sound {n r : Nat} {a c : SrcK} {x : Option Nat} {A A' : CState} {k : Nat}
+    {P : List CI} {t : WaveState cfg} {Mt : Bytes} (h : A.step ps k P (.cnd n r a c x) = some A')
+    (hR : CRel ps M s0 A t Mt) :
+    CRel ps M s0 A' (postW t (wCnd r a c (mcell x) t) n none) Mt := by
+  simp only [CState.step] at h
+  split at h
+  · rename_i hr
+    split at h
+    · rename_i ea ec m ha hc hm
+      cases h
+      refine crel_vW hR hr
+        (F := fun l => if (t.readCell (mcell x)).getLsbD l then srcV t c l else srcV t a l)
+        (fun l hl _ v hv => ?_) n none
+      rw [CExpr.evalP_mkIte] at hv
+      simp only [CExpr.evalP] at hv
+      have hb : (t.readCell (mcell x)).getLsbD l = m.eval (tgtEnv ps M s0 l) := by
+        cases x with
+        | none => exact hR.vcc m hm l hl
+        | some j =>
+          simp only [mbit] at hm
+          split at hm
+          · rename_i hj
+            exact hR.sm j hj m hm l hl
+          · cases hm
+      show (if (t.readCell (mcell x)).getLsbD l then srcV t c l else srcV t a l) = v
+      rw [hb]
+      split at hv
+      · rename_i h1; rw [if_pos h1]; exact srcC_eval hR hc hl v hv
+      · rename_i h1; rw [if_neg h1]; exact srcC_eval hR ha hl v hv
     · cases h
   · cases h
 
@@ -914,6 +1065,18 @@ theorem crun_reach (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M : By
         exact ⟨v, w, Mw, reach_step hJ hpc hk hs h1 hv, hJv, hRv⟩
       | smask op n D a c =>
         obtain ⟨hD, hR'⟩ := stepSM_sound hA' hR
+        obtain ⟨u, h1, hJ'⟩ := minv_alu hrel hI rfl hJ hpc
+        obtain ⟨v, w, Mw, hv, hJv, hRv⟩ := crun_reach hrel hs Pr fuel P _ A' Af u _ _ hlen hP h
+          hJ' (pc_postW b _ n none hpc) hR' hB
+        exact ⟨v, w, Mw, reach_step hJ hpc hI.1 hs h1 hv, hJv, hRv⟩
+      | vcmp p n D a c =>
+        have hR' := stepVcmp_sound hA' hR
+        obtain ⟨u, h1, hJ'⟩ := minv_alu hrel hI rfl hJ hpc
+        obtain ⟨v, w, Mw, hv, hJv, hRv⟩ := crun_reach hrel hs Pr fuel P _ A' Af u _ _ hlen hP h
+          hJ' (pc_postW b _ n none hpc) hR' hB
+        exact ⟨v, w, Mw, reach_step hJ hpc hI.1 hs h1 hv, hJv, hRv⟩
+      | cnd n r a c x =>
+        have hR' := stepCnd_sound hA' hR
         obtain ⟨u, h1, hJ'⟩ := minv_alu hrel hI rfl hJ hpc
         obtain ⟨v, w, Mw, hv, hJv, hRv⟩ := crun_reach hrel hs Pr fuel P _ A' Af u _ _ hlen hP h
           hJ' (pc_postW b _ n none hpc) hR' hB
