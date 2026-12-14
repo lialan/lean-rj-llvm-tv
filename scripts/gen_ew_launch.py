@@ -253,7 +253,32 @@ end {prefix}.{mod}
 """
 
 
-def render(fixture, params, src=None, prefix="RjLLVM.Gen.Kernels", mod=None, src_desc=None):
+def split_templates():
+    """The `--generate` form for `rjtv prove`: the constants go to `Defs.lean`, which does not
+    import the bytes, so that `rjtv` can check `Parse` (ELF), `Note` (metadata) and the body
+    facts of the machine side (which need only `Defs`) at the same time. The registry modules
+    keep the one-module form (`PARSE`)."""
+    head, rest = PARSE.split("set_option maxRecDepth 100000\n\n", 1)
+    consts, check = rest.split("-- The default heartbeat limit", 1)
+    defs = (head.replace("import {prefix}.{mod}.Hsaco\n", "").replace("import RjLLVM.Tactic\n", "")
+            .replace("the constants of the code object and the ELF part of the parse",
+                     "the constants of the code object")
+            .replace("`elf_check` is one kernel evaluation of the ELF part of the parse "
+                     "(`RjLLVM.Gen.elfCheck`).\n", "")
+            + "set_option maxRecDepth 100000\n\n" + consts.rstrip("\n") + "\n\nend {prefix}.{mod}\n")
+    parse = (head.replace("import RjLLVM.Gen.Launch\n", "import {prefix}.{mod}.Defs\n")
+             .replace("the constants of the code object and the ELF part of the parse",
+                      "the ELF part of the parse")
+             + "set_option maxRecDepth 100000\n\n-- The default heartbeat limit" + check)
+    note = NOTE.replace("import {prefix}.{mod}.Parse\n",
+                        "import {prefix}.{mod}.Hsaco\nimport {prefix}.{mod}.Defs\nimport RjLLVM.Tactic\n")
+    launch = LAUNCH.replace("import {prefix}.{mod}.Note\n",
+                            "import {prefix}.{mod}.Parse\nimport {prefix}.{mod}.Note\n")
+    return defs, parse, note, launch
+
+
+def render(fixture, params, src=None, prefix="RjLLVM.Gen.Kernels", mod=None, src_desc=None,
+           split=False):
     if src is None:
         src = ROOT / "fixtures" / fixture / "kernel.hsaco"
     data = src.read_bytes()
@@ -291,11 +316,20 @@ def render(fixture, params, src=None, prefix="RjLLVM.Gen.Kernels", mod=None, src
         params=lean_params(params), kd_off=kd_off, note_off=note_off, note_size=note_size, entry=entry, eoff=eoff, rsrc3=rsrc3,
         segs=",\n".join(spec_literal(ld) for ld in loads),
         body=words_literal(body, "    "))
-    out = {
-        "Parse.lean": PARSE.format(**fields),
-        "Note.lean": NOTE.format(**fields),
-        "Launch.lean": LAUNCH.format(**fields),
-    }
+    if split:
+        defs, parse, note, launch = split_templates()
+        out = {
+            "Defs.lean": defs.format(**fields),
+            "Parse.lean": parse.format(**fields),
+            "Note.lean": note.format(**fields),
+            "Launch.lean": launch.format(**fields),
+        }
+    else:
+        out = {
+            "Parse.lean": PARSE.format(**fields),
+            "Note.lean": NOTE.format(**fields),
+            "Launch.lean": LAUNCH.format(**fields),
+        }
     meta = {"kernel": kernel, "module": f"{prefix}.{mod}", "body": body}
     return mod, src, out, meta
 
@@ -315,7 +349,7 @@ def generate(argv):
     if "/" in hsaco:
         die("HSACO must be a file name in the current directory")
     _, _, out, meta = render(meta_name(hsaco), params, src=pathlib.Path(hsaco), prefix=prefix, mod=mod,
-                             src_desc=hsaco)
+                             src_desc=hsaco, split=True)
     moddir = pathlib.Path(outdir).joinpath(*prefix.split("."), mod)
     moddir.mkdir(parents=True, exist_ok=True)
     subprocess.run([sys.executable, str(ROOT / "scripts" / "gen_hsaco.py"), hsaco,
