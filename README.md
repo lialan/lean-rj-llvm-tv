@@ -202,7 +202,7 @@ accepts the kernel: straight-line (`srcAnalyze`), then straight-line with obliga
 |---|---|---|---|
 | Straight-line: one block, buffers indexed by `workitem.id.x`, 32-bit `load`, `add`, `sub`, `mul`, `and`, `or`, `xor`, shifts by a constant, `llvm.smin/smax/umin/umax.i32`, `llvm.abs.i32`, one `store` | yes | yes | `fill_i32`, `add3_i32` (`-O3` and `-O0`), `xorsub_i32`, `shlor_i32`, `madd_i32`, `relu_i32`, `minmax_i32`, `not_i32`, `lshrc_i32` |
 | Straight-line with definedness obligations: `nsw`/`nuw`, `or disjoint`, `exact`, shifts by a register, `llvm.abs` with `is_int_min_poison` | yes | yes | `add_nsw_i32`, `ordisj_i32`, `shlv_i32`, `abs_i32` |
-| Control flow: `icmp`, `br i1`, `phi`, `select`; divergent if/else with EXEC masks | no (UNKNOWN) | yes | `ifelse_i32`, `select_i32` |
+| Control flow: `icmp`, `br i1`, `phi`, `select`; divergent if/else with EXEC masks; uniform branches on SCC; loops with a constant trip count (unrolled) or a trip count that is a kernel argument | no (UNKNOWN) | yes | `ifelse_i32`, `select_i32`, `uniform_i32`, `sum4_i32`, `sum_n_i32`, `prod_n_i32` |
 
 * **Obligations become a contract precondition.** For example, `add nsw` of two buffers needs
   "no signed overflow in any work-item". `rjtv contract` writes it in the `"pre"` field of the
@@ -210,8 +210,9 @@ accepts the kernel: straight-line (`srcAnalyze`), then straight-line with obliga
   list exactly: a dropped, weakened or extra entry gives INVALID INPUT. The certificate also
   proves that some input meets it, so the contract is not empty.
 * **Control flow has level 1 only.** The timing model of level 2 is defined over straight-line
-  code, so level 2 gives UNKNOWN with that reason. A control-flow kernel takes about 2.5 min at
-  level 1 (`ifelse_i32`: 143 s, 5.6 GB).
+  code, so level 2 gives UNKNOWN with that reason. A control-flow kernel takes 1.5 to 3 min at
+  level 1 (`ifelse_i32`: 143 s, 5.6 GB; `uniform_i32`: 180 s, `sum4_i32`: 90 s, `sum_n_i32`:
+  101 s, `prod_n_i32`: 133 s, each 5.8 GB, measured two at a time).
 * **Registry fixtures** (`fill_i32`, `add3_i32`, `add3_i32_O0`) have hand-written certificates
   (`RjLLVM.Strict.AsmExamples.*`); all other kernels get a generated one (`RjTV.Gen.strict`).
 
@@ -232,12 +233,10 @@ analyses; real proofs run on the fixtures (`docs/matrix.md`).
 | Control flow (12 objects) | 4 | 0 |
 | No class (76 objects) | 0 | 0 |
 
-### In the library, not yet in `rjtv`
-
-* **Uniform branches and constant-count loops** (`RjLLVM/Gen/CFG/`, fixtures `uniform_i32`,
-  `sum4_i32`): `s_cmp_*` with `s_cbranch_scc0/1`, and loops unrolled up to a fixed bound. They
-  are proved (`cf_tv`), but have no contracts and are not in the `rjtv` matrix yet.
-* **Loops with a kernel-argument trip count** (`sum_n_i32`): in progress.
+* **Loops.** A loop with a constant trip count (`sum4_i32`) is unrolled on both sides. A
+  single-block loop whose trip count is a kernel argument (`sum_n_i32`, `prod_n_i32`) is a fold
+  on both sides (`CExpr.fold`), joined by `joinF` (`cf_tvF`). Not covered (UNKNOWN): a zero-trip
+  guard around the loop, more than one accumulator, nested loops.
 
 ## How it works
 

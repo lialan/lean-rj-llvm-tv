@@ -519,8 +519,8 @@ fi
 if [ "${RJTV_TEST_NO_PROOF:-0}" != 1 ]; then
   # (n) The kernel classes with Lean: each fixture at both levels. Expected: VERIFIED, except
   # level 2 (checked-async) of the control-flow class: UNKNOWN (openObligation; no Lean run).
-  # About 1 minute and 6 GB for each generated certificate, 2.5 minutes for ifelse_i32, and
-  # 3 minutes and 6 GB for uniform_i32 (TIMING_SUM4 etc.: see docs/matrix.md for the loops).
+  # About 1 minute and 6 GB for each generated certificate, 1.5 to 3 minutes for the
+  # control-flow fixtures (ifelse_i32, uniform_i32, sum4_i32, sum_n_i32, prod_n_i32).
   for k in $cov; do
     for p in checked-sync checked-async; do
       want=0
