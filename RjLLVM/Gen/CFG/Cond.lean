@@ -177,6 +177,7 @@ def _root_.RjLLVM.Gen.LExpr.wfIn (ps : List Param) (bnd : List Nat) : LExpr → 
   | .ac _ a b | .sub a b | .shlv a b | .lshrv a b | .ashrv a b => a.wfIn ps bnd && b.wfIn ps bnd
   | .not a => a.wfIn ps bnd
   | .shl a k | .lshr a k | .ashr a k => a.wfIn ps bnd && decide (k < 32)
+  | .bld _ _ => false
 
 /-- `BExpr.wf` with the bound arguments `bnd`. -/
 def BExpr.wfIn (ps : List Param) (bnd : List Nat) : BExpr → Bool
@@ -323,7 +324,7 @@ def AK.f : AK → BitVec 32 → BitVec 32 → Bool
 def Atom.eval (ρ : Env) (x : Atom) : Bool := x.k.f (x.a.eval ρ) (x.b.eval ρ)
 
 theorem _root_.RjLLVM.Gen.LExpr.beq_refl : ∀ e : LExpr, LExpr.beq e e = true
-  | .buf _ | .arg _ | .const _ | .lane => by simp [LExpr.beq]
+  | .buf _ | .arg _ | .const _ | .lane | .bld _ _ => by simp [LExpr.beq]
   | .ac o a b => by simp [LExpr.beq, LExpr.beq_refl a, LExpr.beq_refl b]
   | .sub a b => by simp [LExpr.beq, LExpr.beq_refl a, LExpr.beq_refl b]
   | .not a => by simp [LExpr.beq, LExpr.beq_refl a]
@@ -673,17 +674,18 @@ theorem BExpr.eval_mkAnd (ρ : Env) (a b : BExpr) : (BExpr.mkAnd a b).eval ρ = 
 
 /-- An expression without leaves that read the environment. -/
 def _root_.RjLLVM.Gen.LExpr.isGround : LExpr → Bool
-  | .buf _ | .arg _ | .lane => false
+  | .buf _ | .arg _ | .lane | .bld _ _ => false
   | .const _ => true
   | .ac _ a b | .sub a b | .shlv a b | .lshrv a b | .ashrv a b => a.isGround && b.isGround
   | .not a | .shl a _ | .lshr a _ | .ashr a _ => a.isGround
 
 /-- The environment with every value `0`. -/
-def env0 : Env := ⟨fun _ => 0, fun _ => 0, 0⟩
+def env0 : Env := ⟨fun _ => 0, fun _ => 0, 0, fun _ _ => 0⟩
 
 theorem _root_.RjLLVM.Gen.LExpr.eval_ground : ∀ {e : LExpr}, e.isGround = true →
     ∀ ρ ρ' : Env, e.eval ρ = e.eval ρ'
-  | .buf _, h, _, _ | .arg _, h, _, _ | .lane, h, _, _ => by simp [LExpr.isGround] at h
+  | .buf _, h, _, _ | .arg _, h, _, _ | .lane, h, _, _ | .bld _ _, h, _, _ => by
+    simp [LExpr.isGround] at h
   | .const _, _, _, _ => rfl
   | .ac _ a b, h, ρ, ρ' | .sub a b, h, ρ, ρ' | .shlv a b, h, ρ, ρ' | .lshrv a b, h, ρ, ρ'
   | .ashrv a b, h, ρ, ρ' => by

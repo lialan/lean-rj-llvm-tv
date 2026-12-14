@@ -69,7 +69,7 @@ def leanToolchain : String := "leanprover/lean4:v4.36.0"
 
 /-- The dependency pins of this checkout (`lake-manifest.json`). -/
 def depPins : List (String × String) :=
-  [("lean-nano-llvm", "ba95e594864f2d7dead4062c3eba923095906add"),
+  [("lean-nano-llvm", "a4efe04320ff302c9a771f970485034c8f83235d"),
    ("lean-rj-isa", "e9aa4820db641ad15cf5f58d5e36f00cc9a5d348"),
    ("lean-rj-arith", "afb4a5be4ae515041daaa4c82c920bd57910aabb")]
 

@@ -199,6 +199,18 @@ theorem absStep_dst {Γ : Ctx} {st : Stored} {s : SInstr} {Γ' : Ctx} {st' : Sto
     simp only [absStep] at h; split at h
     · cases h; exact Or.inr ⟨_, _, rfl, rfl⟩
     · cases h
+  | bload =>
+    simp only [absStep] at h; split at h
+    · split at h
+      · cases h; exact Or.inr ⟨_, _, rfl, rfl⟩
+      · cases h
+    · cases h
+  | bstore =>
+    simp only [absStep] at h; split at h
+    · split at h
+      · cases h; exact Or.inl ⟨rfl, rfl⟩
+      · cases h
+    · cases h
 
 /-- **A straight-line instruction**, the cases of `run_detHalts` with a continuation. -/
 theorem base_step {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : Nat → BitVec 64}
@@ -208,7 +220,7 @@ theorem base_step {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : Nat 
     {s : SInstr} {cs : List CInstr} {Γ Γ' : Ctx} {Δ : Conds} {stored stored' : Stored}
     {st : MachineState} {fr : CallFrame} {cur : BlockId} {term : Terminator}
     (hs : absStep Γ stored s = some (Γ', stored'))
-    (hfresh : freshIn Δ (sdst s) = true)
+    (hfresh : freshS Δ s = true)
     (hobl : ∀ o ∈ oblOf Γ s, o.holds (laneEnv bufs args l) = true)
     (hout : ∀ k e, stored' = some (k, e) → k = sp.out)
     (hS : CSt D dl l.val st fr cur term (.base s :: cs) (memAt sp bases bufs args w l stored))
@@ -223,8 +235,11 @@ theorem base_step {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : Nat 
   have hphi' : fr.defn.phisChoiceFree = true := by rw [hS.defn]; exact hphi
   have hc : fr.remainingCode = s.enc :: cs.map CInstr.enc := hS.code
   have hfr : ∀ d, sdst s = some d → Δ.lookup d = none := by
-    intro d hd; rw [hd] at hfresh; simpa [freshIn] using hfresh
+    intro d hd; simp only [freshS, Bool.and_eq_true] at hfresh; rw [hd] at hfresh
+    simpa [freshIn] using hfresh.2
   cases s with
+  | bload => simp [freshS, SInstr.isBuf] at hfresh
+  | bstore => simp [freshS, SInstr.isBuf] at hfresh
   | wid dst fmf nr site =>
     simp only [absStep, Option.some.injEq, Prod.mk.injEq] at hs
     obtain ⟨rfl, rfl⟩ := hs

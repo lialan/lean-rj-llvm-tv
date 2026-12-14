@@ -325,7 +325,7 @@ checks the pins.
 | Lean 4 | `leanprover/lean4:v4.36.0` (`lean-toolchain`) | prover and kernel; install with [elan](https://github.com/leanprover/elan) |
 | [lialan/lean-rj-isa](https://github.com/lialan/lean-rj-isa) | `e9aa4820db64` | gfx1250 decoder, machine model and its asynchronous mode, memory lifting, the generic per-lane lifting in `RjIsa/Logic/Cdna5/Lift/`, and (frozen) the ELF loader |
 | [lialan/lean-rj-arith](https://github.com/lialan/lean-rj-arith) | `afb4a5be4ae5` | arithmetic library, through lean-rj-isa (one copy) |
-| lean-nano-llvm | `ba95e594864f`, branch `vendor/lean-nano-llvm-v4.36` of this repository | LLVM IR parser and semantics; port of [arco-compilers/lean-nano-llvm](https://github.com/arco-compilers/lean-nano-llvm) `ae86a936` from Lean v4.28 to v4.36, plus the work-item intrinsics (`docs/port.md`) |
+| lean-nano-llvm | `a4efe04320ff`, branch `vendor/lean-nano-llvm-v4.36-buffer` of this repository | LLVM IR parser and semantics; port of [arco-compilers/lean-nano-llvm](https://github.com/arco-compilers/lean-nano-llvm) `ae86a936` from Lean v4.28 to v4.36, plus the work-item intrinsics (`docs/port.md`) and the AMDGPU raw buffer intrinsics |
 | rocjitsu | `e74d2436` | reference semantics that lean-rj-isa follows; not a build dependency |
 
 Lake fetches the dependencies with `git@github.com:` URLs, so the build machine needs SSH access

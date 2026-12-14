@@ -88,7 +88,8 @@ def libOk (fns : AssocMap FunctionId Definition) (decls : AssocMap FunctionId De
 /-- The intrinsics of the source analysis other than the work-item ID: `llvm.smin/smax/umin/umax.i32`
 (`SInstr.mm`) and `llvm.abs.i32` (`SInstr.abs`). -/
 def libNames : List FunctionId :=
-  [.name MM.smin.name, .name MM.smax.name, .name MM.umin.name, .name MM.umax.name, absName]
+  [.name MM.smin.name, .name MM.smax.name, .name MM.umin.name, .name MM.umax.name, absName,
+    bloadName, bstoreName]
 
 /-- The function tables of the full module: the intrinsics of `libNames` are the semantics'
 intrinsics (`libOk`); no definition of the work-item intrinsic, and a declaration of it that

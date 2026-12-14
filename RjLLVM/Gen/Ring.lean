@@ -48,6 +48,7 @@ def beq : LExpr → LExpr → Bool
   | shlv a1 a2, shlv b1 b2 => beq a1 b1 && beq a2 b2
   | lshrv a1 a2, lshrv b1 b2 => beq a1 b1 && beq a2 b2
   | ashrv a1 a2, ashrv b1 b2 => beq a1 b1 && beq a2 b2
+  | bld k c, bld k' c' => k == k' && c == c'
   | _, _ => false
 
 theorem eq_of_beq : ∀ {a b : LExpr}, beq a b = true → a = b := by
@@ -57,6 +58,7 @@ theorem eq_of_beq : ∀ {a b : LExpr}, beq a b = true → a = b := by
   | arg x => intro b h; cases b <;> simp_all [beq]
   | lane => intro b h; cases b <;> simp_all [beq]
   | const x => intro b h; cases b <;> simp_all [beq]
+  | bld k c => intro b h; cases b <;> simp_all [beq]
   | ac o a1 a2 ih1 ih2 =>
     intro b h
     cases b <;> simp only [beq, Bool.and_eq_true, beq_iff_eq, Bool.false_eq_true] at h
@@ -360,6 +362,7 @@ def rnorm : LExpr → Poly
   | buf b => patom (buf b)
   | arg i => patom (arg i)
   | lane => patom lane
+  | bld k c => patom (bld k c)
 
 theorem eval_acAtom (ρ : Env) (o : ACOp) (a b : LExpr) (pa pb : Poly) (ha : pa.eval ρ = a.eval ρ)
     (hb : pb.eval ρ = b.eval ρ) : (acAtom o pa pb).eval ρ = (ac o a b).eval ρ := by
@@ -416,6 +419,7 @@ theorem rnorm_sound (ρ : Env) : ∀ e : LExpr, (rnorm e).eval ρ = e.eval ρ
   | buf _ => by rw [rnorm, eval_patom]
   | arg _ => by rw [rnorm, eval_patom]
   | lane => by rw [rnorm, eval_patom]
+  | bld _ _ => by rw [rnorm, eval_patom]
 
 /-- The ring normal form of an expression. -/
 def rnormE (e : LExpr) : LExpr := (canon (rnorm e)).toExpr

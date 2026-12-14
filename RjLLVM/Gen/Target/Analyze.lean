@@ -16,8 +16,12 @@ the list (`AState.run`):
   scale_offset` with `v[V] = lane` and `s[S:S+1]` the kernarg dwords of pointer parameter `k`
   gives `buf k`; an SGPR source holding the kernarg dword of `i32` parameter `i` is `arg i`; the
   VALU operations build their `LExpr` (`VBin.expr`, `VTern.expr`);
+* `buffer_load_b32 vD, vV, s[R:R+3], null offen offset:c` with `s[R:R+3]` the kernarg dwords of
+  buffer resource parameter `k` and `v[V] = 4 lane + d` (`LExpr.laneOff`) gives `bld k (d + c)`
+  (`d + c` a multiple of 4 below 128);
 * the store `global_store_b32 vV, vR, s[S:S+1] scale_offset` fixes `out` (pointer parameter `k`)
-  and `expr` (the value of `v[R]`); no memory instruction may follow it.
+  and `expr` (the value of `v[R]`); so does `buffer_store_b32 vR, vV, s[R':R'+3], null offen` with
+  `v[V] = 4 lane` (buffer resource parameter `k`); no memory instruction may follow it.
 
 Anything else gives `none`. All functions are structurally recursive (fuel for the decode), so
 the kernel evaluates `tgtAnalyze ps body = some r` (`kernel_rfl`, `decide`).
@@ -107,6 +111,16 @@ def classify (d : Decode.Cdna5.DecodedInst) (n : Nat) : Option TI :=
     if F.scaleOffset ∧ F.ioffset = 0 then some (.lload n F.vdst F.saddr F.vaddr) else none
   | 1545 =>
     if F.scaleOffset ∧ F.ioffset = 0 then some (.lstore n F.saddr F.vaddr F.vsrc) else none
+  | 1393 =>
+    let B := Mem.Cdna5.Vbuffer.Fields.ofInst i
+    if Mem.Cdna5.hasSmemOffset B.soffset = false ∧ B.offen = true ∧ B.idxen = false then
+      some (.bload n B.vdata B.vaddr B.rsrc B.ioffset)
+    else none
+  | 1399 =>
+    let B := Mem.Cdna5.Vbuffer.Fields.ofInst i
+    if Mem.Cdna5.hasSmemOffset B.soffset = false ∧ B.offen = true ∧ B.idxen = false then
+      some (.bstore n B.vaddr B.rsrc B.vdata B.ioffset)
+    else none
   | c => do
     let cnt ← smemCnt c
     if G.ioffset < 2 ^ 23 then some (.sload c n G.sdata cnt (2 * G.sbase) G.ioffset) else none
@@ -198,6 +212,13 @@ def ptrAt (ps : List Param) (A : AState) (S : Nat) : Option Nat :=
   | .karg o, .karg o' => if o' = o + 4 then paramAt ps .ptr o else none
   | _, _ => none
 
+/-- The buffer resource parameter whose kernarg dwords `s[R:R+3]` hold (its V#). -/
+def rsrcAt (ps : List Param) (A : AState) (R : Nat) : Option Nat :=
+  match A.sg R, A.sg (R + 1), A.sg (R + 2), A.sg (R + 3) with
+  | .karg o, .karg o1, .karg o2, .karg o3 =>
+    if o1 = o + 4 ∧ o2 = o + 8 ∧ o3 = o + 12 then paramAt ps .rsrc o else none
+  | _, _, _, _ => none
+
 /-- `vg` with `v[D] := e`. -/
 def AState.setV (A : AState) (D : Nat) (e : LExpr) : AState :=
   { A with vg := fun r => if r = D then some e else A.vg r }
@@ -251,6 +272,22 @@ def AState.step (ps : List Param) (A : AState) : TI → Option AState
   | .lstore _ S V R =>
     match A.out, A.vg V, A.vg R with
     | none, some .lane, some e => (ptrAt ps A S).map fun p => { A with out := some (p, e) }
+    | _, _, _ => none
+  | .bload _ D V R c =>
+    match A.out, A.vg V with
+    | none, some ev =>
+      match ev.laneOff with
+      | some d =>
+        if D < 1024 ∧ (d + c) % 4 = 0 ∧ d + c < 128 then
+          (rsrcAt ps A R).map fun k => { A.setV D (.bld k (d + c)) with loads := k :: A.loads }
+        else none
+      | none => none
+    | _, _ => none
+  | .bstore _ V R S c =>
+    match A.out, A.vg V, A.vg S with
+    | none, some ev, some e =>
+      if ev.laneOff = some 0 ∧ c = 0 then (rsrcAt ps A R).map fun k => { A with out := some (k, e) }
+      else none
     | _, _, _ => none
 
 /-- A list of instructions. -/

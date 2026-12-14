@@ -254,6 +254,44 @@ theorem lstore_ok {b : BitVec 64} {code : Array (BitVec 32)} {k n S V R : Nat} {
     TI.Ok b code k (.lstore n S V R) :=
   lstoreAt_of hk hd hsz hm hform hmeta (.inl rfl) hF hoV hoR hS hV hR hsc hI
 
+/-! ## Buffer loads and stores -/
+
+/-- The fields of `Vbuffer.Fields.ofInst` of the decoded instruction `dOf cls code k n`. -/
+abbrev bfOf (cls : Nat) (code : Array (BitVec 32)) (k n : Nat) : Mem.Cdna5.Vbuffer.Fields :=
+  Mem.Cdna5.Vbuffer.Fields.ofInst (Step.Cdna5.instOfDecoded (dOf cls code k n))
+
+theorem bload_ok {b : BitVec 64} {code : Array (BitVec 32)} {k n D V R c : Nat} {name : String}
+    (hk : k < code.size) (hd : DecAt code k (dOf 1393 code k n) n)
+    (hsz : (dOf 1393 code k n).words.size = n)
+    (hm : Machine.Cdna5.isMemClass (dOf 1393 code k n).cls = true)
+    (hform : Table.forms5 (dOf 1393 code k n).cls =
+      some (Mem.Cdna5.memForm name (Mem.Cdna5.Vbuffer.load 4 1 id)))
+    (hmeta : (Mem.Cdna5.Issue.metaOf (Step.Cdna5.instOfDecoded (dOf 1393 code k n))).map
+      (fun v => (v.addressing, v.info.tokens)) = some (.buffer, [.loadcnt]))
+    (hF : Buf.FieldsOk (bfOf 1393 code k n))
+    (hoD : ownsVgpr cfg (bfOf 1393 code k n).vdata 1 = true)
+    (hD : (bfOf 1393 code k n).vdata = D) (hD' : D < 1024)
+    (hV : (bfOf 1393 code k n).vaddr = V) (hR : (bfOf 1393 code k n).rsrc = R)
+    (hc : (bfOf 1393 code k n).ioffset = c) (hc' : c < 2 ^ 23) :
+    TI.Ok b code k (.bload n D V R c) :=
+  Buf.bloadAt_of hk hd hsz hm hform hmeta hF hoD hD hD' hV hR hc hc'
+
+theorem bstore_ok {b : BitVec 64} {code : Array (BitVec 32)} {k n V R S c : Nat} {name : String}
+    (hk : k < code.size) (hd : DecAt code k (dOf 1399 code k n) n)
+    (hsz : (dOf 1399 code k n).words.size = n)
+    (hm : Machine.Cdna5.isMemClass (dOf 1399 code k n).cls = true)
+    (hform : Table.forms5 (dOf 1399 code k n).cls =
+      some (Mem.Cdna5.memForm name (Mem.Cdna5.Vbuffer.store 4 1)))
+    (hmeta : (Mem.Cdna5.Issue.metaOf (Step.Cdna5.instOfDecoded (dOf 1399 code k n))).map
+      (fun v => (v.addressing, v.info.tokens)) = some (.buffer, [.storecnt]))
+    (hF : Buf.FieldsOk (bfOf 1399 code k n))
+    (hoS : ownsVgpr cfg (bfOf 1399 code k n).vdata 1 = true)
+    (hV : (bfOf 1399 code k n).vaddr = V) (hR : (bfOf 1399 code k n).rsrc = R)
+    (hS : (bfOf 1399 code k n).vdata = S)
+    (hc : (bfOf 1399 code k n).ioffset = c) (hc' : c < 2 ^ 23) :
+    TI.Ok b code k (.bstore n V R S c) :=
+  Buf.bstoreAt_of hk hd hsz hm hform hmeta hF hoS hV hR hS hc hc'
+
 /-! ## The tactic -/
 
 /-- `srcIs_reg` at the launch's register counts (`fillRegs`). -/
@@ -463,6 +501,49 @@ macro "tgt_fact_lstore" : tactic => `(tactic| (
   case hsc => rfl
   case hI => rfl))
 
+/-- The fields of a buffer access: SOFFSET `null`, `offen`, no `idxen`, the V# SGPRs and the VGPR
+offset owned. -/
+macro "tgt_bfields" : tactic => `(tactic| (
+  refine @Buf.FieldsOk.mk RjLLVM.ISA.fillRegs _ ?_ ?_ ?_
+    (@Buf.RsrcOk.mk RjLLVM.ISA.fillRegs _ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_) ?_ <;>
+  first | decide +kernel | kernel_rfl))
+
+/-- The fact of one buffer load. -/
+macro "tgt_fact_bload" : tactic => `(tactic| (
+  refine bload_ok (name := ?name) ?hk ?hd ?hsz ?hm ?hform ?hmeta ?hF ?hoD ?hD ?hD' ?hV ?hR ?hc
+    ?hc'
+  case hk => decide
+  case hd => tgt_dec
+  case hsz => rfl
+  case hm => rfl
+  case hform => rfl
+  case hmeta => rfl
+  case hF => tgt_bfields
+  case hoD => decide
+  case hD => rfl
+  case hD' => decide
+  case hV => rfl
+  case hR => rfl
+  case hc => rfl
+  case hc' => decide))
+
+/-- The fact of one buffer store. -/
+macro "tgt_fact_bstore" : tactic => `(tactic| (
+  refine bstore_ok (name := ?name) ?hk ?hd ?hsz ?hm ?hform ?hmeta ?hF ?hoS ?hV ?hR ?hS ?hc ?hc'
+  case hk => decide
+  case hd => tgt_dec
+  case hsz => rfl
+  case hm => rfl
+  case hform => rfl
+  case hmeta => rfl
+  case hF => tgt_bfields
+  case hoS => decide
+  case hV => rfl
+  case hR => rfl
+  case hS => rfl
+  case hc => rfl
+  case hc' => decide))
+
 open Lean Elab Tactic in
 /-- The fact of one instruction `TI.Ok b code k i`: the lemma of the kind of `i` (its head
 constructor). Other goals fail. -/
@@ -487,6 +568,8 @@ elab "tgt_fact" : tactic => do
   | some ``TI.vtern => evalTactic (← `(tactic| tgt_fact_vtern))
   | some ``TI.lload => evalTactic (← `(tactic| tgt_fact_lload))
   | some ``TI.lstore => evalTactic (← `(tactic| tgt_fact_lstore))
+  | some ``TI.bload => evalTactic (← `(tactic| tgt_fact_bload))
+  | some ``TI.bstore => evalTactic (← `(tactic| tgt_fact_bstore))
   | _ => throwError "tgt_fact: the instruction is not a constructor of `TI`"
 
 open Lean Elab Tactic in

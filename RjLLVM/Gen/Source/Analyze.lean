@@ -84,6 +84,19 @@ def isAbs : RawId → Bool
 
 def absName : RawId := .name "llvm.abs.i32"
 
+/-- The name of `llvm.amdgcn.raw.ptr.buffer.load.i32`, compared byte-wise. -/
+def isBLoad : RawId → Bool
+  | .name s => strEq s "llvm.amdgcn.raw.ptr.buffer.load.i32"
+  | .anonymous _ => false
+
+/-- The name of `llvm.amdgcn.raw.ptr.buffer.store.i32`, compared byte-wise. -/
+def isBStore : RawId → Bool
+  | .name s => strEq s "llvm.amdgcn.raw.ptr.buffer.store.i32"
+  | .anonymous _ => false
+
+def bloadName : RawId := .name "llvm.amdgcn.raw.ptr.buffer.load.i32"
+def bstoreName : RawId := .name "llvm.amdgcn.raw.ptr.buffer.store.i32"
+
 /-- The instruction shapes of the supported kernels. -/
 inductive SInstr where
   /-- `%dst = [tail] call i32 @llvm.amdgcn.workitem.id.x()`. -/
@@ -102,6 +115,14 @@ inductive SInstr where
   | mm (dst : RawId) (k : MM) (fmf : FastMathFlags) (a b : Opnd) (nr : Bool) (site : CallSiteInfo)
   /-- `%dst = [tail] call i32 @llvm.abs.i32(i32 a, i1 p)`: `p` makes the minimum poison. -/
   | abs (dst : RawId) (fmf : FastMathFlags) (a : Opnd) (p : Bool) (nr : Bool) (site : CallSiteInfo)
+  /-- `%dst = [tail] call i32 @llvm.amdgcn.raw.ptr.buffer.load.i32(ptr addrspace(8) %r, i32 vo,
+  i32 so, i32 0)`. -/
+  | bload (dst : RawId) (fmf : FastMathFlags) (r : RawId) (vo so : Opnd) (nr : Bool)
+      (site : CallSiteInfo)
+  /-- `[tail] call void @llvm.amdgcn.raw.ptr.buffer.store.i32(i32 v, ptr addrspace(8) %r, i32 vo,
+  i32 so, i32 0)`. -/
+  | bstore (iid : InstructionId) (fmf : FastMathFlags) (v : Opnd) (r : RawId) (vo so : Opnd)
+      (nr : Bool) (site : CallSiteInfo)
 
 /-- The name of the work-item intrinsic, compared byte-wise (`strEq`). -/
 def isWid : RawId → Bool
@@ -115,6 +136,11 @@ def extOk : ConversionOp → Bool
   | _ => false
 
 def widName : RawId := .name "llvm.amdgcn.workitem.id.x"
+
+/-- A raw buffer call (`bload`, `bstore`): only the straight-line class supports them. -/
+def SInstr.isBuf : SInstr → Bool
+  | .bload .. | .bstore .. => true
+  | _ => false
 
 def SInstr.enc : SInstr → InstructionId × Instruction
   | .wid dst fmf nr site =>
@@ -132,6 +158,14 @@ def SInstr.enc : SInstr → InstructionId × Instruction
   | .abs dst fmf a p nr site =>
     (.id dst, .call (.ret (.int 32)) fmf (.identifier (.global_id absName))
       [(.int 32, a.exp, []), (.int 1, .bool p, [])] [] [] nr site)
+  | .bload dst fmf r vo so nr site =>
+    (.id dst, .call (.ret (.int 32)) fmf (.identifier (.global_id bloadName))
+      [(.ptr 8, .identifier (.local_id r), []), (.int 32, vo.exp, []), (.int 32, so.exp, []),
+        (.int 32, .int 0, [])] [] [] nr site)
+  | .bstore iid fmf v r vo so nr site =>
+    (iid, .call .void fmf (.identifier (.global_id bstoreName))
+      [(.int 32, v.exp, []), (.ptr 8, .identifier (.local_id r), []), (.int 32, vo.exp, []),
+        (.int 32, so.exp, []), (.int 32, .int 0, [])] [] [] nr site)
 
 def decode : InstructionId × Instruction → Option SInstr
   | (.id dst, .call (.ret (.int 32)) fmf (.identifier (.global_id f)) [] [] [] nr site) =>
@@ -158,10 +192,36 @@ def decode : InstructionId × Instruction → Option SInstr
     (decodeOpnd v).map fun v => .store iid v q
   | _ => none
 
+/-- The raw buffer calls (`bload`, `bstore`). -/
+def decodeBuf : InstructionId × Instruction → Option SInstr
+  | (.id dst, .call (.ret (.int 32)) fmf (.identifier (.global_id f))
+      [(.ptr 8, .identifier (.local_id r), []), (.int 32, vo, []), (.int 32, so, []),
+        (.int 32, .int 0, [])] [] [] nr site) =>
+    if isBLoad f then
+      match decodeOpnd vo, decodeOpnd so with
+      | some vo, some so => some (.bload dst fmf r vo so nr site)
+      | _, _ => none
+    else none
+  | (iid, .call .void fmf (.identifier (.global_id f))
+      [(.int 32, v, []), (.ptr 8, .identifier (.local_id r), []), (.int 32, vo, []),
+        (.int 32, so, []), (.int 32, .int 0, [])] [] [] nr site) =>
+    if isBStore f then
+      match decodeOpnd v, decodeOpnd vo, decodeOpnd so with
+      | some v, some vo, some so => some (.bstore iid fmf v r vo so nr site)
+      | _, _, _ => none
+    else none
+  | _ => none
+
+/-- `decode` with the raw buffer calls. -/
+def decodeX (x : InstructionId × Instruction) : Option SInstr :=
+  match decodeBuf x with
+  | some s => some s
+  | none => decode x
+
 def decodeAll : List (InstructionId × Instruction) → Option (List SInstr)
   | [] => some []
   | x :: xs =>
-    match decode x, decodeAll xs with
+    match decodeX x, decodeAll xs with
     | some s, some ss => some (s :: ss)
     | _, _ => none
 
@@ -177,6 +237,8 @@ inductive AVal where
   | ptr (k : Nat)
   /-- The pointer to word `l` of pointer parameter `k`. -/
   | slot (k : Nat)
+  /-- The buffer resource (`ptr addrspace(8)`) of parameter `k`. -/
+  | rsrc (k : Nat)
   deriving DecidableEq, Repr
 
 /-- The abstract registers, newest first (a later definition hides an earlier one, as
@@ -275,6 +337,39 @@ def gepIdxOk : LlvmType → Option AVal → Bool
 /-- The stored slot and value, once the store ran. -/
 abbrev Stored := Option (Nat × LExpr)
 
+/-- The byte offset `c` of a raw buffer access with the VGPR offset `ev` and the SGPR offset
+`es`: `4 * lane + c`, `c` a multiple of 4 below 128. -/
+def bOff (ev es : LExpr) : Option Nat :=
+  match ev.laneOff, es with
+  | some d, .const s => if (d + s) % 4 = 0 ∧ d + s < 128 then some (d + s) else none
+  | _, _ => none
+
+theorem bOff_some {ev es : LExpr} {c : Nat} (h : bOff ev es = some c) :
+    ∃ d x, ev.laneOff = some d ∧ es = .const x ∧ c % 4 = 0 ∧ c < 128 ∧ d + x = c := by
+  unfold bOff at h
+  split at h
+  · rename_i d x hd
+    split at h
+    · rename_i hc
+      cases h
+      exact ⟨d, x, hd, rfl, hc.1, hc.2, rfl⟩
+    · cases h
+  · cases h
+
+/-- Every buffer load of parameter `o` in `e` is at offset `0` (the work-item's own word). -/
+def _root_.RjLLVM.Gen.LExpr.bldOk (o : Nat) : LExpr → Bool
+  | .bld k c => k != o || c == 0
+  | .ac _ a b | .sub a b | .shlv a b | .lshrv a b | .ashrv a b => a.bldOk o && b.bldOk o
+  | .not a | .shl a _ | .lshr a _ | .ashr a _ => a.bldOk o
+  | _ => true
+
+/-- No abstract register holds a buffer load of parameter `o` at another work-item's word (the
+other work-items may have written those words of the output buffer `o`). -/
+def ctxBldOk (o : Nat) (Γ : Ctx) : Bool :=
+  Γ.all fun x => match x.2 with
+    | .val e => e.bldOk o
+    | _ => true
+
 def absStep (Γ : Ctx) (st : Stored) : SInstr → Option (Ctx × Stored)
   | .wid dst .. => some ((dst, .val .lane) :: Γ, st)
   | .ext dst op src =>
@@ -307,6 +402,18 @@ def absStep (Γ : Ctx) (st : Stored) : SInstr → Option (Ctx × Stored)
     match absOpnd Γ a with
     | some ea => some ((dst, .val (absE ea)) :: Γ, st)
     | none => none
+  | .bload dst _ r vo so _ _ =>
+    match st, look Γ r, absOpnd Γ vo, absOpnd Γ so with
+    | none, some (.rsrc k), some ev, some es =>
+      match bOff ev es with
+      | some c => some ((dst, .val (.bld k c)) :: Γ, none)
+      | none => none
+    | _, _, _, _ => none
+  | .bstore _ _ v r vo so _ _ =>
+    match st, look Γ r, absOpnd Γ v, absOpnd Γ vo, absOpnd Γ so with
+    | none, some (.rsrc k), some e, some ev, some es =>
+      if bOff ev es = some 0 then some (Γ, some (k, e)) else none
+    | _, _, _, _, _ => none
 
 def absRun (Γ : Ctx) (st : Stored) : List SInstr → Option Stored
   | [] => some st
@@ -314,6 +421,21 @@ def absRun (Γ : Ctx) (st : Stored) : List SInstr → Option Stored
     match absStep Γ st s with
     | some (Γ', st') => absRun Γ' st' ss
     | none => none
+
+theorem bldOk_head {o : Nat} {dst : RawId} {k c : Nat} {Γ : Ctx}
+    (h : ctxBldOk o ((dst, .val (.bld k c)) :: Γ) = true) : k ≠ o ∨ c = 0 := by
+  simp only [ctxBldOk, List.all_cons, Bool.and_eq_true, LExpr.bldOk, Bool.or_eq_true,
+    bne_iff_ne, ne_eq, beq_iff_eq] at h
+  exact h.1
+
+/-- Every abstract register of the run holds only buffer loads of `o` at the work-item's own word
+(`ctxBldOk`, checked after each step). -/
+def absBldOk (o : Nat) (Γ : Ctx) (st : Stored) : List SInstr → Bool
+  | [] => true
+  | s :: ss =>
+    match absStep Γ st s with
+    | some (Γ', st') => ctxBldOk o Γ' && absBldOk o Γ' st' ss
+    | none => true
 
 /-- The obligation of one instruction. -/
 def oblOf (Γ : Ctx) : SInstr → List Obl
@@ -327,12 +449,48 @@ def oblOf (Γ : Ctx) : SInstr → List Obl
     | none => []
   | _ => []
 
-/-- The obligations of the abstract run, in program order. -/
+/-- The obligation reads only `lane` and constants. -/
+def Obl.laneOnly : Obl → Bool
+  | .bin _ a b => a.laneOnly && b.laneOnly
+  | .notMin a => a.laneOnly
+
+/-- **A trivial obligation**: it reads only the work-item id and holds for the 32 work-items
+(e.g. `shl nuw nsw i32 %id, 2`), so it holds on every input and is not a precondition. -/
+def Obl.trivial (o : Obl) : Bool :=
+  o.laneOnly && (List.range 32).all fun l => o.holds (laneOnlyEnv l)
+
+theorem Obl.holds_of_trivial {o : Obl} (h : o.trivial = true) {ρ : Env} {l : Nat} (hl : l < 32)
+    (hρ : ρ.lane = BitVec.ofNat 32 l) : o.holds ρ = true := by
+  simp only [Obl.trivial, Bool.and_eq_true, List.all_eq_true, List.mem_range] at h
+  have h2 := h.2 l hl
+  have hl' : ρ.lane = (laneOnlyEnv l).lane := hρ
+  cases o with
+  | bin op a b =>
+    simp only [Obl.laneOnly, Bool.and_eq_true] at h
+    simp only [Obl.holds] at h2 ⊢
+    rw [LExpr.eval_laneOnly hl' h.1.1, LExpr.eval_laneOnly hl' h.1.2]
+    exact h2
+  | notMin a =>
+    simp only [Obl.laneOnly] at h
+    simp only [Obl.holds] at h2 ⊢
+    rw [LExpr.eval_laneOnly hl' h.1]
+    exact h2
+
+/-- The obligations of a list without the trivial ones hold: all hold. -/
+theorem obls_of_filter {xs : List Obl} {ρ : Env} {l : Nat} (hl : l < 32)
+    (hρ : ρ.lane = BitVec.ofNat 32 l) (h : ∀ o ∈ xs.filter (!·.trivial), o.holds ρ = true) :
+    ∀ o ∈ xs, o.holds ρ = true := by
+  intro o ho
+  cases ht : o.trivial with
+  | true => exact Obl.holds_of_trivial ht hl hρ
+  | false => exact h o (List.mem_filter.2 ⟨ho, by simp [ht]⟩)
+
+/-- The obligations of the abstract run, in program order, without the trivial ones. -/
 def absObl (Γ : Ctx) (st : Stored) : List SInstr → List Obl
   | [] => []
   | s :: ss =>
     match absStep Γ st s with
-    | some (Γ', st') => oblOf Γ s ++ absObl Γ' st' ss
+    | some (Γ', st') => (oblOf Γ s).filter (!·.trivial) ++ absObl Γ' st' ss
     | none => []
 
 /-! ## Parameters -/
@@ -340,6 +498,7 @@ def absObl (Γ : Ctx) (st : Stored) : List SInstr → List Obl
 def paramOf : LlvmType → Option Param
   | .ptr 1 => some .ptr
   | .int 32 => some .i32
+  | .ptr 8 => some .rsrc
   | _ => none
 
 def paramsOf : List LlvmType → Option (List Param)
@@ -352,6 +511,7 @@ def paramsOf : List LlvmType → Option (List Param)
 def _root_.RjLLVM.Gen.Param.aval (k : Nat) : Param → AVal
   | .ptr => .ptr k
   | .i32 => .val (.arg k)
+  | .rsrc => .rsrc k
 
 /-- The registers of the parameters, bound in order (a later one hides an earlier one). -/
 def initCtx : Nat → List RawId → List Param → Ctx → Ctx
@@ -368,16 +528,27 @@ def attrOk : ValueAttr → Bool
   | .dereferenceable n | .dereferenceableOrNull n => decide (n ≤ 128)
   | _ => false
 
+/-- The attributes accepted on a buffer resource parameter: those that leave every defined
+pointer as it is (no `nonnull`, `align` or `dereferenceable`). -/
+def attrOk8 : ValueAttr → Bool
+  | .noalias | .readonly | .noCapture | .noundef => true
+  | _ => false
+
+/-- The buffer resource parameters carry only `attrOk8` attributes. -/
+def rsrcAttrsOk (ps : List Param) (attrsL : List (List ValueAttr)) : Bool :=
+  (List.range ps.length).all fun i => !isRsrcAt ps i || (attrsL.getD i []).all attrOk8
+
 /-! ## The data layout -/
 
 /-- What the proof needs of the data layout: little-endian, `i32` of 4 bytes, the slot element
 types of 4 bytes, 64-bit pointers and indices in address space 1, null at address 0 in
-address space 1. -/
+address space 1, 128-bit pointers (buffer resources) in address space 8. -/
 def dlOk (dl : DataLayout) : Bool :=
   dl.endianness == .little && dl.typeSizeInBits (.int 32) == 32 &&
   dl.typeStoreSize (.int 32) == 4 && dl.typeAllocSize (.int 32) == 4 &&
   dl.typeAllocSize (.array 4 (.int 8)) == 4 && dl.getIndexSizeInBits 1 == 64 &&
-  dl.getPointerSizeInBits 1 == 64 && dl.getNullPtrValue 1 == 0
+  dl.getPointerSizeInBits 1 == 64 && dl.getNullPtrValue 1 == 0 &&
+  dl.getPointerSizeInBits 8 == 128
 
 /-! ## The analysis -/
 
@@ -393,7 +564,8 @@ def srcAnalyzeX (D : Definition) (dl : DataLayout) : Option (EWSpec × List Obl)
         if D.args.length == ps.length then
           match absRun (initCtx 0 D.args ps []) none ss with
           | some (some (k, e)) =>
-            if (EWSpec.wf ⟨ps, k, e⟩) then
+            if (EWSpec.wf ⟨ps, k, e⟩ && absBldOk k (initCtx 0 D.args ps []) none ss &&
+                rsrcAttrsOk ps D.prototype.argAttrs) then
               some (⟨ps, k, e⟩, absObl (initCtx 0 D.args ps []) none ss)
             else none
           | _ => none

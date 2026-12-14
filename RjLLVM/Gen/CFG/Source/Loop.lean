@@ -39,16 +39,16 @@ theorem okX_noLV {i : Nat} (h : okX i = true) : noLV i = true := by
 
 theorem laneEnv_eta {bufs : Nat → Fin 32 → BitVec 32} {args : Nat → BitVec 32} {l : Fin 32}
     {ρ : Env} (h : EnvAgree (fun _ => false) (laneEnv bufs args l) ρ) : laneEnv bufs ρ.arg l = ρ := by
-  obtain ⟨hb, hl, -⟩ := h
-  rcases ρ with ⟨b, a, ln⟩
-  simp only at hb hl
-  rw [← hb, ← hl]
+  obtain ⟨hb, hl, -, hw⟩ := h
+  rcases ρ with ⟨b, a, ln, bw⟩
+  simp only at hb hl hw
+  rw [← hb, ← hl, ← hw]
   rfl
 
 theorem AVal.conc_agree {f : Nat → Bool} {ρ ρ' : Env} (h : EnvAgree f ρ ρ') (bases : Nat → BitVec 64)
     (l : Nat) : ∀ {a : AVal}, a.argsAll f = true → a.conc ρ bases l = a.conc ρ' bases l
   | .val e, hf => by simp only [AVal.conc, LExpr.eval_agree h hf]
-  | .idx, _ | .ptr _, _ | .slot _, _ => rfl
+  | .idx, _ | .ptr _, _ | .slot _, _ | .rsrc _, _ => rfl
 
 theorem look_mem {Γ : Ctx} {r : RawId} {a : AVal} (h : look Γ r = some a) : (r, a) ∈ Γ := by
   induction Γ with

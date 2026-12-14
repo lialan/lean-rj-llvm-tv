@@ -74,6 +74,7 @@ def mdArgOk (a : MdValue) (p : Param) (off : Nat) : Bool :=
     match p with
     | .ptr => a.textFieldIs ".value_kind" "global_buffer"
     | .i32 => a.textFieldIs ".value_kind" "by_value"
+    | .rsrc => a.textFieldIs ".value_kind" "global_buffer"
 
 /-- The `.args` of the metadata entry are the parameters `ps`, at their offsets, and nothing
 else (no hidden argument). -/

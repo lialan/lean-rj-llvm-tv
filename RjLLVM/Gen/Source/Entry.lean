@@ -28,6 +28,7 @@ def argVals (bases : Nat → BitVec 64) (args : Nat → BitVec 32) : Nat → Lis
   | _, [] => []
   | k, .ptr :: ps => .ptr 1 (.value (basePtr k (bases k))) :: argVals bases args (k + 1) ps
   | k, .i32 :: ps => .bv 32 (.value (args k)) :: argVals bases args (k + 1) ps
+  | k, .rsrc :: ps => .ptr 8 (.value (rsrcPtr k (bases k))) :: argVals bases args (k + 1) ps
 
 /-- **The call of work-item `l`**, from the memory whose `out` bytes are `b`. -/
 def laneCall (D : Definition) (dl : DataLayout) (sp : EWSpec) (bases : Nat → BitVec 64)
@@ -53,7 +54,9 @@ def Shaped (D : Definition) (sp : EWSpec) (argTys : List LlvmType) (bid : BlockI
   D.prototype.type = .function .void argTys false ∧ D.blocks = [⟨bid, code, (tid, .retVoid)⟩] ∧
   paramsOf argTys = some sp.params ∧ decodeAll code = some ss ∧
   D.args.length = sp.params.length ∧
-  absRun (initCtx 0 D.args sp.params []) none ss = some (some (sp.out, sp.expr))
+  absRun (initCtx 0 D.args sp.params []) none ss = some (some (sp.out, sp.expr)) ∧
+  absBldOk sp.out (initCtx 0 D.args sp.params []) none ss = true ∧
+  rsrcAttrsOk sp.params D.prototype.argAttrs = true
 
 theorem analyzedX {D : Definition} {dl : DataLayout} {sp : EWSpec} {obls : List Obl}
     (h : srcAnalyzeX D dl = some (sp, obls)) :
@@ -75,8 +78,9 @@ theorem analyzedX {D : Definition} {dl : DataLayout} {sp : EWSpec} {obls : List 
             split at h
             · rename_i hwf
               cases h
-              exact ⟨⟨hdl, hsc, hnr, hphi, hat, hwf⟩, argTys, bid, code, tid, ss,
-                ⟨hty, hbl, hps, hss, by simpa using hlen, hrun⟩, rfl⟩
+              simp only [Bool.and_eq_true] at hwf
+              exact ⟨⟨hdl, hsc, hnr, hphi, hat, hwf.1.1⟩, argTys, bid, code, tid, ss,
+                ⟨hty, hbl, hps, hss, by simpa using hlen, hrun, hwf.1.2, hwf.2⟩, rfl⟩
             · cases h
           · cases h
         · cases h
@@ -152,6 +156,40 @@ theorem attrs_id {dl : DataLayout} {mem : MemoryState} {ty : LlvmType} {v : Regi
       simp only [orderValueAttrs, List.mem_append, List.mem_filter] at hx
       rcases hx with ((⟨hx, _⟩ | ⟨hx, _⟩) | ⟨hx, _⟩) | ⟨hx, _⟩ <;> exact h' x hx)
 
+theorem attrs_id8 {dl : DataLayout} {mem : MemoryState} {ty : LlvmType} (p : Pointer)
+    (attrs : List ValueAttr) (h : attrs.all attrOk8 = true) :
+    applyValueAttrsPure dl mem ty (.ptr 8 (.value p)) attrs = .ok (.ptr 8 (.value p)) := by
+  have h' : ∀ a ∈ attrs, attrOk8 a = true := by simpa using h
+  have hs : ∀ a, attrOk8 a = true →
+      applySingleAttrPure dl mem ty (.ptr 8 (.value p)) a = .ok (.ptr 8 (.value p)) := by
+    intro a ha
+    cases a <;> simp [attrOk8] at ha <;>
+      simp [applySingleAttrPure, RegisterValue.containsPoison]
+  have hseq : ∀ as : List ValueAttr, (∀ a ∈ as, attrOk8 a = true) →
+      applyValueAttrsSeq dl mem ty (.ptr 8 (.value p)) as = .ok (.ptr 8 (.value p)) := by
+    intro as
+    induction as with
+    | nil => intro _; rfl
+    | cons a as ih =>
+      intro h
+      simp only [applyValueAttrsSeq, hs a (h a List.mem_cons_self)]
+      exact ih (fun x hx => h x (List.mem_cons_of_mem _ hx))
+  match attrs, h' with
+  | [], _ => rfl
+  | [a], h' => exact hs a (h' a List.mem_cons_self)
+  | a :: b :: rest, h' =>
+    show applyValueAttrsSeq dl mem ty _ (orderValueAttrs (a :: b :: rest)) = .ok _
+    exact hseq _ (fun x hx => by
+      simp only [orderValueAttrs, List.mem_append, List.mem_filter] at hx
+      rcases hx with ((⟨hx, _⟩ | ⟨hx, _⟩) | ⟨hx, _⟩) | ⟨hx, _⟩ <;> exact h' x hx)
+
+theorem byvalDeferred_ok8 (attrs : List ValueAttr) (h : attrs.all attrOk8 = true) :
+    (byvalDeferredAttrs attrs).all attrOk8 = true := by
+  unfold byvalDeferredAttrs
+  split
+  · rfl
+  · exact h
+
 theorem byvalDeferred_ok (attrs : List ValueAttr) (h : attrs.all attrOk = true) :
     (byvalDeferredAttrs attrs).all attrOk = true := by
   unfold byvalDeferredAttrs
@@ -175,11 +213,13 @@ theorem argVals_length (bases : Nat → BitVec 64) (args : Nat → BitVec 32) :
   | _, [] => rfl
   | k, .ptr :: ps => by simp [argVals, argVals_length bases args (k + 1) ps]
   | k, .i32 :: ps => by simp [argVals, argVals_length bases args (k + 1) ps]
+  | k, .rsrc :: ps => by simp [argVals, argVals_length bases args (k + 1) ps]
 
 theorem bind_go (dl : DataLayout) (mem : MemoryState) (attrsL : List (List ValueAttr))
     (hattr : attrsL.all (·.all attrOk) = true) (P : List Param) (bases : Nat → BitVec 64)
     (bufs : Nat → Fin 32 → BitVec 32) (args : Nat → BitVec 32) (l : Fin 32)
-    (hfine : ∀ k, isPtrAt P k = true → ArgFine dl mem (.ptr 1 (.value (basePtr k (bases k))))) :
+    (hfine : ∀ k, isPtrAt P k = true → ArgFine dl mem (.ptr 1 (.value (basePtr k (bases k)))))
+    (h8 : ∀ k, isRsrcAt P k = true → (attrsL.getD k []).all attrOk8 = true) :
     ∀ (tys : List LlvmType) (i : Nat) (nms : List RawId) (acc : AssocMap Identifier RegisterValue)
       (Γ : Ctx), paramsOf tys = some (P.drop i) → nms.length = (P.drop i).length →
       CtxOk P (laneEnv bufs args l) bases l.val Γ acc →
@@ -225,7 +265,7 @@ theorem bind_go (dl : DataLayout) (mem : MemoryState) (attrsL : List (List Value
         split at hp
         · cases hp
           have hk : isPtrAt P i = true := by simp [isPtrAt, hget, Param.isPtr]
-          obtain ⟨regs, h1, h2⟩ := bind_go dl mem attrsL hattr P bases bufs args l hfine ts (i + 1) nms
+          obtain ⟨regs, h1, h2⟩ := bind_go dl mem attrsL hattr P bases bufs args l hfine h8 ts (i + 1) nms
             (acc.insert (.local_id nm) ((AVal.ptr i).conc (laneEnv bufs args l) bases l.val))
             ((nm, AVal.ptr i) :: Γ) (by rw [hdrop]; exact hts) (by rw [hdrop]; exact hlen')
             (hΓ.cons nm (.ptr i) hk)
@@ -238,12 +278,13 @@ theorem bind_go (dl : DataLayout) (mem : MemoryState) (attrsL : List (List Value
           · rw [hdrop] at h2; exact h2
         · cases hp
         · cases hp
+        · cases hp
       | i32 =>
         simp only [paramOf] at hp
         split at hp
         · cases hp
         · cases hp
-          obtain ⟨regs, h1, h2⟩ := bind_go dl mem attrsL hattr P bases bufs args l hfine ts (i + 1) nms
+          obtain ⟨regs, h1, h2⟩ := bind_go dl mem attrsL hattr P bases bufs args l hfine h8 ts (i + 1) nms
             (acc.insert (.local_id nm) ((AVal.val (.arg i)).conc (laneEnv bufs args l) bases l.val))
             ((nm, AVal.val (.arg i)) :: Γ) (by rw [hdrop]; exact hts) (by rw [hdrop]; exact hlen')
             (hΓ.cons nm (.val (.arg i)) trivial)
@@ -252,6 +293,30 @@ theorem bind_go (dl : DataLayout) (mem : MemoryState) (attrsL : List (List Value
             simp only [argVals, bindFrameArgs.go, RegisterValue.matchesType, beq_self_eq_true,
               Bool.not_true, Bool.false_eq_true, ite_false]
             rw [attrs_id (v := .bv 32 (.value (args i))) (Or.inl ⟨_, rfl⟩) _ hattrs]
+            exact h1
+          · rw [hdrop] at h2; exact h2
+        · cases hp
+        · cases hp
+      | rsrc =>
+        simp only [paramOf] at hp
+        split at hp
+        · cases hp
+        · cases hp
+        · have hk : isRsrcAt P i = true := by simp [isRsrcAt, hget, Param.isRsrc]
+          have hattrs8 : (byvalDeferredAttrs (withSiteAttrs (attrsL.getD i [])
+              (([] : List (List ValueAttr)).getD i []))).all attrOk8 = true := by
+            apply byvalDeferred_ok8
+            simp only [List.getD_nil, withSiteAttrs_nil]
+            exact h8 i hk
+          obtain ⟨regs, h1, h2⟩ := bind_go dl mem attrsL hattr P bases bufs args l hfine h8 ts (i + 1) nms
+            (acc.insert (.local_id nm) ((AVal.rsrc i).conc (laneEnv bufs args l) bases l.val))
+            ((nm, AVal.rsrc i) :: Γ) (by rw [hdrop]; exact hts) (by rw [hdrop]; exact hlen')
+            (hΓ.cons nm (.rsrc i) hk)
+          refine ⟨regs, ?_, ?_⟩
+          · rw [hdrop] at h1
+            simp only [argVals, bindFrameArgs.go, RegisterValue.matchesType, beq_self_eq_true,
+              Bool.not_true, Bool.false_eq_true, ite_false]
+            rw [attrs_id8 _ _ hattrs8]
             exact h1
           · rw [hdrop] at h2; exact h2
         · cases hp
@@ -279,7 +344,12 @@ theorem entry {D : Definition} {dl : DataLayout} {sp : EWSpec} {argTys : List Ll
       LaneSt D dl l.val st fr ss (memD sp bases bufs b) ∧
       CtxOk sp.params (laneEnv bufs args l) bases l.val (initCtx 0 D.args sp.params [])
         fr.registers := by
-  obtain ⟨hty, hbl, hps, hss, hlen, -⟩ := hS
+  obtain ⟨hty, hbl, hps, hss, hlen, -, -, hra⟩ := hS
+  have h8 : ∀ k, isRsrcAt sp.params k = true →
+      (D.prototype.argAttrs.getD k []).all attrOk8 = true := by
+    intro k hk
+    have := List.all_eq_true.1 hra k (List.mem_range.2 (isRsrcAt_lt hk))
+    simpa [hk] using this
   have hfine : ∀ k, isPtrAt sp.params k = true →
       ArgFine dl (memD sp bases bufs b) (.ptr 1 (.value (basePtr k (bases k)))) := by
     intro k hk
@@ -289,7 +359,7 @@ theorem entry {D : Definition} {dl : DataLayout} {sp : EWSpec} {argTys : List Ll
     simp only [DataLayout.getNullPtrValue] at hn
     simp [Pointer.isNull, basePtr, DataLayout.getNullPtrValue, hn, h0]
   obtain ⟨regs, hgo, hctx⟩ := bind_go dl (memD sp bases bufs b) D.prototype.argAttrs hA.attrs
-    sp.params bases bufs args l hfine argTys 0 D.args ∅ [] (by simpa using hps) (by simpa using hlen)
+    sp.params bases bufs args l hfine h8 argTys 0 D.args ∅ [] (by simpa using hps) (by simpa using hlen)
     (CtxOk.nil _ _ _ _ _)
   simp only [List.drop_zero] at hgo hctx
   have hlt := paramsOf_length hps

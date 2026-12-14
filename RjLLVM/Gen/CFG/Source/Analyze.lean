@@ -156,12 +156,16 @@ def cfFuel (D : Definition) : Nat := D.blocks.length + 256
 /-- The register a straight-line shape defines. -/
 def sdst : SInstr → Option RawId
   | .wid d .. | .ext d .. | .gep d .. | .load d .. | .bin d .. | .mm d .. | .abs d .. => some d
-  | .store .. => none
+  | .bload d .. => some d
+  | .store .. | .bstore .. => none
 
 /-- The register is not an `i1` register. -/
 def freshIn (Δ : Conds) : Option RawId → Bool
   | some d => (Δ.lookup d).isNone
   | none => true
+
+/-- A straight-line shape of the class (no raw buffer call) whose register is fresh. -/
+def freshS (Δ : Conds) (s : SInstr) : Bool := !s.isBuf && freshIn Δ (sdst s)
 
 /-- The continuation at a jump: from block `pred` to block `dest`. -/
 abbrev Jump := BlockId → BlockId → Ctx → Conds → Stored → PRes
@@ -185,7 +189,7 @@ def runCode (J : Jump) (cur : BlockId) (term : Terminator) :
     List CInstr → Ctx → Conds → Stored → PRes
   | [], Γ, Δ, st => runTerm J cur term Γ Δ st
   | .base s :: cs, Γ, Δ, st =>
-    if freshIn Δ (sdst s) && (oblOf Γ s).all Obl.groundOk then
+    if freshS Δ s && (oblOf Γ s).all Obl.groundOk then
       match absStep Γ st s with
       | some (Γ', st') => runCode J cur term cs Γ' Δ st'
       | none => none
@@ -281,7 +285,7 @@ registers and conditions at the terminator. -/
 def bodyRun (ok : Obl → Bool) : List CInstr → Ctx → Conds → Stored → Option (Ctx × Conds)
   | [], Γ, Δ, _ => some (Γ, Δ)
   | .base s :: cs, Γ, Δ, st =>
-    if (sdst s).isSome && freshIn Δ (sdst s) && (oblOf Γ s).all ok then
+    if (sdst s).isSome && freshS Δ s && (oblOf Γ s).all ok then
       match absStep Γ st s with
       | some (Γ', st') => if st' = st then bodyRun ok cs Γ' Δ st else none
       | none => none

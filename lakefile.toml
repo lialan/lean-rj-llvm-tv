@@ -10,7 +10,7 @@ rev = "e9aa4820db641ad15cf5f58d5e36f00cc9a5d348"
 [[require]]
 name = "lean-nano-llvm"
 git = "git@github.com:lialan/lean-rj-llvm-tv.git"
-rev = "ba95e594864f2d7dead4062c3eba923095906add"
+rev = "a4efe04320ff302c9a771f970485034c8f83235d"
 
 [[lean_lib]]
 name = "RjLLVM"

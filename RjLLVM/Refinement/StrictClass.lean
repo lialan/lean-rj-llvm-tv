@@ -502,7 +502,7 @@ theorem ClassEvidence.of_cf_checks {sp : CFSpec} {r : CTgtResult}
     (hE : EntryOnC (cfC sp) (ewText body) sp.toEW eb init) :
     ClassEvidence D dl sp.toEW (cfC sp) (LaneIn.ok sp.toEW) init := by
   have hwf' : isPtrAt sp.params sp.out = true ∧ sp.val.wf sp.params = true := by
-    simpa [CFSpec.wf] using hwf
+    simp only [CFSpec.wf, Bool.and_eq_true] at hwf; exact ⟨hwf.1, hwf.2.1⟩
   have hptr : isPtrAt sp.toEW.params sp.toEW.out = true := hwf'.1
   have hsat : ∃ i, cfC sp i := ⟨⟨satBases, fun _ _ => 0, fun _ => 0⟩, satBases_ok hlen⟩
   have hseq : ∀ i, cfC sp i → ∀ order : List Nat, order.Perm (List.range 32) →
