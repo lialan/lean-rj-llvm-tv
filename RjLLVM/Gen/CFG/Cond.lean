@@ -96,6 +96,56 @@ def BExpr.wf (ps : List Param) : BExpr → Bool
   | .not a => a.wf ps
   | .and a b | .or a b | .xor a b => a.wf ps && b.wf ps
 
+/-! ## Loop folds
+
+A loop whose trip count is a kernel argument has no closed form as an `LExpr`. Its result is a
+*fold*: `LoopBind` `⟨x, cnt, init, step⟩` names the value `accAt step ρ (init) T` with the trip
+count `T = eqCount (cnt)`: `acc 0 = init`, `acc (j + 1) = step` evaluated with `arg accIx := acc j`
+and `arg idxIx := j` (`Env.iter`). The expression that uses the result reads it as `arg x`
+(`CExpr.fold`). The placeholders `accIx`, `idxIx` and `x ≥ xBase` are above the parameter
+indices (the analyses check `ps.length ≤ accIx`).
+
+`eqCount v` is the trip count of a loop that ends after the first iteration `j` (from 0) with
+`j + 1 = v` modulo `2^32`: `v` when `v ≠ 0`, `2^32` when `v = 0`. Every count form of the
+analyses (`!=`, `<s`, `<u` exit tests) is an `eqCount` (`RjLLVM.Gen.CFG.Fold`). -/
+
+/-- The environment `ρ` with `arg i` set to `v`. -/
+def _root_.RjLLVM.Gen.Env.setArg (ρ : Env) (i : Nat) (v : BitVec 32) : Env :=
+  { ρ with arg := fun j => if j = i then v else ρ.arg j }
+
+/-- The placeholder of the accumulator in a loop step. -/
+def accIx : Nat := 1000
+
+/-- The placeholder of the iteration index in a loop step. -/
+def idxIx : Nat := 1001
+
+/-- The first placeholder of a loop result. -/
+def xBase : Nat := 1002
+
+/-- The environment of iteration `j` with the accumulator `a`. -/
+def _root_.RjLLVM.Gen.Env.iter (ρ : Env) (a : BitVec 32) (j : Nat) : Env :=
+  (ρ.setArg accIx a).setArg idxIx (BitVec.ofNat 32 j)
+
+/-- The trip count of a loop that ends when `j + 1 = v` (modulo `2^32`). -/
+def eqCount (v : BitVec 32) : Nat := if v.toNat = 0 then 2 ^ 32 else v.toNat
+
+/-- The accumulator after `j` iterations. -/
+def accAt (step : LExpr) (ρ : Env) (a0 : BitVec 32) : Nat → BitVec 32
+  | 0 => a0
+  | j + 1 => step.eval (ρ.iter (accAt step ρ a0 j) j)
+
+/-- A loop result: `arg x` is the accumulator after `eqCount cnt` iterations from `init`. -/
+structure LoopBind where
+  x : Nat
+  cnt : LExpr
+  init : LExpr
+  step : LExpr
+  deriving DecidableEq, Repr
+
+/-- The value of a loop result. -/
+def LoopBind.val (b : LoopBind) (ρ : Env) : BitVec 32 :=
+  accAt b.step ρ (b.init.eval ρ) (eqCount (b.cnt.eval ρ))
+
 /-! ## Selected values -/
 
 /-- A per-lane value that depends on conditions. -/
@@ -104,6 +154,8 @@ inductive CExpr where
   | ite (c : BExpr) (a b : CExpr)
   /-- An unknown value. -/
   | unk
+  /-- `body` with `arg b.x` the result of the loop `b`. -/
+  | fold (b : LoopBind) (body : CExpr)
   deriving DecidableEq, Repr
 
 /-- The value in one lane, or `none` where the selection reaches `unk`. -/
@@ -111,15 +163,39 @@ def CExpr.evalP (ρ : Env) : CExpr → Option (BitVec 32)
   | .leaf e => some (e.eval ρ)
   | .ite c a b => if c.eval ρ then a.evalP ρ else b.evalP ρ
   | .unk => none
+  | .fold b body => body.evalP (ρ.setArg b.x (b.val ρ))
 
 /-- The value in one lane, `0` where it is unknown. -/
 def CExpr.eval (ρ : Env) (e : CExpr) : BitVec 32 := (e.evalP ρ).getD 0
 
-/-- Every leaf names a parameter of the right kind. -/
-def CExpr.wf (ps : List Param) : CExpr → Bool
-  | .leaf e => e.wf ps
-  | .ite c a b => c.wf ps && a.wf ps && b.wf ps
-  | .unk => false
+/-- `LExpr.wf` where the arguments `bnd` (placeholders bound by a fold) are allowed. -/
+def _root_.RjLLVM.Gen.LExpr.wfIn (ps : List Param) (bnd : List Nat) : LExpr → Bool
+  | .buf b => isPtrAt ps b
+  | .arg i => isI32At ps i || bnd.contains i
+  | .lane => true
+  | .const v => decide (v < 2 ^ 32)
+  | .ac _ a b | .sub a b | .shlv a b | .lshrv a b | .ashrv a b => a.wfIn ps bnd && b.wfIn ps bnd
+  | .not a => a.wfIn ps bnd
+  | .shl a k | .lshr a k | .ashr a k => a.wfIn ps bnd && decide (k < 32)
+
+/-- `BExpr.wf` with the bound arguments `bnd`. -/
+def BExpr.wfIn (ps : List Param) (bnd : List Nat) : BExpr → Bool
+  | .tt | .ff => true
+  | .cmp _ a b => a.wfIn ps bnd && b.wfIn ps bnd
+  | .not a => a.wfIn ps bnd
+  | .and a b | .or a b | .xor a b => a.wfIn ps bnd && b.wfIn ps bnd
+
+/-- Every leaf names a parameter of the right kind or a bound placeholder; no `unk`. -/
+def CExpr.wfIn (ps : List Param) : List Nat → CExpr → Bool
+  | bnd, .leaf e => e.wfIn ps bnd
+  | bnd, .ite c a b => c.wfIn ps bnd && a.wfIn ps bnd && b.wfIn ps bnd
+  | _, .unk => false
+  | bnd, .fold b body =>
+    b.cnt.wfIn ps bnd && b.init.wfIn ps bnd && b.step.wfIn ps (accIx :: idxIx :: bnd) &&
+      body.wfIn ps (b.x :: bnd)
+
+/-- Every leaf names a parameter of the right kind (or a fold's placeholder); no `unk`. -/
+def CExpr.wf (ps : List Param) (c : CExpr) : Bool := c.wfIn ps []
 
 /-- `ite c a b`, or `a` when both arms are the same. -/
 def CExpr.mkIte (c : BExpr) (a b : CExpr) : CExpr := if a = b then a else .ite c a b
@@ -139,6 +215,7 @@ def CExpr.map1 (f : LExpr → Option LExpr) : CExpr → Option CExpr
     let b' ← b.map1 f
     some (.ite c a' b')
   | .unk => some .unk
+  | .fold .. => none
 
 theorem CExpr.evalP_map1 {f : LExpr → Option LExpr} {F : BitVec 32 → BitVec 32} (ρ : Env)
     (hf : ∀ e e', f e = some e' → e'.eval ρ = F (e.eval ρ)) :
@@ -160,6 +237,7 @@ theorem CExpr.evalP_map1 {f : LExpr → Option LExpr} {F : BitVec 32 → BitVec 
     simp only [CExpr.map1, Option.some.injEq] at h
     subst h
     cases hv
+  | .fold .., y, h, v, hv => by simp [CExpr.map1] at h
 
 /-- A two-source operation on the leaves (the selections of the first source outside). -/
 def CExpr.map2 (f : LExpr → LExpr → Option LExpr) : CExpr → CExpr → Option CExpr
@@ -169,6 +247,7 @@ def CExpr.map2 (f : LExpr → LExpr → Option LExpr) : CExpr → CExpr → Opti
     let b' ← b.map2 f y
     some (.ite c a' b')
   | .unk, _ => some .unk
+  | .fold .., _ => none
 
 theorem CExpr.evalP_map2 {f : LExpr → LExpr → Option LExpr} {F : BitVec 32 → BitVec 32 → BitVec 32}
     (ρ : Env) (hf : ∀ e1 e2 e', f e1 e2 = some e' → e'.eval ρ = F (e1.eval ρ) (e2.eval ρ)) :
@@ -188,6 +267,7 @@ theorem CExpr.evalP_map2 {f : LExpr → LExpr → Option LExpr} {F : BitVec 32 �
     simp only [CExpr.map2, Option.some.injEq] at h
     subst h
     cases hv
+  | .fold .., y, z, h, v, hv => by simp [CExpr.map2] at h
 
 /-- A three-source operation on the leaves. -/
 def CExpr.map3 (f : LExpr → LExpr → LExpr → Option LExpr) : CExpr → CExpr → CExpr → Option CExpr
@@ -197,6 +277,7 @@ def CExpr.map3 (f : LExpr → LExpr → LExpr → Option LExpr) : CExpr → CExp
     let b' ← b.map3 f y z
     some (.ite c a' b')
   | .unk, _, _ => some .unk
+  | .fold .., _, _ => none
 
 theorem CExpr.evalP_map3 {f : LExpr → LExpr → LExpr → Option LExpr}
     {F : BitVec 32 → BitVec 32 → BitVec 32 → BitVec 32} (ρ : Env)
@@ -218,6 +299,7 @@ theorem CExpr.evalP_map3 {f : LExpr → LExpr → LExpr → Option LExpr}
     simp only [CExpr.map3, Option.some.injEq] at h
     subst h
     cases hv
+  | .fold .., y, z, r, h, v, hv => by simp [CExpr.map3] at h
 
 /-! ## Atoms and literals -/
 
@@ -378,12 +460,14 @@ def CExpr.sel (α : Atom → Bool) : CExpr → Option LExpr
   | .leaf e => some e
   | .ite c a b => if c.evalA α then a.sel α else b.sel α
   | .unk => none
+  | .fold .. => none
 
 /-- The atoms of a selected value. -/
 def CExpr.atoms : CExpr → List Atom
   | .leaf _ => []
   | .ite c a b => c.atoms ++ a.atoms ++ b.atoms
   | .unk => []
+  | .fold .. => []
 
 theorem BExpr.evalA_eq {α : Atom → Bool} {ρ : Env} :
     ∀ (b : BExpr), (∀ x ∈ b.atoms, α x = x.eval ρ) → b.evalA α = b.eval ρ
@@ -400,16 +484,21 @@ theorem BExpr.evalA_eq {α : Atom → Bool} {ρ : Env} :
     rw [BExpr.evalA_eq a (fun x hx => h x (.inl hx)), BExpr.evalA_eq b (fun x hx => h x (.inr hx))]
 
 theorem CExpr.sel_eq {α : Atom → Bool} {ρ : Env} :
-    ∀ (c : CExpr), (∀ x ∈ c.atoms, α x = x.eval ρ) → (c.sel α).map (LExpr.eval ρ) = c.evalP ρ
-  | .leaf _, _ => rfl
-  | .unk, _ => rfl
-  | .ite c a b, h => by
+    ∀ (c : CExpr), (∀ x ∈ c.atoms, α x = x.eval ρ) → ∀ e, c.sel α = some e →
+      c.evalP ρ = some (e.eval ρ)
+  | .leaf _, _, e, h => by simp only [CExpr.sel, Option.some.injEq] at h; subst h; rfl
+  | .unk, _, _, h => by cases h
+  | .fold .., _, _, h => by cases h
+  | .ite c a b, h, e, he => by
     simp only [CExpr.atoms, List.mem_append] at h
-    simp only [CExpr.sel, CExpr.evalP]
-    rw [BExpr.evalA_eq c (fun x hx => h x (.inl (.inl hx)))]
+    simp only [CExpr.sel] at he
+    simp only [CExpr.evalP]
+    rw [← BExpr.evalA_eq c (fun x hx => h x (.inl (.inl hx)))]
     split
-    · exact CExpr.sel_eq a (fun x hx => h x (.inl (.inr hx)))
-    · exact CExpr.sel_eq b (fun x hx => h x (.inr hx))
+    · rw [if_pos (by assumption)] at he
+      exact CExpr.sel_eq a (fun x hx => h x (.inl (.inr hx))) e he
+    · rw [if_neg (by assumption)] at he
+      exact CExpr.sel_eq b (fun x hx => h x (.inr hx)) e he
 
 /-! ## Assignments -/
 
@@ -491,9 +580,7 @@ theorem defOn_sound {as : List Atom} {g : BExpr} {v : CExpr} (h : defOn as g v =
   rw [BExpr.evalA_eq g (fun x hx => hα x (hg x hx)), hgρ] at this
   simp only [Bool.not_true, Bool.false_or, Option.isSome_iff_exists] at this
   obtain ⟨e, he⟩ := this
-  have hs := CExpr.sel_eq (ρ := ρ) v (fun x hx => hα x (hv x hx))
-  rw [he] at hs
-  exact ⟨_, hs.symm⟩
+  exact ⟨_, CExpr.sel_eq (ρ := ρ) v (fun x hx => hα x (hv x hx)) e he⟩
 
 /-- **The join of two selected values.** -/
 theorem joinOk_sound {s t : CExpr} (h : joinOk s t = true) (ρ : Env) :
@@ -510,9 +597,8 @@ theorem joinOk_sound {s t : CExpr} (h : joinOk s t = true) (ρ : Env) :
   · cases hc
   · cases hc
   · cases hc
-  · simp only [Option.map_some] at hs ht
-    refine ⟨a.eval ρ, hs.symm, ?_⟩
-    rw [← ht, ← rnormE_sound ρ b, ← LExpr.eq_of_beq hc, rnormE_sound]
+  · refine ⟨a.eval ρ, hs a rfl, ?_⟩
+    rw [ht b rfl, ← rnormE_sound ρ b, ← LExpr.eq_of_beq hc, rnormE_sound]
 
 /-! ## Pruning -/
 
@@ -543,6 +629,7 @@ theorem CExpr.evalP_prune {as : List Atom} {ρ : Env} :
       g.eval ρ = true → (e.prune as g).evalP ρ = e.evalP ρ
   | g, .leaf _, _, _, _ => rfl
   | g, .unk, _, _, _ => rfl
+  | g, .fold .., _, _, _ => rfl
   | g, .ite c a b, hg, he, hgρ => by
     simp only [CExpr.atoms, List.mem_append] at he
     have hc : ∀ x ∈ c.atoms, x ∈ as := fun x hx => he x (.inl (.inl hx))

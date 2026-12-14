@@ -44,16 +44,24 @@ def cfOutWords (sp : CFSpec) (bufs : Nat → Fin 32 → BitVec 32) (args : Nat �
     Fin 32 → BitVec 32 :=
   fun l => sp.val.eval (laneEnv bufs args l)
 
-theorem CExpr.isSome_of_wf {ps : List Param} (ρ : Env) :
-    ∀ {c : CExpr}, c.wf ps = true → ∃ x, c.evalP ρ = some x
-  | .leaf _, _ => ⟨_, rfl⟩
-  | .unk, h => by simp [CExpr.wf] at h
-  | .ite c a b, h => by
-    simp only [CExpr.wf, Bool.and_eq_true] at h
+theorem CExpr.isSome_of_wfIn {ps : List Param} :
+    ∀ (ρ : Env) (bnd : List Nat) {c : CExpr}, c.wfIn ps bnd = true → ∃ x, c.evalP ρ = some x
+  | _, _, .leaf _, _ => ⟨_, rfl⟩
+  | _, _, .unk, h => by simp [CExpr.wfIn] at h
+  | ρ, bnd, .ite c a b, h => by
+    simp only [CExpr.wfIn, Bool.and_eq_true] at h
     simp only [CExpr.evalP]
     split
-    · exact CExpr.isSome_of_wf ρ h.1.2
-    · exact CExpr.isSome_of_wf ρ h.2
+    · exact CExpr.isSome_of_wfIn ρ bnd h.1.2
+    · exact CExpr.isSome_of_wfIn ρ bnd h.2
+  | ρ, bnd, .fold b body, h => by
+    simp only [CExpr.wfIn, Bool.and_eq_true] at h
+    simp only [CExpr.evalP]
+    exact CExpr.isSome_of_wfIn _ _ h.2
+
+theorem CExpr.isSome_of_wf {ps : List Param} (ρ : Env) {c : CExpr} (h : c.wf ps = true) :
+    ∃ x, c.evalP ρ = some x :=
+  CExpr.isSome_of_wfIn ρ [] h
 
 /-- **A well-formed selected value is defined.** -/
 theorem CExpr.evalP_of_wf {ps : List Param} (ρ : Env) {c : CExpr} (h : c.wf ps = true) :
