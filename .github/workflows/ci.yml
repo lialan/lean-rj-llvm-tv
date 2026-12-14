@@ -134,6 +134,13 @@ jobs:
           LEAN_NUM_THREADS=$((RJTV_MEM_GB / 24)) lake build lean-rj-isa/RjIsa lean-rj-isa/isalint lean-rj-arith/RjArith lean-rj-arith/rjlint
           lake exe lean-rj-isa/isalint
           lake exe lean-rj-arith/rjlint
+      # The git@github.com rewrite of the first step is needed only to fetch the packages. With it,
+      # each `lake` run sees a remote URL of lean-nano-llvm and lean-rj-isa that differs from the
+      # manifest and rewrites it ("remote URL changed"). `rjtv prove` runs two `lake` processes at
+      # the same time (the IR side and the machine side), and the two rewrites of the same git
+      # config made some proofs fail (UNKNOWN proofFailed) at random.
+      - name: Stop the git@github.com rewrite (the packages are fetched)
+        run: echo "GIT_CONFIG_GLOBAL=/dev/null" >> "$GITHUB_ENV"
       - name: Build, prove, replay and regression tests, measured (build/metrics.json)
         run: python3 scripts/metrics.py --out build/metrics.json
       - name: tvlint (axioms, sorry, unsafe and FFI rules)
