@@ -47,9 +47,17 @@ cases=(
   "t_xcnt1|add3_i32_O0|m|reject|0x1668|waitNonZero@0x1650 waitNonZero@0x1658 waitNonZero@0x1660|s_wait_xcnt 0 -> 1"
   "t_dup_load|add3_i32_O0|m|reject|0x162c|writePending:s0@0x1620 writePending:s1@0x1620|repeated s_load_b64 s[0:1] without the wait between"
   "t_overlap_nowait|add3_i32_O0|m|reject|0x1678|readPending:s6@0x1658 readPending:s7@0x1658|s_wait_kmcnt 0 after the s[2:3] overlap removed"
+  "pf_add_i32|pf_add_i32|-|ok|||fixture (global_prefetch_b8 in the body)"
+  "spf_add_i32|spf_add_i32|-|ok|||fixture (s_prefetch_data in the body)"
+  "t_pf_kmwait_after|pf_add_i32|m|ok|||positive: only the prefetch reads s[6:7] before s_wait_kmcnt (A-PREFETCH)"
+  "t_pf_no_kmwait|pf_add_i32|m|reject|0x1648|readPending:s6@0x1620 readPending:s7@0x1620|s_wait_kmcnt 0 removed: the load (not the prefetch) is rejected"
+  "t_pf_no_loadwait|pf_add_i32|m|reject|0x1664|readPending:v2@0x1648 writePending:v2@0x1648 readPending:v3@0x1654|s_wait_loadcnt 0 removed"
+  "t_pf_late_loadwait|pf_add_i32|m|reject|0x1660|readPending:v2@0x1648 writePending:v2@0x1648 readPending:v3@0x1654|s_wait_loadcnt 0 moved after v_add_nc_u32"
+  "t_spf_no_kmwait|spf_add_i32|m|reject|0x1640|readPending:s6@0x1628 readPending:s7@0x1628|s_wait_kmcnt 0 removed: the load (not s_prefetch_data) is rejected"
+  "t_spf_no_loadwait|spf_add_i32|m|reject|0x165c|readPending:v1@0x1640 writePending:v1@0x1640 readPending:v2@0x164c|s_wait_loadcnt 0 removed"
 )
 
-for fx in add3_i32 add3_i32_O0; do
+for fx in add3_i32 add3_i32_O0 pf_add_i32 spf_add_i32; do
   names=()
   for c in "${cases[@]}"; do
     IFS='|' read -r name fixture src _ <<<"$c"

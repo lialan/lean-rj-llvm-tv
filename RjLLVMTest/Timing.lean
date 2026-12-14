@@ -179,4 +179,66 @@ def t_overlap_nowaitText : Array (BitVec 32) :=
 
 theorem t_overlap_nowait : timing t_overlap_nowaitText = Verdict.reject 30 [{ rule := Rule.readPending, reg := some (Reg.s 6), against := some 22 }, { rule := Rule.readPending, reg := some (Reg.s 7), against := some 22 }] := by kernel_rfl
 
+
+/-! ## Prefetches in the body (`pf_add_i32`, `spf_add_i32`) -/
+
+/-- The fixture `pf_add_i32`: `global_prefetch_b8 v1, s[6:7] offset:256` in the body, after `s_wait_kmcnt 0`. Entry 0x1600. -/
+def fx_pf_add_i32Text : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xBF850001#32, 0xF4104100#32, 0xF8000000#32, 0xF4102080#32, 0xF8000010#32, 0x30020082#32, 0xBFC70000#32, 0xEE174006#32, 0x00040000#32, 0x00010001#32, 0xBF850001#32, 0xEE050006#32, 0x00010002#32, 0x00000000#32, 0xEE050002#32, 0x00010003#32, 0x00000000#32, 0xBFC00000#32, 0x4A040503#32, 0xEE068004#32, 0x01010000#32, 0x00000000#32, 0xBFB00000#32]
+
+theorem fx_pf_add_i32 : timing fx_pf_add_i32Text = Verdict.ok := by kernel_rfl
+
+theorem fx_pf_add_i32_safe : ∃ ds P, decodeText fx_pf_add_i32Text = .ok ds ∧ effects ds = .ok P ∧
+    checkOk P = true ∧ ScoreboardSafe P :=
+  timing_sound (by simp [timingOk, fx_pf_add_i32])
+
+/-- The fixture `spf_add_i32`: `s_prefetch_data s[2:3]` in the body, after `s_wait_kmcnt 0`. Entry 0x1600. -/
+def fx_spf_add_i32Text : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xBF850001#32, 0xF4102080#32, 0xF8000010#32, 0xF4104100#32, 0xF8000000#32, 0xBFC70000#32, 0xF404C001#32, 0xF8000000#32, 0xBF850001#32, 0xEE050006#32, 0x00010001#32, 0x00000000#32, 0xEE050002#32, 0x00010002#32, 0x00000000#32, 0xBFC00000#32, 0x4A020302#32, 0xEE068004#32, 0x00810000#32, 0x00000000#32, 0xBFB00000#32]
+
+theorem fx_spf_add_i32 : timing fx_spf_add_i32Text = Verdict.ok := by kernel_rfl
+
+theorem fx_spf_add_i32_safe : ∃ ds P, decodeText fx_spf_add_i32Text = .ok ds ∧ effects ds = .ok P ∧
+    checkOk P = true ∧ ScoreboardSafe P :=
+  timing_sound (by simp [timingOk, fx_spf_add_i32])
+
+/-- Positive control (`pf_add_i32`): `s_wait_kmcnt 0` moved after the body prefetch (`s_nop 0` at 0x1634, the wait in place of `s_clause` at 0x1644). Only the prefetch reads `s[6:7]` before the wait; it is `TI.nop` (A-PREFETCH). Entry 0x1600. -/
+def t_pf_kmwait_afterText : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xBF850001#32, 0xF4104100#32, 0xF8000000#32, 0xF4102080#32, 0xF8000010#32, 0x30020082#32, 0xBF800000#32, 0xEE174006#32, 0x00040000#32, 0x00010001#32, 0xBFC70000#32, 0xEE050006#32, 0x00010002#32, 0x00000000#32, 0xEE050002#32, 0x00010003#32, 0x00000000#32, 0xBFC00000#32, 0x4A040503#32, 0xEE068004#32, 0x01010000#32, 0x00000000#32, 0xBFB00000#32]
+
+theorem t_pf_kmwait_after : timing t_pf_kmwait_afterText = Verdict.ok := by kernel_rfl
+
+theorem t_pf_kmwait_after_safe : ∃ ds P, decodeText t_pf_kmwait_afterText = .ok ds ∧ effects ds = .ok P ∧
+    checkOk P = true ∧ ScoreboardSafe P :=
+  timing_sound (by simp [timingOk, t_pf_kmwait_after])
+
+/-- `pf_add_i32`: `s_wait_kmcnt 0` at 0x1634 replaced by `s_nop 0`. The prefetch reads `s[6:7]` early (accepted, A-PREFETCH); the first `global_load_b32` reads them early: rejected there. Entry 0x1600. -/
+def t_pf_no_kmwaitText : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xBF850001#32, 0xF4104100#32, 0xF8000000#32, 0xF4102080#32, 0xF8000010#32, 0x30020082#32, 0xBF800000#32, 0xEE174006#32, 0x00040000#32, 0x00010001#32, 0xBF850001#32, 0xEE050006#32, 0x00010002#32, 0x00000000#32, 0xEE050002#32, 0x00010003#32, 0x00000000#32, 0xBFC00000#32, 0x4A040503#32, 0xEE068004#32, 0x01010000#32, 0x00000000#32, 0xBFB00000#32]
+
+theorem t_pf_no_kmwait : timing t_pf_no_kmwaitText = Verdict.reject 18 [{ rule := Rule.readPending, reg := some (Reg.s 6), against := some 8 }, { rule := Rule.readPending, reg := some (Reg.s 7), against := some 8 }] := by kernel_rfl
+
+/-- `pf_add_i32`: `s_wait_loadcnt 0` at 0x1660 replaced by `s_nop 0`: `v_add_nc_u32` reads the load results early. Entry 0x1600. -/
+def t_pf_no_loadwaitText : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xBF850001#32, 0xF4104100#32, 0xF8000000#32, 0xF4102080#32, 0xF8000010#32, 0x30020082#32, 0xBFC70000#32, 0xEE174006#32, 0x00040000#32, 0x00010001#32, 0xBF850001#32, 0xEE050006#32, 0x00010002#32, 0x00000000#32, 0xEE050002#32, 0x00010003#32, 0x00000000#32, 0xBF800000#32, 0x4A040503#32, 0xEE068004#32, 0x01010000#32, 0x00000000#32, 0xBFB00000#32]
+
+theorem t_pf_no_loadwait : timing t_pf_no_loadwaitText = Verdict.reject 25 [{ rule := Rule.readPending, reg := some (Reg.v 2), against := some 18 }, { rule := Rule.writePending, reg := some (Reg.v 2), against := some 18 }, { rule := Rule.readPending, reg := some (Reg.v 3), against := some 21 }] := by kernel_rfl
+
+/-- `pf_add_i32`: `s_wait_loadcnt 0` moved after `v_add_nc_u32`. Entry 0x1600. -/
+def t_pf_late_loadwaitText : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xBF850001#32, 0xF4104100#32, 0xF8000000#32, 0xF4102080#32, 0xF8000010#32, 0x30020082#32, 0xBFC70000#32, 0xEE174006#32, 0x00040000#32, 0x00010001#32, 0xBF850001#32, 0xEE050006#32, 0x00010002#32, 0x00000000#32, 0xEE050002#32, 0x00010003#32, 0x00000000#32, 0x4A040503#32, 0xBFC00000#32, 0xEE068004#32, 0x01010000#32, 0x00000000#32, 0xBFB00000#32]
+
+theorem t_pf_late_loadwait : timing t_pf_late_loadwaitText = Verdict.reject 24 [{ rule := Rule.readPending, reg := some (Reg.v 2), against := some 18 }, { rule := Rule.writePending, reg := some (Reg.v 2), against := some 18 }, { rule := Rule.readPending, reg := some (Reg.v 3), against := some 21 }] := by kernel_rfl
+
+/-- `spf_add_i32`: `s_wait_kmcnt 0` at 0x1630 replaced by `s_nop 0`. `s_prefetch_data` reads `s[2:3]` early (accepted, A-PREFETCH); the first `global_load_b32` reads `s[6:7]` early: rejected there. Entry 0x1600. -/
+def t_spf_no_kmwaitText : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xBF850001#32, 0xF4102080#32, 0xF8000010#32, 0xF4104100#32, 0xF8000000#32, 0xBF800000#32, 0xF404C001#32, 0xF8000000#32, 0xBF850001#32, 0xEE050006#32, 0x00010001#32, 0x00000000#32, 0xEE050002#32, 0x00010002#32, 0x00000000#32, 0xBFC00000#32, 0x4A020302#32, 0xEE068004#32, 0x00810000#32, 0x00000000#32, 0xBFB00000#32]
+
+theorem t_spf_no_kmwait : timing t_spf_no_kmwaitText = Verdict.reject 16 [{ rule := Rule.readPending, reg := some (Reg.s 6), against := some 10 }, { rule := Rule.readPending, reg := some (Reg.s 7), against := some 10 }] := by kernel_rfl
+
+/-- `spf_add_i32`: `s_wait_loadcnt 0` at 0x1658 replaced by `s_nop 0`. Entry 0x1600. -/
+def t_spf_no_loadwaitText : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xBF850001#32, 0xF4102080#32, 0xF8000010#32, 0xF4104100#32, 0xF8000000#32, 0xBFC70000#32, 0xF404C001#32, 0xF8000000#32, 0xBF850001#32, 0xEE050006#32, 0x00010001#32, 0x00000000#32, 0xEE050002#32, 0x00010002#32, 0x00000000#32, 0xBF800000#32, 0x4A020302#32, 0xEE068004#32, 0x00810000#32, 0x00000000#32, 0xBFB00000#32]
+
+theorem t_spf_no_loadwait : timing t_spf_no_loadwaitText = Verdict.reject 23 [{ rule := Rule.readPending, reg := some (Reg.v 1), against := some 16 }, { rule := Rule.writePending, reg := some (Reg.v 1), against := some 16 }, { rule := Rule.readPending, reg := some (Reg.v 2), against := some 19 }] := by kernel_rfl
 end RjLLVMTest.Timing
