@@ -173,22 +173,29 @@ def runCode (J : Jump) (cur : BlockId) (term : Terminator) :
       else none
     | _, _, _ => none
 
+/-- A phi `%rid = phi i32 [incs]` without flags and metadata. -/
+def decodePhi : InstructionId × Instruction → Option (RawId × List (Exp × BlockId))
+  | (.id rid, .phi (.int 32) fmf incs md) => if fmf = {} ∧ md = [] then some (rid, incs) else none
+  | _ => none
+
 /-- The values the phis `(rid, e)` of a block take when the block is entered from `pred`. -/
 def phiUps (Γ : Ctx) (Δ : Conds) (pred : BlockId) : Code → Option (List (RawId × LExpr))
   | [] => some []
-  | (.id rid, .phi (.int 32) fmf incs md) :: rest =>
-    if fmf = {} ∧ md.isEmpty = true ∧ (Δ.lookup rid).isNone = true then
-      match incs.find? (fun (_, b') => b' == pred) with
-      | some (ie, _) =>
-        match decodeOpnd ie with
-        | some o =>
-          match absOpnd Γ o, phiUps Γ Δ pred rest with
-          | some e, some ups => some ((rid, e) :: ups)
-          | _, _ => none
+  | x :: rest =>
+    match decodePhi x with
+    | some (rid, incs) =>
+      if (Δ.lookup rid).isNone then
+        match incs.find? (fun (_, b') => b' == pred) with
+        | some (ie, _) =>
+          match decodeOpnd ie with
+          | some o =>
+            match absOpnd Γ o, phiUps Γ Δ pred rest with
+            | some e, some ups => some ((rid, e) :: ups)
+            | _, _ => none
+          | none => none
         | none => none
-      | none => none
-    else none
-  | _ :: _ => none
+      else none
+    | none => none
 
 /-- The registers after the phis, bound in order. -/
 def pushUps (Γ : Ctx) : List (RawId × LExpr) → Ctx
