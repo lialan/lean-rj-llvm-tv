@@ -1,7 +1,7 @@
 We used [lean-rj-llvm-tv](https://github.com/lialan/lean-rj-llvm-tv) to check the changes to the FileCheck expectations in [this PR’s AMDGPU tests](https://github.com/llvm/llvm-project/compare/{base}...{head}).
 The verifier uses [Lean 4](https://lean-lang.org/) to check whether AMDGPU instructions preserve the behavior of the original LLVM IR.
 
-This check uses [lean-rj-arith](https://github.com/lialan/lean-rj-arith/tree/{model}), a Lean model of [rocjitsu’s arithmetic semantics](https://github.com/ROCm/rocm-systems/tree/e74d2436033fa1b00b26d3fbff0d9a7fbd70b9d3/emulation/rocjitsu/lib/arith).
+The arithmetic model is based on [rocjitsu’s arithmetic semantics](https://github.com/ROCm/rocm-systems/tree/e74d2436033fa1b00b26d3fbff0d9a7fbd70b9d3/emulation/rocjitsu/lib/arith).
 **The results can be wrong** if the model differs from hardware or the script extracts the wrong instructions or operands.
 
 For this PR, we checked only `.ll` files under `llvm/test/CodeGen/AMDGPU/`. `.mir` files are outside the proof.
