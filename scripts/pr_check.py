@@ -206,6 +206,27 @@ def compile_side(d, binp, tag, flags):
     return {"words": kernel_words(c / "kernel.hsaco")}
 
 
+def dedup_features(path):
+    """Remove repeated entries of each "target-features" list. `opt -mattr=+wavefrontsize32`
+    appends the feature again when the source already has it, and rjtv refuses the repeated list."""
+    def fix(m):
+        seen = []
+        for f in m.group(1).split(","):
+            if f not in seen:
+                seen.append(f)
+        return '"target-features"="' + ",".join(seen) + '"'
+    path.write_text(re.sub(r'"target-features"="([^"]*)"', fix, path.read_text()))
+
+
+def extra_kernel(path):
+    """An extra kernel of `--kernels`: (name, text), the name taken from its amdgpu_kernel definition."""
+    text = path.read_text()
+    m = re.search(r"define\s[^@]*amdgpu_kernel\s[^@]*@([\w.$-]+)\s*\(", text)
+    if not m:
+        raise Fail(f"{path}: no amdgpu_kernel definition")
+    return (m.group(1), text)
+
+
 def one_kernel(kdir, name, text, base_bin, head_bin, cfgs):
     d = kdir / name
     d.mkdir(parents=True, exist_ok=True)
@@ -213,6 +234,7 @@ def one_kernel(kdir, name, text, base_bin, head_bin, cfgs):
     try:
         sh([base_bin / "opt", *coverage.TGT, "-O3", "-S", "source.ll", "-o", "input.raw.ll"],
            cwd=d)
+        dedup_features(d / "input.raw.ll")
         sh([sys.executable, str(ROOT / "scripts/strip_abi_hints.py"), "input.raw.ll",
             "input.ll"], cwd=d)
     except Fail as e:
@@ -412,8 +434,8 @@ def main():
         "RJTV_PR_WORK", str(pathlib.Path.home() / ".cache/rjtv-pr")))
     ap.add_argument("--configs", default="O3-sdag,O3-gisel,O0-sdag,O0-gisel")
     ap.add_argument("--only")
-    ap.add_argument("--kernels", help="a directory of extra kernel .ll files (one kernel each, "
-                    "the kernel name is the file stem)")
+    ap.add_argument("--kernels", help="a directory of extra kernel .ll files (one kernel each; "
+                    "the kernel name is the name of the file's amdgpu_kernel definition)")
     ap.add_argument("--jobs", type=int, default=os.cpu_count())
     ap.add_argument("--prove-jobs", type=int, default=8)
     ap.add_argument("--levels", default="1,2")
@@ -466,7 +488,7 @@ def main():
             ks += tk
             report["pr_tests"] = tstats
         if a.kernels:
-            ks += [(p.stem, p.read_text()) for p in sorted(pathlib.Path(a.kernels).glob("*.ll"))]
+            ks += [extra_kernel(p) for p in sorted(pathlib.Path(a.kernels).glob("*.ll"))]
         if a.only:
             keep = set(a.only.split(","))
             ks = [k for k in ks if k[0] in keep]
