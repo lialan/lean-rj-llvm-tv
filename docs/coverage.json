@@ -9310,13 +9310,12 @@
    "source_cat": "call @llvm.amdgcn.raw.ptr.buffer.store.i32",
    "source_inst": "tail call void @llvm.amdgcn.raw.ptr.buffer.store.i32(i32 %r, ptr addrspace(8) %ra, i32 %vo, i32 0, i32 0)",
    "target": {
-    "cls": 0,
-    "index": 11,
+    "index": 14,
     "ok": false,
-    "reason": "class 0: not accepted by classify"
+    "reason": "abstract step: (.bstore 3 3 4 1 16)"
    },
-   "target_cat": "? (opcode)",
-   "target_inst": "?"
+   "target_cat": "buffer_store_b32 (operands)",
+   "target_inst": "buffer_store_b32 v1, v3, s[4:7], null offen offset:16"
   },
   {
    "class": null,
@@ -9361,13 +9360,12 @@
    "source_cat": "call @llvm.amdgcn.raw.ptr.buffer.store.i32",
    "source_inst": "tail call void @llvm.amdgcn.raw.ptr.buffer.store.i32(i32 %r, ptr addrspace(8) %ra, i32 %vo, i32 0, i32 0)",
    "target": {
-    "cls": 0,
-    "index": 11,
+    "index": 14,
     "ok": false,
-    "reason": "class 0: not accepted by classify"
+    "reason": "abstract step: (.bstore 3 3 4 1 16)"
    },
-   "target_cat": "? (opcode)",
-   "target_inst": "?"
+   "target_cat": "buffer_store_b32 (operands)",
+   "target_inst": "buffer_store_b32 v1, v3, s[4:7], null offen offset:16"
   },
   {
    "class": "straight",
@@ -10146,12 +10144,12 @@
    "join": {
     "index": null,
     "ok": false,
-    "reason": "not run"
+    "reason": "no source specification"
    },
    "joinX": {
     "index": null,
     "ok": false,
-    "reason": "not run"
+    "reason": "no source specification"
    },
    "kernel": "k_fpf_add",
    "level1": false,
@@ -10178,13 +10176,12 @@
    "source_cat": "addrspacecast",
    "source_inst": "%fp = addrspacecast ptr addrspace(1) %pb to ptr",
    "target": {
-    "cls": 0,
-    "index": 14,
-    "ok": false,
-    "reason": "class 0: not accepted by classify"
-   },
-   "target_cat": "? (opcode)",
-   "target_inst": "?"
+    "expr": "(.ac .add (.buf 2) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
   },
   {
    "class": "straight",
@@ -10299,19 +10296,19 @@
    },
    "join": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "joinX": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "kernel": "k_gpf_add",
-   "level1": false,
-   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
-   "level2": false,
-   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
    "source": {
     "index": null,
     "obligations": 0,
@@ -10333,13 +10330,12 @@
     "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 2) (.buf 1)) } : RjLLVM.Gen.EWSpec)"
    },
    "target": {
-    "cls": 0,
-    "index": 14,
-    "ok": false,
-    "reason": "class 0: not accepted by classify"
-   },
-   "target_cat": "? (opcode)",
-   "target_inst": "?"
+    "expr": "(.ac .add (.buf 2) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
   },
   {
    "class": "straight",
@@ -10351,19 +10347,19 @@
    },
    "join": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "joinX": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "kernel": "k_gpf_add",
-   "level1": false,
-   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
-   "level2": false,
-   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
    "source": {
     "index": null,
     "obligations": 0,
@@ -10385,13 +10381,12 @@
     "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 2) (.buf 1)) } : RjLLVM.Gen.EWSpec)"
    },
    "target": {
-    "cls": 0,
-    "index": 14,
-    "ok": false,
-    "reason": "class 0: not accepted by classify"
-   },
-   "target_cat": "? (opcode)",
-   "target_inst": "?"
+    "expr": "(.ac .add (.buf 2) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
   },
   {
    "class": null,
@@ -11150,13 +11145,13 @@
    "source_cat": "sext i32",
    "source_inst": "%xe = sext i32 %x to i64",
    "target": {
-    "cls": 0,
-    "index": 14,
+    "cls": 600,
+    "index": 19,
     "ok": false,
-    "reason": "class 0: not accepted by classify"
+    "reason": "class 600: not accepted by classify"
    },
-   "target_cat": "v_dual_mov_b32 (opcode)",
-   "target_inst": "v_dual_mov_b32 v5, 0 :: v_dual_ashrrev_i32 v3, 31, v2"
+   "target_cat": "v_add_nc_u64_e32 (opcode)",
+   "target_inst": "v_add_nc_u64_e32 v[2:3], v[4:5], v[2:3]"
   },
   {
    "class": null,
@@ -11201,13 +11196,13 @@
    "source_cat": "sext i32",
    "source_inst": "%xe = sext i32 %x to i64",
    "target": {
-    "cls": 0,
-    "index": 14,
+    "cls": 600,
+    "index": 19,
     "ok": false,
-    "reason": "class 0: not accepted by classify"
+    "reason": "class 600: not accepted by classify"
    },
-   "target_cat": "v_dual_mov_b32 (opcode)",
-   "target_inst": "v_dual_mov_b32 v5, 0 :: v_dual_ashrrev_i32 v3, 31, v2"
+   "target_cat": "v_add_nc_u64_e32 (opcode)",
+   "target_inst": "v_add_nc_u64_e32 v[2:3], v[4:5], v[2:3]"
   },
   {
    "class": null,
@@ -15786,19 +15781,19 @@
    },
    "join": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "joinX": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "kernel": "k_pf_add",
-   "level1": false,
-   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
-   "level2": false,
-   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
    "source": {
     "index": null,
     "obligations": 0,
@@ -15820,13 +15815,12 @@
     "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 2) (.buf 1)) } : RjLLVM.Gen.EWSpec)"
    },
    "target": {
-    "cls": 0,
-    "index": 14,
-    "ok": false,
-    "reason": "class 0: not accepted by classify"
-   },
-   "target_cat": "? (opcode)",
-   "target_inst": "?"
+    "expr": "(.ac .add (.buf 2) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
   },
   {
    "class": "straight",
@@ -15838,19 +15832,19 @@
    },
    "join": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "joinX": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "kernel": "k_pf_add",
-   "level1": false,
-   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
-   "level2": false,
-   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
    "source": {
     "index": null,
     "obligations": 0,
@@ -15872,13 +15866,12 @@
     "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 2) (.buf 1)) } : RjLLVM.Gen.EWSpec)"
    },
    "target": {
-    "cls": 0,
-    "index": 14,
-    "ok": false,
-    "reason": "class 0: not accepted by classify"
-   },
-   "target_cat": "? (opcode)",
-   "target_inst": "?"
+    "expr": "(.ac .add (.buf 2) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
   },
   {
    "class": "straight",
@@ -15993,19 +15986,19 @@
    },
    "join": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "joinX": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "kernel": "k_pf_in_add",
-   "level1": false,
-   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
-   "level2": false,
-   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
    "source": {
     "index": null,
     "obligations": 0,
@@ -16027,13 +16020,12 @@
     "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 2) (.buf 1)) } : RjLLVM.Gen.EWSpec)"
    },
    "target": {
-    "cls": 0,
-    "index": 14,
-    "ok": false,
-    "reason": "class 0: not accepted by classify"
-   },
-   "target_cat": "? (opcode)",
-   "target_inst": "?"
+    "expr": "(.ac .add (.buf 2) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
   },
   {
    "class": "straight",
@@ -16045,19 +16037,19 @@
    },
    "join": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "joinX": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "kernel": "k_pf_in_add",
-   "level1": false,
-   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
-   "level2": false,
-   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
    "source": {
     "index": null,
     "obligations": 0,
@@ -16079,13 +16071,12 @@
     "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 2) (.buf 1)) } : RjLLVM.Gen.EWSpec)"
    },
    "target": {
-    "cls": 0,
-    "index": 14,
-    "ok": false,
-    "reason": "class 0: not accepted by classify"
-   },
-   "target_cat": "? (opcode)",
-   "target_inst": "?"
+    "expr": "(.ac .add (.buf 2) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
   },
   {
    "class": "straight",
@@ -16200,19 +16191,19 @@
    },
    "join": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "joinX": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "kernel": "k_pf_relu",
-   "level1": false,
-   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
-   "level2": false,
-   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
    "source": {
     "index": null,
     "obligations": 0,
@@ -16234,13 +16225,12 @@
     "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .smax (.buf 1) (.const 0)) } : RjLLVM.Gen.EWSpec)"
    },
    "target": {
-    "cls": 0,
-    "index": 7,
-    "ok": false,
-    "reason": "class 0: not accepted by classify"
-   },
-   "target_cat": "v_dual_lshlrev_b32 (opcode)",
-   "target_inst": "v_dual_lshlrev_b32 v2, 2, v0 :: v_dual_max_i32 v1, 0, v1"
+    "expr": "(.ac .smax (.const 0) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
   },
   {
    "class": "straight",
@@ -16252,19 +16242,19 @@
    },
    "join": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "joinX": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "kernel": "k_pf_relu",
-   "level1": false,
-   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
-   "level2": false,
-   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
    "source": {
     "index": null,
     "obligations": 0,
@@ -16286,13 +16276,12 @@
     "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .smax (.buf 1) (.const 0)) } : RjLLVM.Gen.EWSpec)"
    },
    "target": {
-    "cls": 0,
-    "index": 7,
-    "ok": false,
-    "reason": "class 0: not accepted by classify"
-   },
-   "target_cat": "v_dual_lshlrev_b32 (opcode)",
-   "target_inst": "v_dual_lshlrev_b32 v2, 2, v0 :: v_dual_max_i32 v1, 0, v1"
+    "expr": "(.ac .smax (.const 0) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
   },
   {
    "class": "straight",
@@ -16406,19 +16395,19 @@
    },
    "join": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "joinX": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "kernel": "k_pf_wr_add",
-   "level1": false,
-   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
-   "level2": false,
-   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
    "source": {
     "index": null,
     "obligations": 0,
@@ -16440,13 +16429,12 @@
     "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 2) (.buf 1)) } : RjLLVM.Gen.EWSpec)"
    },
    "target": {
-    "cls": 0,
-    "index": 14,
-    "ok": false,
-    "reason": "class 0: not accepted by classify"
-   },
-   "target_cat": "v_dual_mov_b32 (opcode)",
-   "target_inst": "v_dual_mov_b32 v3, 0 :: v_dual_add_nc_u32 v1, v2, v1"
+    "expr": "(.ac .add (.buf 2) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
   },
   {
    "class": "straight",
@@ -16458,19 +16446,19 @@
    },
    "join": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "joinX": {
     "index": null,
-    "ok": false,
-    "reason": "not run"
+    "ok": true,
+    "reason": ""
    },
    "kernel": "k_pf_wr_add",
-   "level1": false,
-   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
-   "level2": false,
-   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
    "source": {
     "index": null,
     "obligations": 0,
@@ -16492,13 +16480,12 @@
     "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .add (.buf 2) (.buf 1)) } : RjLLVM.Gen.EWSpec)"
    },
    "target": {
-    "cls": 0,
-    "index": 14,
-    "ok": false,
-    "reason": "class 0: not accepted by classify"
-   },
-   "target_cat": "v_dual_mov_b32 (opcode)",
-   "target_inst": "v_dual_mov_b32 v3, 0 :: v_dual_add_nc_u32 v1, v2, v1"
+    "expr": "(.ac .add (.buf 2) (.buf 1))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
   },
   {
    "class": "straight",
@@ -21506,10 +21493,10 @@
     "reason": "not run"
    },
    "kernel": "k_sel_absdiff",
-   "level1": false,
-   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported control-flow class (cfTgtAnalyze; docs/support.md))",
+   "level1": true,
+   "level1_reason": null,
    "level2": false,
-   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported control-flow class (cfTgtAnalyze; docs/support.md))",
+   "level2_reason": "UNKNOWN (openObligation: profile checked-async: the control-flow class has no level-2 claim: the timing model of level 2 (RjLLVM.Timing.Async, asyncOkB) is about a straight-line instruction list (List TI), and the body of the class has s_cbranch_execz and EXEC masks (List CI); AsmClaimCF ... .checkedAsync is False (RjLLVM.Strict.AsmClaimCF.not_async). The profile checked-sync has a certificate for the class)",
    "source": {
     "index": 6,
     "ok": false,
@@ -21530,13 +21517,13 @@
    "source_cat": "icmp sgt",
    "source_inst": "%c = icmp sgt i32 %x, %y",
    "target": {
-    "cls": 0,
-    "index": 14,
+    "cls": 458,
+    "index": 17,
     "ok": false,
-    "reason": "class 0: not accepted by classify"
+    "reason": "class 458: not accepted by classify"
    },
-   "target_cat": "? (opcode)",
-   "target_inst": "?"
+   "target_cat": "v_cmp_gt_i32_e32 (opcode)",
+   "target_inst": "v_cmp_gt_i32_e32 vcc_lo, v1, v2"
   },
   {
    "class": "controlFlow",
@@ -29926,11 +29913,11 @@
   }
  ],
  "summary": {
-  "accepted_seq": 412,
-  "accepted_tv3": 332,
+  "accepted_seq": 422,
+  "accepted_tv3": 342,
   "by_class": {
    "controlFlow": {
-    "level1": 8,
+    "level1": 9,
     "level2": 0,
     "n": 12
    },
@@ -29945,8 +29932,8 @@
     "n": 84
    },
    "straight": {
-    "level1": 330,
-    "level2": 310,
+    "level1": 340,
+    "level2": 320,
     "n": 380
    }
   },
@@ -29965,11 +29952,11 @@
    ]
   ],
   "kernels": 147,
-  "level1": 418,
+  "level1": 429,
   "level1_causes": [
    [
     "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
-    50
+    40
    ],
    [
     "UNKNOWN (openObligation: profile checked-sync: the machine loads from the output parameter 0; the access proof needs eve",
@@ -29984,15 +29971,11 @@
     2
    ],
    [
-    "UNKNOWN (unsupportedTarget: the kernel body is not of the supported control-flow class (cfTgtAnalyze; docs/support.md))",
-    1
-   ],
-   [
     "UNKNOWN (openObligation: the machine stores (.leaf (.sub (.ac .smax (.buf 1) (.buf 2)) (.ac .smin (.buf 1) (.buf 2)))), ",
     1
    ]
   ],
-  "level2": 390,
+  "level2": 400,
   "levels_per_config": {
    "O0-gisel": {
     "level1": 104,
@@ -30005,13 +29988,13 @@
     "n": 147
    },
    "O3-gisel": {
-    "level1": 102,
-    "level2": 92,
+    "level1": 108,
+    "level2": 97,
     "n": 147
    },
    "O3-sdag": {
-    "level1": 107,
-    "level2": 99,
+    "level1": 112,
+    "level2": 104,
     "n": 147
    }
   },
@@ -30028,13 +30011,13 @@
    },
    "O3-gisel": {
     "n": 147,
-    "seq": 102,
-    "tv3": 82
+    "seq": 107,
+    "tv3": 87
    },
    "O3-sdag": {
     "n": 147,
-    "seq": 107,
-    "tv3": 87
+    "seq": 112,
+    "tv3": 92
    }
   },
   "records": 588,
@@ -30258,10 +30241,6 @@
     13
    ],
    [
-    "? (opcode)",
-    10
-   ],
-   [
     "v_mul_hi_u32 (opcode)",
     9
    ],
@@ -30292,10 +30271,6 @@
    [
     "global_load_i8 (opcode)",
     5
-   ],
-   [
-    "v_dual_mov_b32 (opcode)",
-    4
    ],
    [
     "v_cmp_eq_u32_e64 (opcode)",
@@ -30330,6 +30305,10 @@
     2
    ],
    [
+    "buffer_store_b32 (operands)",
+    2
+   ],
+   [
     "v_mov_b64_e32 (opcode)",
     2
    ],
@@ -30338,7 +30317,7 @@
     2
    ],
    [
-    "v_dual_lshlrev_b32 (opcode)",
+    "v_add_nc_u64_e32 (opcode)",
     2
    ],
    [
@@ -30378,10 +30357,14 @@
     1
    ],
    [
+    "v_cmp_gt_i32_e32 (opcode)",
+    1
+   ],
+   [
     "v_cvt_f32_u32_e64 (opcode)",
     1
    ]
   ],
-  "target_ok": 422
+  "target_ok": 433
  }
 }
