@@ -372,7 +372,7 @@ The other classes have the same five modules, with these contents:
 | Module | Class with obligations | Control-flow class |
 |---|---|---|
 | `Src` | `srcAnalyzeX defn dl = some (spec, obls)` (`RjLLVMCli.srcOblText`) | `cfSrcAnalyze defn dl = some spec`, `spec : CFSpec` printed as Lean (`RjLLVMCli.srcCFText`, `RjLLVMCli/CFG.lean`) |
-| `Tgt` | as for the straight-line class | `cfTgtAnalyze params body = some result` (`CTgtResult`), `∀ b, CFacts b body 0 result.prog` (`cfg_facts`) (`tgtCFText`) |
+| `Tgt` | as for the straight-line class | `cfTgtAnalyze params body = some result` (`CTgtResult`) and `∀ b, CFacts b body 0 result.prog` by one Boolean check of every item (`cfg_check`) (`tgtCFText`) |
 | `Join` | the join checks of `ew_seq_tv`, `code = ewText body`, the size bounds, `sat : oblsSatB obls = true` by `decide +kernel` (`joinOblText`) | `joinOk spec.val result.val = true`, the output, the bounds, `code = ewText body`, the size bounds (`joinCFText`) |
 | `Strict` | `StrictAsm.obl_sync_of_checks` / `obl_async_of_checks`; the descriptor has `pre := obls` (`strictAsmTextOf`) | `StrictAsm.cf_sync_of_checks` (checked-sync only) |
 

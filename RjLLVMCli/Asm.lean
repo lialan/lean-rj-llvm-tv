@@ -431,8 +431,9 @@ import RjLLVM.Gen.CFG.Target.Facts
 # The machine body of `{kernel}` (control-flow class)
 
 `result`: the analysis of the body words (`Code.body`) as items (`CI`: instructions, EXEC
-writers, `s_cbranch_execz`, compares and `v_cndmask_b32`). `tgt`: the analysis gives `result`.
-`facts`: one fact per item (`cfg_facts`: one Boolean check of the items with a check).
+writers, `s_cbranch_execz`, compares and `v_cndmask_b32`). `tgt_and_facts`: the analysis gives
+`result` (`tgt`) and one fact per item holds (`facts`), from one Boolean check of the body
+(`cfg_check`).
 -/
 
 namespace {genPrefix}
@@ -449,10 +450,14 @@ set_option maxRecDepth 100000
 def result : CTgtResult := {CTgtResult.toLean r}
 
 set_option maxHeartbeats 0 in
-theorem tgt : cfTgtAnalyze Code.params Code.body = some result := by decide +kernel
+theorem tgt_and_facts :
+    cfTgtAnalyze Code.params Code.body = some result ∧
+      ∀ b, CFacts b Code.body 0 result.prog := by
+  cfg_check
 
-set_option maxHeartbeats 0 in
-theorem facts : ∀ b, CFacts b Code.body 0 result.prog := by cfg_facts
+theorem tgt : cfTgtAnalyze Code.params Code.body = some result := tgt_and_facts.1
+
+theorem facts : ∀ b, CFacts b Code.body 0 result.prog := tgt_and_facts.2
 
 end {genPrefix}
 "
