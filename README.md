@@ -176,20 +176,24 @@ Measured on a 32-core machine with 251 GB of memory, with the library already bu
 
 | Step | Time | Peak memory | Paid |
 |---|---|---|---|
-| Level 2, new kernel (`rjtv prove`, generated proof; `xorsub_i32`, `shlor_i32`, `madd_i32`) | 55 to 76 s | 6 GB | per kernel |
-| Level 1, new kernel (`--profile checked-sync`) | 53 to 74 s | 6 GB | per kernel |
-| Replay of a generated certificate (`replay --strict`) | 53 to 73 s | 6 GB | per replay |
+| Level 2, new kernel (`rjtv prove`, generated proof; `relu_i32`, `xorsub_i32`, `bitop3_shared_i32`) | 11 to 16 s | 3 GB | per kernel |
+| Level 1, new kernel (`--profile checked-sync`) | 8 to 11 s | 3 GB | per kernel |
+| Level 1, new kernel with control flow (`ifelse_i32`) | 31 s | 4.5 GB | per kernel |
+| Replay of a generated certificate (`replay --strict`) | 11 to 13 s | 3 GB | per replay |
 | Prove or replay of a registry certificate (`fill_i32`, `add3_i32`, `add3_i32_O0`) | 1.5 s | 2 GB | per run |
 | `rjdiff`, 16 concrete trials | seconds | below 1 GB | per kernel |
 | Library build from scratch (`scripts/build_tiered.sh`, 60 GB budget, 14 threads) | about 13 min | 25 GB | once |
 
-Most of the time of a new kernel is the per-instruction facts of the machine body (`tgt_facts`,
-evaluation in the kernel). The LLVM side takes below 1 s, because its theorems are proved once
-in the library. `rjtv prove` checks the generated modules that do not import each other at the
-same time.
+The machine body takes about 4 s: one Boolean check decodes the body once and gives the
+analysis and every instruction fact (`tgt_check`, evaluation in the kernel). With control flow,
+the VALU compares and `v_cndmask_b32` still have one tactic proof each: in `ifelse_i32`, the
+facts take 17 s, most of it for its one `v_cmpx`. At level 2, the timing check `asyncOkB` takes
+about 3 s. The LLVM side takes below 1 s, because its theorems are proved once in the library.
+`rjtv prove` checks the generated modules that do not import each other at the same time.
 
 Before the ELF freeze, a new kernel took about 4 min and 25 GB, and a library build needed
-63 GB. Now the peak of a new kernel is 6 GB and of a library build 25 GB.
+63 GB. Before the Boolean check of the body facts, a new kernel took 42 s to 2 min and 6 GB.
+Now the peak of a new kernel is 3 GB (4.5 GB with control flow) and of a library build 25 GB.
 
 ## Status
 
