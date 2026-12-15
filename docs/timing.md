@@ -117,7 +117,33 @@ body (§7.5; `isaCovered`, `isaAssumptions`, `isa_assumptions_split`, `EWChecked
 
 ## 3. The per-opcode timing table (C1.1)
 
-`tableVersion = "timing-table-6 (lean-rj-isa e9aa4820db64, rocjitsu e74d2436, LLVM dad0d102e174)"`.
+`tableVersion = "timing-table-7 (lean-rj-isa e9aa4820db64, rocjitsu e74d2436, LLVM dad0d102e174)"`.
+Version 7 adds the rows of the vector classes and changes the rows 1539 and 1545:
+
+* 1535 `global_load_u8`, 1537 `global_load_u16` (`gloadRow`): VGLOBAL in SADDR mode, with or
+  without `scale_offset` and with any offset field; reads `vADDR`, `s[SADDR:SADDR+1]`, EXEC;
+  writes the whole destination VGPR at the completion (the element zero-extended to 32 bits);
+  LOADcnt +1;
+* 1544 `global_store_b16`, 1547 `global_store_b96`, 1548 `global_store_b128` (`gstoreRow`): reads
+  the data VGPRs `v[DATA .. DATA+n-1]` (n = 1, 3, 4) and the address; STOREcnt +1;
+* 1168 `v_pk_max_i16` (VOP3P), 307-310 `v_cvt_f32_ubyte0..3_e32` (VOP1), 382 `v_cvt_u32_u16_e32`
+  with a true16 `.l` source (`vecValuRow`): ALU, writes `vD` on the EXEC lanes in the issue step;
+* 1539 `global_load_b32` and 1545 `global_store_b32` are now `gloadRow`/`gstoreRow`: the encoding
+  cell no longer assumes `scale_offset` (the vector kernels use SADDR + a 32-bit VGPR offset
+  without it, with `offset:`), and the order cell is the new value `inOrder`.
+
+The order `inOrder` (all the global rows): in issue order with the other requests of its counter
+in the VMEM completion class, in any order with every other request. Evidence: the issue
+metadata of the class (completion class `.vmem`, `RjIsa/Mem/Cdna5/Gen/Meta.lean:676-689`,
+`RjIsa/Mem/Meta.lean:26-41`), rule R-ORDER of the asynchronous mode
+(`RjIsa/Machine/AsyncMode.lean:188-191, 240-243, 299-301`, cited to rocjitsu
+`memory_wait_scoreboard.h:345-347`), the order classes of `lloadOp`/`lstoreOp`
+(`RjIsa/Logic/Cdna5/AsyncOps.lean:145-152`), LLVM `AMDGPUUsage.md:14425-14426, 14436-14438` and
+`SIInsertWaitcnts.cpp:1377-1399, 1620-1658`. `table_inOrder_meta` proves that every `inOrder` row
+has a counter and that its class's issue metadata has only `.vmem` obligations. `Check` does not
+use the order column (it allows any order, which includes issue order), so the rows of version 6
+keep their meaning there; `RjLLVM.Timing.VecCheck` (§3.1) uses it.
+
 Version 6 adds one row to version 5: class 0, the VOPD instruction (`v_dual_*`, VOPD with a
 literal or VOPD3; `valuRow 0`). It reads the sources of both halves and EXEC, writes the
 destinations of both halves (`vDX`, `vDY`) on the EXEC lanes in the issue step, has no counter
@@ -191,8 +217,16 @@ level-1 steps (`RjLLVM/Gen/Target/BLoad.lean`) are proved on the synchronous mac
 | 836 | `v_add3_u32` | VOP3 (2 dwords) | src0, src1, src2; EXEC (lane mask); MODE (VGPR MSBs) | vD (EXEC lanes) | - | - | issue step | - | - | - | - |
 | 837 | `v_lshl_or_b32` | VOP3 (2 dwords) | src0, src1, src2; EXEC (lane mask); MODE (VGPR MSBs) | vD (EXEC lanes) | - | - | issue step | - | - | - | - |
 | 810 | `v_mad_u32` | VOP3 (2 dwords) | src0, src1, src2; EXEC (lane mask); MODE (VGPR MSBs) | vD (EXEC lanes) | - | - | issue step | - | - | - | - |
-| 1539 | `global_load_b32` | VGLOBAL (3 dwords), SADDR, scale_offset | vADDR (each EXEC lane), s[SADDR:SADDR+1], EXEC | vDST (EXEC lanes) | capture point ≤ completion (XCNT) | LOADcnt +1 | completion | read | any | - | - |
-| 1545 | `global_store_b32` | VGLOBAL (3 dwords), SADDR, scale_offset | vADDR, vDATA (each EXEC lane), s[SADDR:SADDR+1], EXEC | none (memory) | capture point ≤ completion (XCNT) | STOREcnt +1 | completion | write | any | - | - |
+| 1535 | `global_load_u8` | VGLOBAL (3 dwords), SADDR (scale_offset or not, any offset) | vADDR (each EXEC lane), s[SADDR:SADDR+1], EXEC; MODE | vDST, the whole VGPR (EXEC lanes; zero-extended byte) | capture point ≤ completion (XCNT) | LOADcnt +1 | completion | read | in order (VMEM, LOADcnt) | - | - |
+| 1537 | `global_load_u16` | VGLOBAL (3 dwords), SADDR (scale_offset or not, any offset) | vADDR (each EXEC lane), s[SADDR:SADDR+1], EXEC; MODE | vDST, the whole VGPR (EXEC lanes; zero-extended half) | capture point ≤ completion (XCNT) | LOADcnt +1 | completion | read | in order (VMEM, LOADcnt) | - | - |
+| 1539 | `global_load_b32` | VGLOBAL (3 dwords), SADDR (scale_offset or not, any offset) | vADDR (each EXEC lane), s[SADDR:SADDR+1], EXEC; MODE | vDST, the whole VGPR (EXEC lanes) | capture point ≤ completion (XCNT) | LOADcnt +1 | completion | read | in order (VMEM, LOADcnt) | - | - |
+| 1544 | `global_store_b16` | VGLOBAL (3 dwords), SADDR (scale_offset or not, any offset) | vADDR, vDATA (each EXEC lane), s[SADDR:SADDR+1], EXEC; MODE | none (memory) | capture point ≤ completion (XCNT) | STOREcnt +1 | completion | write | in order (VMEM, STOREcnt) | - | - |
+| 1545 | `global_store_b32` | VGLOBAL (3 dwords), SADDR (scale_offset or not, any offset) | vADDR, vDATA (each EXEC lane), s[SADDR:SADDR+1], EXEC; MODE | none (memory) | capture point ≤ completion (XCNT) | STOREcnt +1 | completion | write | in order (VMEM, STOREcnt) | - | - |
+| 1547 | `global_store_b96` | VGLOBAL (3 dwords), SADDR (scale_offset or not, any offset) | vADDR, v[DATA:DATA+2] (each EXEC lane), s[SADDR:SADDR+1], EXEC; MODE | none (memory) | capture point ≤ completion (XCNT) | STOREcnt +1 | completion | write | in order (VMEM, STOREcnt) | - | - |
+| 1548 | `global_store_b128` | VGLOBAL (3 dwords), SADDR (scale_offset or not, any offset) | vADDR, v[DATA:DATA+3] (each EXEC lane), s[SADDR:SADDR+1], EXEC; MODE | none (memory) | capture point ≤ completion (XCNT) | STOREcnt +1 | completion | write | in order (VMEM, STOREcnt) | - | - |
+| 1168 | `v_pk_max_i16` | VOP3P (2 dwords) | src0, src1; EXEC (lane mask); MODE | vD (EXEC lanes) | - | - | issue step | - | - | - | - |
+| 307-310 | `v_cvt_f32_ubyte0..3_e32` | VOP1 | src0; EXEC (lane mask); MODE | vD (EXEC lanes) | - | - | issue step | - | - | - | - |
+| 382 | `v_cvt_u32_u16_e32` | VOP1 (true16 source vS.l) | src0 (the low half: v0-v127 .l); EXEC (lane mask); MODE | vD (EXEC lanes) | - | - | issue step | - | - | - | - |
 | 159 | `s_endpgm` | SOPP | none | none (run state) | - | - | - | - | - | - | ends (halt after drain) |
 | 151 | `s_code_end` | SOPP | none | none (padding after s_endpgm) | - | - | - | - | - | - | - |
 
@@ -243,13 +277,88 @@ level-1 steps (`RjLLVM/Gen/Target/BLoad.lean`) are proved on the synchronous mac
 
 **810 `v_mad_u32`**: encoding: rj `RjIsa/Exec/Families/Cdna5/Gen/VintIndex.lean:319`. registers: rj `RjIsa/Logic/Cdna5/Auto/Family.lean:98-117`; rj `RjIsa/Logic/Cdna5/Auto/Ternary.lean:208-210`; rj `RjIsa/Logic/Examples/Cdna5/Bodies.lean:32-34`. capture: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. counter: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. writeback: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. memory: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. order: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. wait: rj `RjIsa/Glue/Cdna5/ScalarCtrl.lean:276-301`. end: rj `RjIsa/Exec/Families/Cdna5/Sctrl.lean:117`; rj `RjIsa/Exec/Event.lean:101-104`.
 
-**1539 `global_load_b32`**: encoding: rj `RjIsa/Mem/Cdna5/FlatSpec.lean:114-116`. registers: rj `RjIsa/Logic/Cdna5/Lift/LaneLoad.lean:4-10`; rj `RjIsa/Logic/Cdna5/Lift/LaneLoad.lean:548-549`. capture: rj `RjIsa/Machine/Cdna5/Mem.lean:142-147`; rj `RjIsa/Mem/Cdna5/Form.lean:53-57`; LLVM `llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp:307`; LLVM `llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp:986-997`; LLVM `llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp:2608-2609`; **A-CAPTURE**. counter: rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:680`; rj `RjIsa/Mem/Issue.lean:215-223`. writeback: rj `RjIsa/Mem/Pipeline.lean:836-`; rj `RjIsa/Machine/Cdna5/Mem.lean:58-62`; **A-ASYNC**. memory: rj `RjIsa/Logic/Cdna5/Lift/LaneLoad.lean:186-201`. order: rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:680`; LLVM `llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp:1335-1342`; **A-ASYNC**. wait: rj `RjIsa/Glue/Cdna5/ScalarCtrl.lean:276-301`. end: rj `RjIsa/Exec/Families/Cdna5/Sctrl.lean:117`; rj `RjIsa/Exec/Event.lean:101-104`.
+**1535, 1537, 1539 `global_load_u8/u16/b32`** (`gloadRow`, version 7): encoding: rj
+`RjIsa/Mem/Cdna5/FlatSpec.lean:104-105` (1535), `:109-110` (1537), `:114-115` (1539). registers:
+rj `RjIsa/Mem/Cdna5/Flat.lean:195-233, 486-527` (SADDR address, one VGPR offset per lane, with
+or without `scale_offset`); rj `RjIsa/Mem/Pipeline.lean:756-786` (the completion writes each
+lane's whole VGPR, the element zero-extended). capture: the cells of `s_load_b32`
+(`evCaptureRj`, `evXcnt`); **A-CAPTURE**. counter: rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:676`
+(1535), `:678` (1537), `:680` (1539); rj `RjIsa/Mem/Issue.lean:215-223`. writeback: rj
+`RjIsa/Mem/Pipeline.lean:756-786`; rj `RjIsa/Machine/Cdna5/Mem.lean:58-62`; **A-ASYNC**. memory: rj
+`RjIsa/Mem/Cdna5/FlatSpec.lean` (the class's lines); rj `RjIsa/Mem/Pipeline.lean:299-345`. order:
+`evInOrder` (above). wait, end: none.
 
-**1545 `global_store_b32`**: encoding: rj `RjIsa/Mem/Cdna5/FlatSpec.lean:128-130`. registers: rj `RjIsa/Logic/Cdna5/Lift/LaneStore.lean:106-119`; rj `RjIsa/Logic/Cdna5/MemLift/StoreIssue.lean:36-37`. capture: rj `RjIsa/Machine/Cdna5/Mem.lean:142-147`; rj `RjIsa/Mem/Cdna5/Form.lean:53-57`; LLVM `llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp:307`; LLVM `llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp:986-997`; LLVM `llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp:2608-2609`; **A-CAPTURE**. counter: rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:686`; rj `RjIsa/Mem/Issue.lean:215-223`. writeback: rj `RjIsa/Logic/Cdna5/Lift/LaneRuns.lean:35-45`; **A-STORE-VIS**. memory: rj `RjIsa/Logic/Cdna5/Lift/LaneRuns.lean:35-45`. order: rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:686`; **A-ASYNC**. wait: rj `RjIsa/Glue/Cdna5/ScalarCtrl.lean:276-301`. end: rj `RjIsa/Exec/Families/Cdna5/Sctrl.lean:117`; rj `RjIsa/Exec/Event.lean:101-104`.
+**1544, 1545, 1547, 1548 `global_store_b16/b32/b96/b128`** (`gstoreRow`, version 7): encoding: rj
+`RjIsa/Mem/Cdna5/FlatSpec.lean:125-127` (1544), `:128-130` (1545), `:134-136` (1547), `:137-139`
+(1548). registers: rj `RjIsa/Mem/Cdna5/Flat.lean:195-233, 486-527` (address); the data: rj
+`RjIsa/Glue/MemFlat.lean:167-171` (b16: the low 2 bytes of `vDATA`), rj
+`RjIsa/Glue/MemVector.lean:128-132` (b32/b96/b128: `count` VGPRs from `vDATA`), rj
+`RjIsa/Logic/Cdna5/Lift/LaneStore.lean:105-118` (b32). capture: as the loads; **A-CAPTURE**.
+counter: rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:685` (1544), `:686` (1545), `:688` (1547), `:689`
+(1548); rj `RjIsa/Mem/Issue.lean:215-223`. writeback: rj `RjIsa/Mem/Pipeline.lean:299-345`;
+**A-STORE-VIS**. memory: the class's FlatSpec lines; rj `RjIsa/Mem/Pipeline.lean:299-345`. order:
+`evInOrder`. wait, end: none.
+
+**1168 `v_pk_max_i16`, 307-310 `v_cvt_f32_ubyte0..3_e32`, 382 `v_cvt_u32_u16_e32`**
+(`vecValuRow`, version 7): encoding: rj `RjIsa/Exec/Families/Cdna5/Vfp.lean:742-743` (1168),
+`:66-73` (307-310), rj `RjIsa/Exec/Families/Cdna5/Gen/VintIndex.lean:48` (382). registers: rj
+`RjIsa/Exec/Families/Cdna5/Gen/Vfp9.lean:281-290` (1168), `Gen/Vfp0.lean:220-232, 234-246,
+248-260, 262-274` (307-310), `Gen/VintAlu.lean:282-291` (382), with the encoding line. capture,
+counter, writeback, memory: the ALU-path cells (`evAlu`). order, wait, end: none.
 
 **159 `s_endpgm`**: encoding: rj `RjIsa/Exec/Families/Cdna5/Sctrl.lean:117`. registers: rj `RjIsa/Glue/Cdna5/ScalarCtrl.lean:221`. capture: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. counter: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. writeback: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. memory: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. order: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. wait: rj `RjIsa/Glue/Cdna5/ScalarCtrl.lean:276-301`. end: rj `RjIsa/Exec/Event.lean:101-104`; rj `RjIsa/Machine/Step.lean:39-53`; rocjitsu `vm/amdgpu/wavefront.cpp:397-405`; **A-END**.
 
 **151 `s_code_end`**: encoding: rj `RjIsa/Exec/Families/Cdna5/Sctrl.lean:116`. registers: **A-NOTEXEC**. capture: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. counter: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. writeback: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. memory: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. order: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. wait: rj `RjIsa/Glue/Cdna5/ScalarCtrl.lean:276-301`. end: **A-NOTEXEC**.
+
+### 3.1 The ordered checker of the vector classes (`RjLLVM/Timing/VecCheck.lean`)
+
+`Check` lets the outstanding requests complete in any order, so it rejects
+`s_wait_loadcnt N` with `N > 0` while a load may be outstanding (`waitNonZero`), and two
+outstanding stores (`memConflict`). The vector kernels of llvm/llvm-project#252830 use both.
+`vtiming` checks them in the ordered model `VStep`: a request of an `inOrder` row completes only
+when no older outstanding request of its counter remains (R-ORDER); the others complete in any
+order, as in `Check`.
+
+* Decoder `vDecodeText`: the classes of `vecClasses` take their registers from the decoded fields
+  (`vecRegs`: a store reads all its data VGPRs, a load writes its whole destination VGPR; SADDR
+  mode only, sources a 32-bit VGPR, a `.l` half of `v0`-`v127`, an SGPR of at most 32 bits or a
+  constant). Every other class goes through `classifyX` and `effOf`. A class without a row, or
+  an operand outside the set, gives UNKNOWN.
+* `s_wait_<c> N`, `N > 0`, when every abstract request of `c` is in order: the request `a` stays
+  only if the tokens of the requests of `c` issued at or after `a` are at most `N` (`vAbsWait`).
+* Two stores of one in-order class do not conflict (`vMemClash`).
+* `vcheck_sound`: `vCheckOk P = true → VScoreboardSafe P` (every issue of every reachable state
+  of `VStep` meets `VSafeIssue`); `vtiming_sound` on a text. The invariant `vpending_sound` adds
+  to the one of `check_sound` that the outstanding requests of an in-order class are closed
+  upwards (every younger abstract request of the class is also outstanding).
+
+Test cases (`scripts/test_timing.sh`, `vcases`; pinned in `RjLLVMTest/Timing.lean`; address =
+byte offset from the kernel entry):
+
+| case | body | verdict |
+|---|---|---|
+| `v_max_base`, `v_max_head` | `t_max_i16_v_test_imax_sge_v3i16` O3-sdag | ok |
+| `v_cvt_base`, `v_cvt_head` | `t_cvt_f32_ubyte_load_v7i8_to_v7f32` O3-sdag | ok |
+| `v_cvta_base`, `v_cvta_head` | the adapted cvt kernel | ok |
+| `t_vmax_nowait` | `v_max_base`, `s_wait_loadcnt 0x3` → `s_nop 0` | reject 0x70 `readPending:v1@0x3c writePending:v1@0x3c` |
+| `t_vmax_wait_high` | `v_max_base`, `s_wait_loadcnt 0x2` → `0x3` | reject 0x78 `readPending:v2@0x48 writePending:v2@0x48` |
+| `t_vcvt_nowait` | `v_cvt_base`, `s_wait_loadcnt 0x2` → `s_nop 0` | reject 0x5c `readPending:v0@0x34` |
+| `t_vcvt_wait_high` | `v_cvt_base`, `s_wait_loadcnt 0x1` → `0x2` | reject 0x64 `readPending:v1@0x40` |
+| `t_vcvt_store_src` | `v_cvt_base`, `v_cvt_f32_ubyte0 v0` after `global_store_b128 v[0:3]` | reject 0x90 `overwriteUncaptured:v0@0x84` |
+
+**Level 2 (checked-async) does not cover these classes** (UNKNOWN). `RjLLVM/Timing/IsaAsync.lean`
+maps the body type `TI` of `RjLLVM.Gen.Target` to lean-rj-isa operations (`isaOp`, `:70-87`) and
+projects every run of the lean-rj-isa mode on `WStep`, the any-order model of `Check`; the vector
+bodies need the ordered model (`Check` rejects them). A local extension needs, for each class, the
+synchronous step of the operation as a machine step (`*_schedule`). lean-rj-isa at the pin has
+them only for `global_load_b32` (`lloadOp`, `RjIsa/Logic/Cdna5/AsyncOps.lean:147-150`;
+`lload_schedule`, `:222-238`, through `LLoadAt`, `Lift/LaneLoad.lean:882-885`) and
+`global_store_b32/b64` (`lstoreOp`, `:152-154`, `4 * cnt` bytes; `lstore_schedule`, `:240-253`,
+through `lstoreAt_of` with `hcnt : cnt = 1 ∨ cnt = 2`, `Lift/LaneProg.lean:174`). Missing: an
+operation and a schedule theorem for `global_load_u8/u16` (a zero-extending sub-dword
+`lloadW`), `global_store_b16` (a 2-byte `lstoreMem`, not `4 * cnt`) and `global_store_b96/b128`
+(`cnt = 3, 4`), and a projection of the mode's R-ORDER completion (`AsyncMode.lean:188-191,
+240-243`) on `VStep`.
 
 ## 4. Decoded effects (C1.2)
 

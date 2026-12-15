@@ -39,7 +39,7 @@ open RjIsa
 /-- The table's version: the table, the lean-rj-isa pin, the rocjitsu commit it mirrors and the
 LLVM commit of the fixtures. -/
 def tableVersion : String :=
-  "timing-table-6 (lean-rj-isa e9aa4820db64, rocjitsu e74d2436, LLVM dad0d102e174)"
+  "timing-table-7 (lean-rj-isa e9aa4820db64, rocjitsu e74d2436, LLVM dad0d102e174)"
 
 /-- One source of evidence for a cell. -/
 inductive Src where
@@ -118,6 +118,11 @@ inductive Order where
   | na
   /-- Any order with the other outstanding requests (more than the hardware's order). -/
   | any
+  /-- In issue order with the other requests of its counter in the VMEM completion class (the
+  global loads on LOADcnt, the global stores on STOREcnt); in any order with every other request.
+  `RjLLVM.Timing.VecCheck` uses it (rule R-ORDER of lean-rj-isa's asynchronous mode);
+  `RjLLVM.Timing.Check` does not (it allows any order, which includes this one). -/
+  | inOrder
   deriving DecidableEq, Repr
 
 /-- What a wait instruction waits for: the counter and the mask of the threshold field
@@ -387,6 +392,105 @@ def saluSccRow (cls : Nat) (name enc reads lines spec : String) : Row where
   ends := false
   endEv := evNoEnd
 
+/-! ## The rows of the vector classes (`RjLLVM.Timing.VecCheck`) -/
+
+/-- The completion order of a VMEM request: in issue order within its counter and completion
+class `.vmem` (`metaLine`: the class's issue metadata), any order with other requests. lean-rj-isa
+models it as the order classes of its asynchronous mode (`InOrder`, `Step.complete`, rule R-ORDER,
+cited to rocjitsu `memory_wait_scoreboard.h:345-347`; `lloadOp` order class 0, `lstoreOp` order
+class 1); LLVM's gfx125x memory model states it, and `SIInsertWaitcnts` emits a non-zero
+threshold (`UB - ScoreToWait`) only for a counter that is not out of order. -/
+def evInOrder (metaLine : String) : Ev :=
+  [.rj "RjIsa/Mem/Cdna5/Gen/Meta.lean" metaLine, .rj "RjIsa/Mem/Meta.lean" "26-41",
+   .rj "RjIsa/Machine/AsyncMode.lean" "188-191, 240-243, 299-301",
+   .rj "RjIsa/Logic/Cdna5/AsyncOps.lean" "145-152",
+   .llvm "llvm/docs/AMDGPUUsage.md" "14425-14426, 14436-14438",
+   .llvm "llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp" "1377-1399, 1620-1658"]
+
+/-- The SADDR address of a VGLOBAL request: `s[SADDR:SADDR+1]` (not `NULL`), one VGPR offset
+`vADDR` per EXEC lane (with or without `scale_offset`, any offset field), EXEC. -/
+def evGlobalAddr : Ev :=
+  [.rj "RjIsa/Mem/Cdna5/Flat.lean" "195-228", .rj "RjIsa/Mem/Cdna5/Flat.lean" "486-527"]
+
+/-- A global load in SADDR mode of class `cls` (FlatSpec lines `spec`, metadata line `metaLine`):
+one LOADcnt token, the destination VGPR written whole at the completion (a sub-dword element
+zero-extended to 32 bits; EXEC lanes outside the result zeroed). -/
+def gloadRow (cls : Nat) (name spec metaLine : String) : Row where
+  cls := cls
+  mnemonic := name
+  enc := "VGLOBAL (3 dwords), SADDR (scale_offset or not, any offset)"
+  encEv := [.rj "RjIsa/Mem/Cdna5/FlatSpec.lean" spec]
+  reads := "vADDR (each EXEC lane), s[SADDR:SADDR+1], EXEC; MODE (VGPR MSBs)"
+  writes := "vDST, the whole VGPR (EXEC lanes; zero-extended element)"
+  regsEv := evGlobalAddr ++ [.rj "RjIsa/Mem/Pipeline.lean" "756-786"]
+  capture := .xcnt
+  captureEv := evCaptureRj ++ evXcnt
+  counter := some (.load, 1)
+  counterEv := [.rj "RjIsa/Mem/Cdna5/Gen/Meta.lean" metaLine, .rj "RjIsa/Mem/Issue.lean" "215-223"]
+  writeback := .completion
+  writebackEv := [.rj "RjIsa/Mem/Pipeline.lean" "756-786", .rj "RjIsa/Machine/Cdna5/Mem.lean" "58-62",
+    .assume "A-ASYNC"]
+  mem := .read
+  memEv := [.rj "RjIsa/Mem/Cdna5/FlatSpec.lean" spec, .rj "RjIsa/Mem/Pipeline.lean" "299-345"]
+  order := .inOrder
+  orderEv := evInOrder metaLine
+  wait := none
+  waitEv := evNoWait
+  ends := false
+  endEv := evNoEnd
+
+/-- A global store in SADDR mode of class `cls` with `data` data VGPRs `v[DATA .. DATA+data-1]`
+(`dataEv`: where the request reads them): one STOREcnt token, the bytes written at the
+completion. -/
+def gstoreRow (cls data : Nat) (name spec metaLine : String) (dataEv : Ev) : Row where
+  cls := cls
+  mnemonic := name
+  enc := "VGLOBAL (3 dwords), SADDR (scale_offset or not, any offset)"
+  encEv := [.rj "RjIsa/Mem/Cdna5/FlatSpec.lean" spec]
+  reads := (if data = 1 then "vADDR, vDATA" else s!"vADDR, v[DATA:DATA+{data - 1}]") ++
+    " (each EXEC lane), s[SADDR:SADDR+1], EXEC; MODE (VGPR MSBs)"
+  writes := "none (memory)"
+  regsEv := evGlobalAddr ++ dataEv
+  capture := .xcnt
+  captureEv := evCaptureRj ++ evXcnt
+  counter := some (.store, 1)
+  counterEv := [.rj "RjIsa/Mem/Cdna5/Gen/Meta.lean" metaLine, .rj "RjIsa/Mem/Issue.lean" "215-223"]
+  writeback := .completion
+  writebackEv := [.rj "RjIsa/Mem/Pipeline.lean" "299-345", .assume "A-STORE-VIS"]
+  mem := .write
+  memEv := [.rj "RjIsa/Mem/Cdna5/FlatSpec.lean" spec, .rj "RjIsa/Mem/Pipeline.lean" "299-345"]
+  order := .inOrder
+  orderEv := evInOrder metaLine
+  wait := none
+  waitEv := evNoWait
+  ends := false
+  endEv := evNoEnd
+
+/-- A VALU instruction of the vector classes: the class's form (`form`) and generated body
+(`body`), its writes (`vD` on the EXEC lanes) in the issue step. -/
+def vecValuRow (cls : Nat) (name enc reads : String) (form body : Src) : Row where
+  cls := cls
+  mnemonic := name
+  enc := enc
+  encEv := [form]
+  reads := reads ++ "; EXEC (lane mask); MODE (VGPR MSBs, float mode)"
+  writes := "vD (EXEC lanes)"
+  regsEv := [body, form]
+  capture := .none
+  captureEv := evAlu
+  counter := none
+  counterEv := evAlu
+  writeback := .issue
+  writebackEv := evAlu
+  mem := .none
+  memEv := evAlu
+  order := .na
+  orderEv := evNoOrder
+  wait := none
+  waitEv := evNoWait
+  ends := false
+  endEv := evNoEnd
+
 /-! ## The rows -/
 
 def table : List Row :=
@@ -437,35 +541,11 @@ def table : List Row :=
     valuRow 836 "v_add3_u32" "VOP3 (2 dwords)" "src0, src1, src2" "342",
     valuRow 837 "v_lshl_or_b32" "VOP3 (2 dwords)" "src0, src1, src2" "343",
     valuRow 810 "v_mad_u32" "VOP3 (2 dwords)" "src0, src1, src2" "319",
-    { cls := 1539, mnemonic := "global_load_b32", enc := "VGLOBAL (3 dwords), SADDR, scale_offset",
-      encEv := [.rj "RjIsa/Mem/Cdna5/FlatSpec.lean" "114-116"]
-      reads := "vADDR (each EXEC lane), s[SADDR:SADDR+1], EXEC", writes := "vDST (EXEC lanes)"
-      regsEv := [.rj "RjIsa/Logic/Cdna5/Lift/LaneLoad.lean" "4-10", .rj "RjIsa/Logic/Cdna5/Lift/LaneLoad.lean" "537-538"]
-      capture := .xcnt, captureEv := evCaptureRj ++ evXcnt
-      counter := some (.load, 1)
-      counterEv := [.rj "RjIsa/Mem/Cdna5/Gen/Meta.lean" "680", .rj "RjIsa/Mem/Issue.lean" "215-223"]
-      writeback := .completion
-      writebackEv := [.rj "RjIsa/Mem/Pipeline.lean" "836-", .rj "RjIsa/Machine/Cdna5/Mem.lean" "58-62",
-        .assume "A-ASYNC"]
-      mem := .read, memEv := [.rj "RjIsa/Logic/Cdna5/Lift/LaneLoad.lean" "185-200"]
-      order := .any
-      orderEv := [.rj "RjIsa/Mem/Cdna5/Gen/Meta.lean" "680",
-        .llvm "llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp" "1335-1342", .assume "A-ASYNC"]
-      wait := none, waitEv := evNoWait, ends := false, endEv := evNoEnd },
-    { cls := 1545, mnemonic := "global_store_b32", enc := "VGLOBAL (3 dwords), SADDR, scale_offset",
-      encEv := [.rj "RjIsa/Mem/Cdna5/FlatSpec.lean" "128-130"]
-      reads := "vADDR, vDATA (each EXEC lane), s[SADDR:SADDR+1], EXEC", writes := "none (memory)"
-      regsEv := [.rj "RjIsa/Logic/Cdna5/Lift/LaneStore.lean" "105-118",
-        .rj "RjIsa/Logic/Cdna5/MemLift/StoreIssue.lean" "35-36"]
-      capture := .xcnt, captureEv := evCaptureRj ++ evXcnt
-      counter := some (.store, 1)
-      counterEv := [.rj "RjIsa/Mem/Cdna5/Gen/Meta.lean" "686", .rj "RjIsa/Mem/Issue.lean" "215-223"]
-      writeback := .completion
-      writebackEv := [.rj "RjIsa/Logic/Cdna5/Lift/LaneRuns.lean" "35-45", .assume "A-STORE-VIS"]
-      mem := .write, memEv := [.rj "RjIsa/Logic/Cdna5/Lift/LaneRuns.lean" "35-45"]
-      order := .any
-      orderEv := [.rj "RjIsa/Mem/Cdna5/Gen/Meta.lean" "686", .assume "A-ASYNC"]
-      wait := none, waitEv := evNoWait, ends := false, endEv := evNoEnd },
+    -- `global_load_b32` and `global_store_b32`: `gloadRow`/`gstoreRow` (version 7: any SADDR
+    -- form, in-order completion within the VMEM class).
+    gloadRow 1539 "global_load_b32" "114-115" "680",
+    gstoreRow 1545 1 "global_store_b32" "128-130" "686"
+      [.rj "RjIsa/Glue/MemVector.lean" "128-132", .rj "RjIsa/Logic/Cdna5/Lift/LaneStore.lean" "105-118"],
     { cls := 159, mnemonic := "s_endpgm", enc := "SOPP",
       encEv := [.rj "RjIsa/Exec/Families/Cdna5/Sctrl.lean" "117"]
       reads := "none", writes := "none (run state)"
@@ -577,7 +657,34 @@ def table : List Row :=
       capture := .none, captureEv := evAlu, counter := none, counterEv := evAlu
       writeback := .issue, writebackEv := evAlu, mem := .none, memEv := evAlu
       order := .na, orderEv := evNoOrder, wait := none, waitEv := evNoWait
-      ends := false, endEv := evNoEnd } ]
+      ends := false, endEv := evNoEnd },
+    -- The vector classes (version 7; `RjLLVM.Timing.VecCheck`).
+    gloadRow 1535 "global_load_u8" "104-105" "676",
+    gloadRow 1537 "global_load_u16" "109-110" "678",
+    gstoreRow 1544 1 "global_store_b16" "125-127" "685"
+      [.rj "RjIsa/Glue/MemFlat.lean" "167-171"],
+    gstoreRow 1547 3 "global_store_b96" "134-136" "688"
+      [.rj "RjIsa/Glue/MemVector.lean" "128-132"],
+    gstoreRow 1548 4 "global_store_b128" "137-139" "689"
+      [.rj "RjIsa/Glue/MemVector.lean" "128-132"],
+    vecValuRow 1168 "v_pk_max_i16" "VOP3P (2 dwords)" "src0, src1"
+      (.rj "RjIsa/Exec/Families/Cdna5/Vfp.lean" "742-743")
+      (.rj "RjIsa/Exec/Families/Cdna5/Gen/Vfp9.lean" "281-290"),
+    vecValuRow 307 "v_cvt_f32_ubyte0_e32" "VOP1" "src0"
+      (.rj "RjIsa/Exec/Families/Cdna5/Vfp.lean" "66-67")
+      (.rj "RjIsa/Exec/Families/Cdna5/Gen/Vfp0.lean" "220-232"),
+    vecValuRow 308 "v_cvt_f32_ubyte1_e32" "VOP1" "src0"
+      (.rj "RjIsa/Exec/Families/Cdna5/Vfp.lean" "68-69")
+      (.rj "RjIsa/Exec/Families/Cdna5/Gen/Vfp0.lean" "234-246"),
+    vecValuRow 309 "v_cvt_f32_ubyte2_e32" "VOP1" "src0"
+      (.rj "RjIsa/Exec/Families/Cdna5/Vfp.lean" "70-71")
+      (.rj "RjIsa/Exec/Families/Cdna5/Gen/Vfp0.lean" "248-260"),
+    vecValuRow 310 "v_cvt_f32_ubyte3_e32" "VOP1" "src0"
+      (.rj "RjIsa/Exec/Families/Cdna5/Vfp.lean" "72-73")
+      (.rj "RjIsa/Exec/Families/Cdna5/Gen/Vfp0.lean" "262-274"),
+    vecValuRow 382 "v_cvt_u32_u16_e32" "VOP1 (true16 source vS.l)" "src0 (the low half: v0-v127 .l)"
+      (.rj "RjIsa/Exec/Families/Cdna5/Gen/VintIndex.lean" "48")
+      (.rj "RjIsa/Exec/Families/Cdna5/Gen/VintAlu.lean" "282-291") ]
 
 /-- The row of a class. -/
 def rowOf (cls : Nat) : Option Row := table.find? (·.cls == cls)
@@ -618,6 +725,20 @@ def metaTokens (cls : Nat) : List WaitCounterType :=
 /-- **The counter column is lean-rj-isa's issue metadata**, row by row (the prefetch row and the
 ALU rows have no metadata and no counter). -/
 theorem table_counter_meta : table.all (fun r => r.tokens == metaTokens r.cls) = true := by
+  decide
+
+/-- The VMEM completion class of a class's issue metadata: every obligation of the class is of
+the completion class `.vmem` (in issue order within its counter). -/
+def metaVmem (cls : Nat) : Bool :=
+  match Mem.Cdna5.Gen.Meta.classMeta cls with
+  | none => false
+  | some m => !(m.variant 0).info.obligations.isEmpty &&
+      (m.variant 0).info.obligations.all (·.cls == .vmem)
+
+/-- **The in-order column is lean-rj-isa's completion class**: a row with `order = .inOrder` has a
+counter, and every obligation of its class's issue metadata is of the class `.vmem`. -/
+theorem table_inOrder_meta :
+    table.all (fun r => r.order != .inOrder || (r.counter.isSome && metaVmem r.cls)) = true := by
   decide
 
 /-- The wait thresholds of the supported waits at 0 are lean-rj-isa's wait targets. -/
