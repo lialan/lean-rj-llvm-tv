@@ -69,6 +69,8 @@ class SliceTests(unittest.TestCase):
         self.assertIn("using native evaluation", draft)
         self.assertIn(f"--base {'a'*40} --head {'b'*40}", draft)
         self.assertIn(f"lean-rj-llvm-tv/{'c'*40}/scripts/verify_amdgpu.py", draft)
+        self.assertIn("elan toolchain install leanprover/lean4:v4.36.0", draft)
+        self.assertIn("`lake` is on your `PATH`", draft)
         self.assertIn("only `.ll` files", draft)
         intro = draft.split("**Here are the results**")[0]
         self.assertIn("`.mir` files are outside the proof", intro)

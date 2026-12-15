@@ -10,7 +10,8 @@ Lean proved matching result bits for {summary}, counted per `RUN` configuration.
 
 **How to reproduce**
 
-Run the [pinned verifier](https://github.com/lialan/lean-rj-llvm-tv/blob/{revision}/scripts/verify_amdgpu.py) in Bash with curl, Python 3.9+, Git and [elan](https://github.com/leanprover/elan).
+The [pinned verifier](https://github.com/lialan/lean-rj-llvm-tv/blob/{revision}/scripts/verify_amdgpu.py) requires Bash, curl, Python 3.9+, Git and network access.
+Install Lean 4.36.0 with [elan](https://github.com/leanprover/elan) (`elan toolchain install leanprover/lean4:v4.36.0`) and make sure `lake` is on your `PATH` (usually via `$HOME/.elan/bin`).
 
 ```bash
 (
