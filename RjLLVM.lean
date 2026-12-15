@@ -113,3 +113,5 @@ import RjLLVM.Refinement.ClassExamples
 import RjLLVM.Refinement.AsmExamples
 import RjLLVM.Gen.SeqTV
 import RjLLVM.Gen.SeqExamples
+import RjLLVM.Gen.Vec.Norm
+import RjLLVM.Gen.Vec.NormExamples
