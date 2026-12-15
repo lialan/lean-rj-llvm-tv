@@ -19,7 +19,8 @@ entry for each stage of the generated path. `scripts/coverage.py` reads it.
   signature. On a rejection, `word` is the word offset in the body of the first instruction that
   `classify` or the abstract step does not accept, and `cls` its decoder class;
 * `join`: the join checks of the generated certificate (`joinCheck`);
-* `class`: the kernel class of the checked module (`straight`, `obligations`, `controlFlow`;
+* `class`: the kernel class of the checked module (`straight`, `obligations`, `controlFlow`,
+  `vector`;
   `null` if the checked module rejects the source); `sourceCF`: `cfSrcAnalyze` on the parsed
   definition;
 * `level1`, `level2`: every check that the certificate of profile `checked-sync` (level 1) or
@@ -231,6 +232,9 @@ def scan (srcP kernel : String) (bodyP : Option String) : IO UInt32 := do
           | none => some contract.reason
           | some k =>
             match classCheck k (ewTextOf body) p with
+            | .ok (_, .vec ..) => some "the vector class: rjtv runs no target analysis of \
+the class before Lean (vecTgtCheck: vTgtAnalyze is not integrated); only the certificate checks \
+the target"
             | .ok _ => none
             | .error (v, _) => some (verdictText v)
         level1 := lv .checkedSync

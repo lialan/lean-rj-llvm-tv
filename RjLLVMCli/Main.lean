@@ -226,13 +226,17 @@ def preCheck (root : System.FilePath) (kernel : String) (f : Files) :
   return .ok (some e, source)
 
 /-- The contract check of the generated certificate: the contract must be the canonical contract
-of the kernel's specification (`RjLLVMCli.EWContract`). First the definedness obligations: the
+of the kernel's specification (`RjLLVMCli.EWContract`; `RjLLVMCli.VecContract` for the vector
+class, after its checks of the source `vecSourceCheck`). First the definedness obligations: the
 field `pre` must state exactly the obligations of the source (`srcAnalyzeX`), in order, else
 INVALID INPUT; no obligation may be dropped. -/
 def genContractCheck (kernel source : String) (contract : ByteArray) : Except Verdict Unit := do
   let (k, sp) ← analyzeSource source kernel
   let some ctext := String.fromUTF8? contract | throw (.invalidInput (.malformed "the contract"))
   let .ok cj := Json.parse ctext | throw (.invalidInput (.malformed "the contract is not valid JSON"))
+  -- The vector class: its checks of the source and its canonical contract
+  -- (`RjLLVMCli.VecContract`).
+  if k.checked.cls == .vec then return ← vecContractCheck k cj
   let obls := k.checked.obls
   let canonPre := preJson k.paramNames obls
   let userPre := (cj.getObjVal? "pre").toOption.getD (Json.arr #[])
@@ -676,10 +680,11 @@ writes `code.json` (the words), the generated modules (`gen/`) and `Cert.lean` i
 def deriveAsm (root dir : System.FilePath) (kernel : String) (f : AsmFiles) (p : Profile)
     (timeoutS : Nat) (mode : CexMode) (check : IO (Option Verdict) := pure none) :
     IO Derived := do
-  let descE : Except String RjLLVM.Strict.ContractDesc := do
+  -- The type: `StrictAsm`, or `StrictAsmV` for a contract of the vector class.
+  let descE : Except String String := do
     let cj ← Json.parse ((String.fromUTF8? f.contract).getD "")
-    contractDescOf cj
-  let ty? := descE.toOption.map (asmTheoremType kernel · p RjLLVM.Strict.ModelVersion.current)
+    asmTheoremTypeOf kernel cj p RjLLVM.Strict.ModelVersion.current
+  let ty? := descE.toOption
   let d00 : Derived := { verdict := .unknown (.proofFailed "no verdict"), theoremType? := ty? }
   let (source, cj) ← match preCheckInputs kernel f with
     | .ok r => pure r
@@ -799,8 +804,14 @@ def claimText (d : Derived) (p : Profile) : String :=
       "; ".intercalate (k.checked.obls.map (oblText k.paramNames)) ++ "."
   | none => base
 
-private def scopeFields (asm : Bool) : List (String × Json) :=
-  if asm then [("certificate_type", Json.str "StrictAsm"), ("entry_assumption", Json.str "AbiEntry")]
+/-- The certificate type is `StrictAsmV` (the vector class; `asmTheoremTypeOf` chooses it for a
+contract of the class). -/
+def isVecType (ty? : Option String) : Bool :=
+  (ty?.map (·.startsWith "StrictAsmV ")).getD false
+
+private def scopeFields (asm : Bool) (vec : Bool := false) : List (String × Json) :=
+  if asm then [("certificate_type", Json.str (if vec then "StrictAsmV" else "StrictAsm")),
+    ("entry_assumption", Json.str "AbiEntry")]
   else [("certificate_type", Json.str "StrictTV3"), ("entry_assumption", Json.null)]
 
 def resultFields (r : ResultInfo) : List (String × Json) :=
@@ -825,7 +836,8 @@ def resultFields (r : ResultInfo) : List (String × Json) :=
     ("tool", Json.str "rjtv"),
     ("command", Json.str r.command),
     ("kernel", Json.str r.kernel),
-    ("profile", Json.str r.profile.name)] ++ scopeFields r.asm ++ [
+    ("profile", Json.str r.profile.name)] ++
+      scopeFields r.asm (isVecType r.d.theoremType?) ++ [
     ("guarantee", match r.d.verdict with
       | .verified _ => Json.str r.profile.guarantee
       | _ => Json.null),
@@ -933,7 +945,8 @@ def finishReport (kernel : String) (p : Profile) (d : Derived) (extra : String :
     " StrictAsm entry=AbiEntry" else ""
   let code ← finish kernel d.verdict s!"{scope}{profileNote p d.verdict}{extra}"
   if let some iss := d.issue? then
-    let ty := if d.code?.isSome then "StrictAsm (source, words" else "StrictTV3 (source, target"
+    let asmTy := if isVecType d.theoremType? then "StrictAsmV" else "StrictAsm"
+    let ty := if d.code?.isSome then s!"{asmTy} (source, words" else "StrictTV3 (source, target"
     IO.println s!"  theorem: {certTheorem} : {ty}, entry, contract, \
 {p.leanCtor}, model) by {iss.libTheorem}; the full type is theorem_type in result.json"
   for l in reportLines p d.verdict do IO.println l
@@ -1019,7 +1032,8 @@ def prove (o : Opts) (root : System.FilePath) (timeoutS : Nat) : IO UInt32 := do
   let codeSha ← if d.code?.isSome then sha256? (out / "code.json") else pure none
   write { info0 with d, gate, certSha? := certSha, codeSha? := codeSha }
 
-/-- `rjtv contract`: print the canonical contract of an elementwise kernel. -/
+/-- `rjtv contract`: print the canonical contract of a kernel (of the vector class:
+`RjLLVMCli.VecContract`, after its checks of the source). -/
 def contractCmd (o : Opts) : IO UInt32 := do
   let (some srcP, some kernel) := (o.get? "source", o.get? "kernel") |
     usageError "contract needs --source and --kernel"
@@ -1030,6 +1044,10 @@ def contractCmd (o : Opts) : IO UInt32 := do
   match analyzeSource source kernel with
   | .error v => finish kernel v
   | .ok (k, sp) =>
+    if k.checked.cls == .vec then
+      match vecContractOf k with
+      | .error v => return ← finish kernel v
+      | .ok j => IO.println j.pretty; return 0
     IO.println (genContract kernel k sp)
     return 0
 
@@ -1165,11 +1183,13 @@ def openCert (certP srcP : String) (codeArg : CodeOrigin × String) :
 /-- The type of a certificate: the expected `StrictTV3` text of the copies, the profile and the
 current model, or `none` if the contract has no descriptor. -/
 def expectedType (c : CertDir) (p : Profile) : Option String :=
-  match (do contractDescOf (← Json.parse ((String.fromUTF8? c.files.contract).getD ""))) with
-  | .ok d => some (if c.origin?.isSome then
-      asmTheoremType c.kernel d p RjLLVM.Strict.ModelVersion.current
-    else theoremType c.kernel d p RjLLVM.Strict.ModelVersion.current)
-  | .error _ => none
+  let cj? := Json.parse ((String.fromUTF8? c.files.contract).getD "")
+  if c.origin?.isSome then
+    (do asmTheoremTypeOf c.kernel (← cj?) p RjLLVM.Strict.ModelVersion.current).toOption
+  else
+    match (do contractDescOf (← cj?)) with
+    | .ok d => some (theoremType c.kernel d p RjLLVM.Strict.ModelVersion.current)
+    | .error _ => none
 
 /-- The mode of the counterexample search for a recorded result: the recorded witness for a
 recorded COUNTEREXAMPLE. -/
@@ -1265,12 +1285,12 @@ run rjtv prove again"))
     return ← invalid (.certificateMismatch s!"the environment differs from the certificate's: \
 {"; ".intercalate diffs} (rjtv revalidate checks a certificate in another environment)")
   for dline in diffs do IO.println s!"  warning: environment: {dline}"
-  if strict && c.origin?.isSome then
-    for (key, value) in scopeFields true do
-      unless (rj.getObjVal? key).toOption == some value do
-        return ← invalid (.certificateMismatch s!"unexpected {key} for a StrictAsm certificate")
   -- The recorded theorem type must match the copies.
   let expected := expectedType c profile
+  if strict && c.origin?.isSome then
+    for (key, value) in scopeFields true (isVecType expected) do
+      unless (rj.getObjVal? key).toOption == some value do
+        return ← invalid (.certificateMismatch s!"unexpected {key} for a StrictAsm certificate")
   let recType := (rj.getObjValAs? String "theorem_type").toOption
   unless recType == expected do
     return ← invalid (.certificateMismatch s!"the theorem type in result.json is not the \
@@ -1361,7 +1381,8 @@ def revalidate (o : Opts) (root : System.FilePath) (timeoutS : Nat) : IO UInt32 
     ("kernel", Json.str c.kernel),
     ("certificate", Json.str certP),
     ("certificate_format", toJson c.format),
-    ("profile", Json.str profile.name)] ++ scopeFields c.origin?.isSome ++ [
+    ("profile", Json.str profile.name)] ++
+      scopeFields c.origin?.isSome (isVecType d.theoremType?) ++ [
     ("profile_note", Json.str "the profile of the certificate; revalidate never upgrades a \
 certificate to another profile"),
     ("recorded", Json.str (recordedText rj)),
