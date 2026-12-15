@@ -414,6 +414,112 @@ if [ "$have_mc" = 1 ]; then
   done
 fi
 
+# (v) The vector class (vSrcAnalyze, StrictAsmV; docs/support.md): the PR kernel
+# t_max_i16_v_test_imax_sge_v3i16 (fixtures/vmax_v3i16), the adapted cvt kernel that stores to
+# out + 32 * tid (fixtures/vcvt_v7i8) and the PR cvt kernel that stores to %out without a
+# work-item index (fixtures/vcvt_v7i8_racy: every work-item writes the same 28 bytes; never
+# VERIFIED). The target analysis of the class (Track B) is not in this checkout: every proof of
+# the class is UNKNOWN for now, so the proof cases assert "not VERIFIED" and the exact verdict
+# only where it does not depend on the target (the source checks, the contract, the profile).
+vmaxk=t_max_i16_v_test_imax_sge_v3i16
+vcvtk=t_cvt_f32_ubyte_load_v7i8_to_v7f32
+for c in vmax_v3i16:$vmaxk vcvt_v7i8:$vcvtk; do
+  d="fixtures/${c%%:*}"
+  expect "v_contract_${c%%:*}" 0 - - contract --source "$d/input.ll" --kernel "${c##*:}"
+  python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])) == json.load(open(sys.argv[2])) else 1)' \
+    "$tmp/v_contract_${c%%:*}.log" "$d/contract.json" ||
+    { echo "FAIL v_contract_${c%%:*}: not the contract of $d/contract.json"; fails=$((fails + 1)); }
+done
+python3 -c 'import json,sys; a={x["name"]: x for x in json.load(open(sys.argv[1]))["args"]}; sys.exit(0 if (a["out"]["stride"], a["out"]["size_bytes"], a["out"]["align"], a["out"]["access"], a["aptr"]["access"]) == (8, 256, 4, "write", "read") else 1)' \
+  fixtures/vmax_v3i16/contract.json ||
+  { echo "FAIL v_contract_vmax_v3i16: not stride 8, 256 bytes, align 4"; fails=$((fails + 1)); }
+# The racy kernel: rjtv contract refuses it (footOk: the work-items write the same bytes).
+expect v_contract_racy 2 - - contract --source fixtures/vcvt_v7i8_racy/input.ll --kernel "$vcvtk"
+grep -q "work-items write the same bytes" "$tmp/v_contract_racy.log" ||
+  { echo "FAIL v_contract_racy: the reason is not the shared bytes"; fails=$((fails + 1)); }
+# Source mutants (the `mut` helper of (j)). Expected class (vSrcAnalyze accepts the mutant) or
+# not, by mutant: wrong GEP stride, smin for smax, a wrong operand, a changed store offset are in
+# the class (their own canonical contract); sitofp for uitofp is not (UNKNOWN before Lean).
+python3 - fixtures/vmax_v3i16/input.ll fixtures/vcvt_v7i8/input.ll "$tmp" <<'EOF'
+import sys
+vmax, vcvt, d = open(sys.argv[1]).read(), open(sys.argv[2]).read(), sys.argv[3]
+def mut(src, name, old, new, count=1):
+    assert src.count(old) >= count, (name, old)
+    open(f"{d}/{name}.ll", "w").write(src.replace(old, new, count))
+mut(vmax, "vm_gep_stride", "getelementptr [8 x i8], ptr addrspace(1) %aptr",
+    "getelementptr [4 x i8], ptr addrspace(1) %aptr")
+mut(vmax, "vm_smin", "@llvm.smax.v3i16", "@llvm.smin.v3i16", 2)
+mut(vmax, "vm_operand", "(<3 x i16> %a, <3 x i16> %b)", "(<3 x i16> %a, <3 x i16> %a)")
+mut(vmax, "vm_store_off", "getelementptr [8 x i8], ptr addrspace(1) %out",
+    "getelementptr [16 x i8], ptr addrspace(1) %out")
+mut(vcvt, "vc_sitofp", "uitofp <7 x i8>", "sitofp <7 x i8>")
+mut(vcvt, "vc_gep_stride", "getelementptr [8 x i8], ptr addrspace(1) %in",
+    "getelementptr [4 x i8], ptr addrspace(1) %in")
+mut(vcvt, "vc_store_off", "getelementptr [32 x i8], ptr addrspace(1) %out",
+    "getelementptr [64 x i8], ptr addrspace(1) %out")
+EOF
+vmut="vm_gep_stride:$vmaxk:vmax_v3i16 vm_smin:$vmaxk:vmax_v3i16 vm_operand:$vmaxk:vmax_v3i16
+vm_store_off:$vmaxk:vmax_v3i16 vc_gep_stride:$vcvtk:vcvt_v7i8 vc_store_off:$vcvtk:vcvt_v7i8"
+for c in $vmut; do
+  m="${c%%:*}"; r="${c#*:}"
+  expect "v_contract_$m" 0 - - contract --source "$tmp/$m.ll" --kernel "${r%%:*}"
+  cp "$tmp/v_contract_$m.log" "$tmp/$m.json"
+done
+expect v_contract_vc_sitofp 2 unsupportedSource - contract --source "$tmp/vc_sitofp.ll" --kernel "$vcvtk"
+grep -q "vSrcAnalyze" "$tmp/v_contract_vc_sitofp.log" ||
+  { echo "FAIL v_contract_vc_sitofp: the reason does not name the analysis"; fails=$((fails + 1)); }
+# The stride and offset mutants have another canonical contract than the fixture.
+for m in vm_gep_stride vm_store_off vc_gep_stride vc_store_off; do
+  if cmp -s <(python3 -m json.tool --sort-keys "$tmp/$m.json") \
+      <(python3 -m json.tool --sort-keys "fixtures/$( [ "${m#vm_}" != "$m" ] && echo vmax_v3i16 || echo vcvt_v7i8)/contract.json"); then
+    echo "FAIL v_contract_$m: the same contract as the fixture"; fails=$((fails + 1))
+  fi
+done
+if [ "$have_mc" = 1 ]; then
+  # The checks before Lean: the racy kernel with the contract that its analysis would give
+  # (fixtures/vcvt_v7i8_racy/contract.json, by hand: stride 0, 28 bytes) is UNKNOWN with the
+  # footOk reason; checked-async is UNKNOWN for the class; sitofp is UNKNOWN (no analysis); a
+  # mutant with the fixture's contract is UNKNOWN (not the canonical contract).
+  vr=fixtures/vcvt_v7i8_racy
+  for k in kernel.s kernel.base.s; do
+    expect "v_racy_$k" 2 unsupportedSource "$tmp/v_racy_$k" prove --source "$vr/input.ll" \
+      --asm "$vr/$k" --kernel "$vcvtk" --contract "$vr/contract.json" --out "$tmp/v_racy_$k" \
+      --profile checked-sync
+    grep -q "work-items write the same bytes" "$tmp/v_racy_$k.log" ||
+      { echo "FAIL v_racy_$k: the reason is not the shared bytes"; fails=$((fails + 1)); }
+  done
+  expect v_racy_adapted_contract 2 - "$tmp/v_racy_ac" prove --source "$vr/input.ll" \
+    --asm "$vr/kernel.s" --kernel "$vcvtk" --contract fixtures/vcvt_v7i8/contract.json \
+    --out "$tmp/v_racy_ac" --profile checked-sync
+  for c in vmax_v3i16:$vmaxk vcvt_v7i8:$vcvtk; do
+    d="fixtures/${c%%:*}"
+    expect "v_async_${c%%:*}" 2 openObligation "$tmp/v_async_${c%%:*}" prove --source "$d/input.ll" \
+      --asm "$d/kernel.s" --kernel "${c##*:}" --contract "$d/contract.json" \
+      --out "$tmp/v_async_${c%%:*}" --profile checked-async
+    grep -q "checked-sync only" "$tmp/v_async_${c%%:*}.log" ||
+      { echo "FAIL v_async_${c%%:*}: the reason is not the missing level 2"; fails=$((fails + 1)); }
+    grep -q '"kernel_class": "vector"' "$tmp/v_async_${c%%:*}/result.json" ||
+      { echo "FAIL v_async_${c%%:*}: result.json does not name the vector class"; fails=$((fails + 1)); }
+    # rjtv gen writes the five modules of the class (no Lean run).
+    expect "v_gen_${c%%:*}" 0 - - gen --source "$d/input.ll" --asm "$d/kernel.s" \
+      --kernel "${c##*:}" --out "$tmp/vg_${c%%:*}" --profile checked-sync
+    grep -q "class=vector" "$tmp/v_gen_${c%%:*}.log" ||
+      { echo "FAIL v_gen_${c%%:*}: not the vector class"; fails=$((fails + 1)); }
+    grep -q "StrictAsmV.sync_of_checks" "$tmp/vg_${c%%:*}/gen/RjTV/Gen/Strict.lean" ||
+      { echo "FAIL v_gen_${c%%:*}: not StrictAsmV.sync_of_checks"; fails=$((fails + 1)); }
+  done
+  expect v_sitofp 2 unsupportedSource "$tmp/v_sitofp" prove --source "$tmp/vc_sitofp.ll" \
+    --asm fixtures/vcvt_v7i8/kernel.s --kernel "$vcvtk" --contract fixtures/vcvt_v7i8/contract.json \
+    --out "$tmp/v_sitofp" --profile checked-sync
+  for m in vm_gep_stride vm_store_off vc_gep_stride vc_store_off; do
+    f=vmax_v3i16; k=$vmaxk
+    [ "${m#vc_}" != "$m" ] && { f=vcvt_v7i8; k=$vcvtk; }
+    expect "v_fixture_contract_$m" 2 unsupportedSource "$tmp/vfc_$m" prove --source "$tmp/$m.ll" \
+      --asm "fixtures/$f/kernel.s" --kernel "$k" --contract "fixtures/$f/contract.json" \
+      --out "$tmp/vfc_$m" --profile checked-sync
+  done
+fi
+
 # The cases below run Lean on the certificate modules: the registry modules must be built
 # (`lake build`, the default targets), the generated one needs about 6 GB.
 # RJTV_TEST_NO_PROOF=1 skips them (the GitHub-hosted CI job).
@@ -634,6 +740,47 @@ if [ "${RJTV_TEST_NO_PROOF:-0}" != 1 ]; then
   job n_slsr_nuwnsw_checked-sync expect n_slsr_nuwnsw_checked-sync 0 - "$tmp/n_slsr_nuwnsw_checked-sync" \
     prove --source fixtures/slsr_nuwnsw/input.ll --asm fixtures/slsr_nuwnsw/kernel.s --kernel slsr_nuwnsw \
     --contract fixtures/slsr_nuwnsw/contract.json --out "$tmp/n_slsr_nuwnsw_checked-sync" --profile checked-sync
+  # (v) The vector class with Lean: the fixtures, the PR-base code (kernel.base.s) and the source
+  # mutants of (v) with their own canonical contracts and the unchanged kernel.s. Never VERIFIED
+  # for a mutant (exit 1 or 2; INVALID INPUT is a failure of the test: the inputs are well formed);
+  # a fixture is VERIFIED or UNKNOWN (UNKNOWN until the target analysis of the class exists).
+  case_v_nv() { # case_v_nv <name> <want: nv | any> <rjtv prove args...>
+    local name="$1" want="$2"
+    shift 2
+    "$rjtv" prove "$@" >"$tmp/$name.log" 2>&1
+    local got=$?
+    local msg
+    msg="$(head -n 1 "$tmp/$name.log")"
+    if [ "$got" = 3 ] || { [ "$want" = nv ] && [ "$got" = 0 ]; } || [ "$got" -gt 3 ]; then
+      echo "FAIL $name: exit $got: $msg"; fails=$((fails + 1)); return
+    fi
+    echo "ok   $name (exit $got): $msg"
+  }
+  # A fixture: the certificate type is StrictAsmV; replay --strict gives the recorded verdict.
+  case_v_fixture() { # case_v_fixture <fixture> <kernel> <kernel.s file>
+    local n="v_prove_${1}_$3" out="$tmp/vp_${1}_$3"
+    case_v_nv "$n" any --source "fixtures/$1/input.ll" --asm "fixtures/$1/$3" --kernel "$2" \
+      --contract "fixtures/$1/contract.json" --out "$out" --profile checked-sync
+    grep -q '"certificate_type": "StrictAsmV"' "$out/result.json" &&
+      grep -q '"theorem_type": "StrictAsmV ' "$out/result.json" ||
+      { echo "FAIL $n: result.json does not name StrictAsmV"; fails=$((fails + 1)); }
+    "$rjtv" replay --strict --certificate "$out" --source "fixtures/$1/input.ll" \
+      --asm "fixtures/$1/$3" >"$tmp/${n}_replay.log" 2>&1
+    grep -q "matches the recorded verdict" "$tmp/${n}_replay.log" &&
+      echo "ok   ${n}_replay: $(head -n 1 "$tmp/${n}_replay.log")" ||
+      { echo "FAIL ${n}_replay: $(head -n 1 "$tmp/${n}_replay.log")"; fails=$((fails + 1)); }
+  }
+  for c in vmax_v3i16:$vmaxk vcvt_v7i8:$vcvtk; do
+    for k in kernel.s kernel.base.s; do
+      job "v_prove_${c%%:*}_$k" case_v_fixture "${c%%:*}" "${c##*:}" "$k"
+    done
+  done
+  for c in $vmut; do
+    m="${c%%:*}"; r="${c#*:}"
+    job "v_mutant_$m" case_v_nv "v_mutant_$m" nv --source "$tmp/$m.ll" \
+      --asm "fixtures/${r#*:}/kernel.s" --kernel "${r%%:*}" --contract "$tmp/$m.json" \
+      --out "$tmp/vm_$m" --profile checked-sync
+  done
   # The checks below read the certificates of the jobs above.
   job_join
   # result.json names the class and the obligations; the claim text states them.
