@@ -220,7 +220,7 @@ accepts the kernel: straight-line (`srcAnalyze`), then straight-line with obliga
 * **Registry fixtures** (`fill_i32`, `add3_i32`, `add3_i32_O0`) have hand-written certificates
   (`RjLLVM.Strict.AsmExamples.*`); all other kernels get a generated one (`RjTV.Gen.strict`).
 
-`docs/matrix.md` is the regression matrix: every fixture and level, `prove` and
+`docs/matrix.md` is the regression matrix (`docs/release.md` records the release gate): every fixture and level, `prove` and
 `replay --strict`, with the verdict, the theorem type, the hashes, the time and the memory. The
 source that opt printed with `amdgpu-no-workitem-id-x` (`input.raw.ll`) gets no theorem: UNKNOWN
 `sourceUndefined`. The exact rules for the source and the instruction words are in
@@ -363,7 +363,7 @@ These tools are trusted components or used only to make fixtures and run differe
 | `fixtures/` | IR, assembly, code objects, disassembly and `build.txt` for each kernel |
 | `contracts/` | the contracts of the registry fixtures |
 | `scripts/` | generators, fixture builder, coverage corpus, mutation and regression tests, metrics |
-| `docs/` | `support.md` (trust boundary, supported forms, assumptions), `certificates.md` (`rjtv`, `StrictAsm`, profiles), `timing.md` (timing rules), `matrix.md` (regression matrix), `regression.md` (`rjdiff`, mutants), `port.md` (lean-nano-llvm port) |
+| `docs/` | `support.md` (trust boundary, supported forms, assumptions), `certificates.md` (`rjtv`, `StrictAsm`, profiles), `timing.md` (timing rules), `matrix.md` (regression matrix), `release.md` (release gate record), `regression.md` (`rjdiff`, mutants), `port.md` (lean-nano-llvm port) |
 
 ## Tests and CI
 
