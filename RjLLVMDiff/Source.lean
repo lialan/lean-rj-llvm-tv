@@ -151,9 +151,13 @@ llvm.amdgcn.workitem.id.x the work-item ID (RjLLVM.CheckedModule.envOk)")
   let params ← match defn.prototype.type with
     | .function _ ps false => pure ps
     | _ => throw (.static s!"@{c.kernel} does not have a fixed-argument function type")
+  if cm.params.any (·.param == .rsrc) then
+    throw (.static s!"@{c.kernel} has a buffer resource parameter (ptr addrspace(8)); rjdiff \
+does not run the raw buffer intrinsics")
   let cmParams : List LlvmType := cm.params.map fun p => match p.param with
     | .ptr => .ptr 1
     | .i32 => .int 32
+    | .rsrc => .ptr 8
   unless params == cmParams do
     throw (.static s!"@{c.kernel}: the module's parameters differ from the checked module's")
   unless params.length == c.args.length do

@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT
 import RjIsa.Logic.Cdna5.Lift.LaneLoad
+import RjLLVM.Gen.Target.BLoad
 import RjLLVM.ISA.FillKernel
 import RjLLVM.Gen.Spec
 import RjIsa.Logic.Cdna5.Auto.Ternary
@@ -45,6 +46,8 @@ ALU constructor through `InstOkW` and `postW` with an arbitrary write list.
 | `vtern` | `v_add3_u32`, `v_lshl_or_b32`, `v_mad_u32`, `v_or3_b32`, `v_xor3_b32`, `v_and_or_b32`, `v_lshl_add_u32`, `v_add_lshl_u32`, `v_bfe_u32`, `v_minmax/maxmin_i32/u32`, `v_med3_i32/u32` (`VTern`) |
 | `lload` | `global_load_b32 vD, vV, s[S:S+1] scale_offset` |
 | `lstore` | `global_store_b32 vV, vR, s[S:S+1] scale_offset` |
+| `bload` | `buffer_load_b32 vD, vV, s[R:R+3], null offen offset:c` |
+| `bstore` | `buffer_store_b32 vS, vV, s[R:R+3], null offen offset:c` |
 -/
 
 set_option maxRecDepth 100000
@@ -817,6 +820,10 @@ inductive TI where
   | lload (n D S V : Nat)
   /-- `global_store_b32 vV, vR, s[S:S+1] scale_offset`. -/
   | lstore (n S V R : Nat)
+  /-- `buffer_load_b32 vD, vV, s[R:R+3], null offen offset:c`. -/
+  | bload (n D V R c : Nat)
+  /-- `buffer_store_b32 vS, vV, s[R:R+3], null offen offset:c`. -/
+  | bstore (n V R S c : Nat)
   deriving DecidableEq, Repr
 
 /-- The size in words. -/
@@ -830,6 +837,8 @@ def TI.size : TI → Nat
   | .vtern _ n .. => n
   | .lload n .. => n
   | .lstore n .. => n
+  | .bload n .. => n
+  | .bstore n .. => n
 
 /-- The writes of `s_mov_b64 s[D:D+1], s[S:S+1]`. -/
 def movW (D S : Nat) (s : WaveState cfg) : List Operand.Write :=
@@ -850,6 +859,8 @@ def TI.Ok (b : BitVec 64) (code : Array (BitVec 32)) (k : Nat) : TI → Prop
   | .vtern op n D a c e => InstOkW b code k n (wTernary D op.F a c e) none
   | .lload n D S V => LLoadAt b code k n D S V 4 0
   | .lstore n S V R => LStoreAt b code k n 1 S V R 4 0
+  | .bload n D V R c => Buf.BLoadAt b code k n D V R c
+  | .bstore n V R S c => Buf.BStoreAt b code k n V R S c
 
 /-- The facts of a list of instructions from word `k`, ending at the code's end. -/
 inductive BodyFacts (b : BitVec 64) (code : Array (BitVec 32)) : Nat → List TI → Prop
@@ -870,11 +881,24 @@ def TI.wave : TI → WaveState cfg → Bytes → WaveState cfg
   | .vtern op n D a c e, s, _ => postW s (wTernary D op.F a c e s) n none
   | .lload n D S V, s, M => issuePost s (lloadW M (execOf s) (laneAddrs s S V 4 0) D) n
   | .lstore n .., s, _ => issuePost s [] n
+  | .bload n D V R c, s, M => issuePost s (Buf.bloadW M s D V R c) n
+  | .bstore n .., s, _ => issuePost s [] n
 
 /-- The bytes after the instruction. -/
 def TI.mem : TI → WaveState cfg → Bytes → Bytes
   | .lstore _ S V R, s, M => lstoreMem M (execOf s) (laneAddrs s S V 4 0) (4 * 1) (laneByte s R)
+  | .bstore _ V R S c, s, M => lstoreMem M (Buf.bmask s R V c) (Buf.baddr s R V c) 4 (laneByte s S)
   | _, _, M => M
+
+/-- The run-time requirement of a buffer access on the wave `s` (V# in `s[R:R+3]`, VGPR offset
+`v[V]`, immediate offset `c`): the full wave32 EXEC, a V# of TYPE 0 without swizzle or
+`OOB_SELECT`, ascending addresses of the lanes in range. -/
+structure BPre (s : WaveState cfg) (R V c : Nat) : Prop where
+  exec : execOf s = 0xFFFFFFFF#64
+  ty : (Buf.bres s R).type = 0
+  sw : (Buf.bres s R).swizzle = false
+  oob : (Buf.bres s R).oobSelect = false
+  asc : LaneAsc (Buf.bmask s R V c) (Buf.baddr s R V c) 4
 
 /-- The run-time requirement of the step on the counters `w`, the layout `L` and the wave `s`. -/
 def TI.Pre (w : WaitCounters) (L : Layout) : TI → WaveState cfg → Prop
@@ -884,6 +908,10 @@ def TI.Pre (w : WaitCounters) (L : Layout) : TI → WaveState cfg → Prop
     ∀ l < 32, (execOf s).getLsbD l = true → AccessOk L ⟨.read, laneAddr s S V 4 0 l, 4⟩
   | .lstore _ S V _, s => LaneAsc (execOf s) (laneAddrs s S V 4 0) (4 * 1) ∧
     ∀ l < 32, (execOf s).getLsbD l = true → AccessOk L ⟨.write, laneAddr s S V 4 0 l, 4 * 1⟩
+  | .bload _ _ V R c, s => BPre s R V c ∧ ∀ l < 32, Buf.bvalid s R V c l = true →
+      AccessOk L ⟨.read, BitVec.ofNat 64 (Buf.baddr s R V c l), 4⟩
+  | .bstore _ V R _ c, s => BPre s R V c ∧ ∀ l < 32, Buf.bvalid s R V c l = true →
+      AccessOk L ⟨.write, BitVec.ofNat 64 (Buf.baddr s R V c l), 4⟩
   | _, _ => True
 
 /-- The exit wave and bytes of a list. -/
@@ -937,6 +965,18 @@ theorem minv_ti (hrel : ∀ k, inp.releases k = []) {b : BitVec 64} {code : Arra
     exact ⟨hF.lt, u, h1, h2, post_pc b _ n hpc⟩
   | lstore n S V R =>
     obtain ⟨u, h1, h2⟩ := minv_lstore hrel hroom.2.2.2 hI hpre.1 hpre.2 hJ hpc
+    obtain ⟨F, hF, -⟩ := hI
+    exact ⟨hF.lt, u, h1, h2, post_pc b _ n hpc⟩
+  | bload n D V R c =>
+    obtain ⟨hb, ha⟩ := hpre
+    obtain ⟨u, h1, h2⟩ := Buf.minv_bload hrel hroom.2.2.1 hI hb.exec hb.ty hb.sw hb.oob hb.asc ha
+      hJ hpc
+    obtain ⟨F, hF, -⟩ := hI
+    exact ⟨hF.lt, u, h1, h2, post_pc b _ n hpc⟩
+  | bstore n V R S c =>
+    obtain ⟨hb, ha⟩ := hpre
+    obtain ⟨u, h1, h2⟩ := Buf.minv_bstore hrel hroom.2.2.2 hI hb.exec hb.ty hb.sw hb.oob hb.asc ha
+      hJ hpc
     obtain ⟨F, hF, -⟩ := hI
     exact ⟨hF.lt, u, h1, h2, post_pc b _ n hpc⟩
 

@@ -32,6 +32,13 @@ structure SrcBases (sp : EWSpec) (bases : Nat → BitVec 64) : Prop where
   fits : ∀ k, isPtrAt sp.params k = true → (bases k).toNat + 128 ≤ 2 ^ 64
   disjoint : ∀ j k, isPtrAt sp.params j = true → isPtrAt sp.params k = true → j ≠ k →
     (bases j).toNat + 128 ≤ (bases k).toNat ∨ (bases k).toNat + 128 ≤ (bases j).toNat
+  /-- The buffer of a buffer resource is below `2^57` (the 57-bit base of the gfx1250 V#). -/
+  rsrc57 : ∀ k, isRsrcAt sp.params k = true → (bases k).toNat + 128 ≤ 2 ^ 57
+
+/-- The buffer resource argument of parameter `k`: the V# of its buffer (`rsrcVal`), with the
+provenance of the buffer's object. -/
+def rsrcPtr (k : Nat) (B : BitVec 64) : Pointer :=
+  { prov := .concrete (k + 1), addrWidth := 128, addr := BitVec.ofNat 128 (rsrcVal B.toNat) }
 
 /-! ## Memory -/
 
@@ -39,7 +46,7 @@ structure SrcBases (sp : EWSpec) (bases : Nat → BitVec 64) : Prop where
 def paramObjs (out : Nat) (bases : Nat → BitVec 64) (bytes : Nat → Array MemByte) :
     Nat → List Param → AssocMap AllocId MemoryObject → AssocMap AllocId MemoryObject
   | _, [], m => m
-  | k, .ptr :: ps, m =>
+  | k, .ptr :: ps, m | k, .rsrc :: ps, m =>
     paramObjs out bases bytes (k + 1) ps
       (if k = out then m else m.insert (k + 1) (bufObj (k + 1) (bases k) (bytes k)))
   | k, .i32 :: ps, m => paramObjs out bases bytes (k + 1) ps m
@@ -63,6 +70,20 @@ theorem isPtrAt_lt {ps : List Param} {k : Nat} (h : isPtrAt ps k = true) : k < p
   | none => rw [hk] at h; cases h
   | some p => exact (List.getElem?_eq_some_iff.1 hk).1
 
+theorem isRsrcAt_lt {ps : List Param} {k : Nat} (h : isRsrcAt ps k = true) : k < ps.length := by
+  unfold isRsrcAt at h
+  cases hk : ps[k]? with
+  | none => rw [hk] at h; cases h
+  | some p => exact (List.getElem?_eq_some_iff.1 hk).1
+
+theorem isPtrAt_of_rsrc {ps : List Param} {k : Nat} (h : isRsrcAt ps k = true) :
+    isPtrAt ps k = true := by
+  unfold isRsrcAt at h
+  unfold isPtrAt
+  cases hk : ps[k]? with
+  | none => rw [hk] at h; cases h
+  | some p => rw [hk] at h; cases p <;> first | rfl | cases h
+
 /-- The contract can be met: the bases `256 (k + 1)`. -/
 theorem srcBases_spaced (sp : EWSpec) (h : sp.params.length ≤ 2 ^ 32) :
     SrcBases sp (fun k => BitVec.ofNat 64 (256 * (k + 1))) := by
@@ -70,17 +91,19 @@ theorem srcBases_spaced (sp : EWSpec) (h : sp.params.length ≤ 2 ^ 32) :
     fun k hk => by
       have := isPtrAt_lt hk
       rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
-  refine ⟨fun k hk => ?_, fun k hk h0 => ?_, fun k hk => ?_, fun j k hj hk hjk => ?_⟩
+  refine ⟨fun k hk => ?_, fun k hk h0 => ?_, fun k hk => ?_, fun j k hj hk hjk => ?_,
+    fun k hk => ?_⟩
   · rw [ht k hk]; omega
   · have := congrArg BitVec.toNat h0; rw [ht k hk] at this; simp at this
   · have := isPtrAt_lt hk; rw [ht k hk]; omega
   · rw [ht j hj, ht k hk]; omega
+  · have := isRsrcAt_lt hk; rw [ht k (isPtrAt_of_rsrc hk)]; omega
 
 theorem paramObjs_get_le (out : Nat) (bases : Nat → BitVec 64) (bytes : Nat → Array MemByte) :
     ∀ (ps : List Param) (k0 : Nat) (m : AssocMap AllocId MemoryObject) (id : Nat), id ≤ k0 →
       (paramObjs out bases bytes k0 ps m).get? id = m.get? id
   | [], _, _, _, _ => rfl
-  | .ptr :: ps, k0, m, id, h => by
+  | .ptr :: ps, k0, m, id, h | .rsrc :: ps, k0, m, id, h => by
     simp only [paramObjs]
     rw [paramObjs_get_le out bases bytes ps (k0 + 1) _ id (by omega)]
     split
@@ -100,7 +123,7 @@ theorem paramObjs_get_ptr (out : Nat) (bases : Nat → BitVec 64) (bytes : Nat �
     rw [isPtrAt_cons_zero] at h
     cases p with
     | i32 => cases h
-    | ptr =>
+    | ptr | rsrc =>
       simp only [paramObjs, Nat.add_zero] at hne ⊢
       rw [paramObjs_get_le out bases bytes ps (k0 + 1) _ (k0 + 1) (Nat.le_refl _), ite_eq_right hne,
         AssocMap.get?_insert]
@@ -117,7 +140,7 @@ theorem paramObjs_get_some (out : Nat) (bases : Nat → BitVec 64) (bytes : Nat 
       m.get? id = some mo ∨ ∃ j, isPtrAt ps j = true ∧ id = k0 + j + 1 ∧
         mo = bufObj (k0 + j + 1) (bases (k0 + j)) (bytes (k0 + j))
   | [], _, _, _, _, h => Or.inl h
-  | .ptr :: ps, k0, m, id, mo, h => by
+  | .ptr :: ps, k0, m, id, mo, h | .rsrc :: ps, k0, m, id, mo, h => by
     simp only [paramObjs] at h
     rcases paramObjs_get_some out bases bytes ps (k0 + 1) _ id mo h with h1 | ⟨j, hj, rfl, rfl⟩
     · split at h1
@@ -141,7 +164,7 @@ theorem paramObjs_congr (out : Nat) (bases : Nat → BitVec 64) (b1 b2 : Nat →
     ∀ (ps : List Param) (k0 : Nat) (m : AssocMap AllocId MemoryObject),
       paramObjs out bases b1 k0 ps m = paramObjs out bases b2 k0 ps m
   | [], _, _ => rfl
-  | .ptr :: ps, k0, m => by
+  | .ptr :: ps, k0, m | .rsrc :: ps, k0, m => by
     simp only [paramObjs]
     by_cases hk : k0 = out
     · simp only [hk, ↓reduceIte]; exact paramObjs_congr out bases b1 b2 h ps _ _

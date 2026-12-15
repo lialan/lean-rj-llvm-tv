@@ -44,7 +44,7 @@ open RjIsa.Logic.Cdna5.MemLift (MInv AccessOk Bytes wordOf)
 open RjLLVM.ISA
 open RjIsa.Logic.Cdna5.Lift
 open RjLLVM.Fill (dwordByte kernAddr)
-open RjLLVM.Gen.Target (argPtr tgtEnv ewBodyBase ewEndBase EWKernel TgtResult)
+open RjLLVM.Gen.Target (argPtr tgtEnv ewBodyBase ewEndBase EWKernel TgtResult VSharpOk)
 open RjLLVM.LLVM.Add3K (bufOf)
 open RjLLVM.LLVM.Fill (ofBits)
 
@@ -58,7 +58,8 @@ local notation "cfg" => @WaveConfig.gfx1250R RjLLVM.ISA.fillRegs
 `RjLLVM.Gen.CFG.Target.CFKernel`): from every entry state of the body that meets the run
 invariant, the machine halts, the output bytes of lane `l` are `val` in the lane's environment,
 and every other byte is kept. The body reads `kargRead` kernarg bytes, the buffers `loads`, and
-writes the buffer `out`. -/
+writes the buffer `out`. The entry state has the full wave32 EXEC and the V# of each buffer
+resource parameter of the contract's shape (`VSharpOk`). -/
 def KernelV (ps : List Param) (body : Array (BitVec 32)) (kargRead : Nat) (loads : List Nat)
     (out : Nat) (val : Env → BitVec 32) : Prop :=
   ∀ {inp : Inputs}, (∀ k, inp.releases k = []) →
@@ -72,6 +73,7 @@ def KernelV (ps : List Param) (body : Array (BitVec 32)) (kargRead : Nat) (loads
     AccessOk L ⟨.read, kernAddr s, kargRead⟩ →
     (∀ k ∈ loads, AccessOk L ⟨.read, argPtr ps M s k, 128⟩) →
     AccessOk L ⟨.write, argPtr ps M s out, 128⟩ →
+    execOf s = 0xFFFFFFFF#64 → VSharpOk ps M s →
     ∃ v, Reach (mstep cfg Table.forms5 inp) noExit st (.halt v) ∧
       (∀ o, Reach (mstep cfg Table.forms5 inp) noExit st o → o.Done → o = .halt v) ∧
       (∀ l < 32, ∀ j < 4,
@@ -115,7 +117,7 @@ theorem entry_haltV (hc : EWLaunchContract ps bases)
     (fun l hl => by rw [s0E_exec hE]; revert l; decide)
     (abiEntry_kargAcc hE inp hkr)
     (fun k hk => hacc (hloads k hk) .read (.inl rfl))
-    (hacc hout .write (.inr rfl))
+    (hacc hout .write (.inr rfl)) (s0E_exec hE inp) (s0E_vsharp hc hE inp)
   have hf := hc.fits out hout
   have hP := s0E_argPtr hc hE inp hout
   refine ⟨v, hrun, huniq, fun l hl j hj => ?_, fun x hx => ?_⟩
@@ -193,7 +195,9 @@ theorem tv3AtW_of {D : Definition} {dl : DataLayout} {sp : EWSpec} {C : EWIn →
     (hval : ∀ i, C i → ∀ (l : Fin 32) (ρ : RjLLVM.Gen.Env),
       (∀ k, isPtrAt sp.params k = true → ρ.buf k = i.bufs k l) →
       (∀ j, isI32At sp.params j = true → ρ.arg j = i.args j) →
-      ρ.lane = BitVec.ofNat 32 l.val → val ρ = ow i l)
+      ρ.lane = BitVec.ofNat 32 l.val →
+      (∀ k, isRsrcAt sp.params k = true → ∀ j (hj : j < 32), ρ.bword k j = i.bufs k ⟨j, hj⟩) →
+      val ρ = ow i l)
     (hE : ∀ i, C i → AbiEntry (ewText body) sp.params i.bases i.bufs i.args (eb i) (init i)) :
     TV3AtW D dl sp C ow init := by
   refine ⟨hC, fun i hi => ⟨hseq i hi, fun k hk n hn => ?_, fun inp hrel => ?_⟩⟩
@@ -213,7 +217,8 @@ theorem tv3AtW_of {D : Definition} {dl : DataLayout} {sp : EWSpec} {C : EWIn →
   show BitVec.ofNat 8 _ = BitVec.ofNat 8 _
   congr 2
   rw [hval i hi ⟨n / 4, hl⟩ _ (fun k hk => s0E_buf hc hE' inp hk ⟨n / 4, hl⟩)
-    (fun j hj => s0E_arg hE' inp hj _) rfl]
+    (fun j hj => s0E_arg hE' inp hj _) rfl
+    (fun k hk j hj => s0E_bword hc hE' inp (isPtrAt_of_isRsrcAt hk) hj _)]
 
 end RjLLVM.Refinement.TV3
 

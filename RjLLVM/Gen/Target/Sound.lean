@@ -51,6 +51,29 @@ def tgtEnv (ps : List Param) (M : Bytes) (s : WaveState cfg) (l : Nat) : Env whe
   buf k := wordOf M ((argPtr ps M s k).toNat + 4 * l)
   arg i := wordOf M ((kernAddr s).toNat + kargOff ps i)
   lane := BitVec.ofNat 32 l
+  bword k j := wordOf M ((argPtr ps M s k).toNat + 4 * j)
+
+/-- **The V# of each buffer resource parameter has the contract's shape** in the kernarg bytes:
+for parameter `k` at kernarg offset `o`, dword 1 is below `2^25` (base bits 32-56; `num_records`
+bits 0-6 are 0), dword 2 is 1 (`num_records = 128`) and dword 3 is 0 (stride 0, no swizzle, no
+`OOB_SELECT`, type 0). The base (dwords 0 and 1) is `argPtr ps M s k`. -/
+def VSharpOk (ps : List Param) (M : Bytes) (s : WaveState cfg) : Prop :=
+  ∀ k, isRsrcAt ps k = true →
+    (wordOf M ((kernAddr s).toNat + kargOff ps k + 4)).toNat < 2 ^ 25 ∧
+    wordOf M ((kernAddr s).toNat + kargOff ps k + 8) = 1 ∧
+    wordOf M ((kernAddr s).toNat + kargOff ps k + 12) = 0
+
+/-- `VSharpOk` holds without buffer resource parameters. -/
+theorem vsharpOk_of_noRsrc {ps : List Param} (h : ps.all (fun p => !p.isRsrc) = true) (M : Bytes)
+    (s : WaveState cfg) : VSharpOk ps M s := by
+  intro k hk
+  unfold isRsrcAt at hk
+  rcases hp : ps[k]? with _ | p
+  · simp [hp] at hk
+  · have hm : p ∈ ps := List.mem_of_getElem? hp
+    have := List.all_eq_true.1 h p hm
+    simp [hp] at hk
+    simp [hk] at this
 
 /-! ## The relation -/
 
@@ -80,6 +103,9 @@ structure Bnd (ps : List Param) (L : Layout) (M : Bytes) (s0 : WaveState cfg) (A
   karg : AccessOk L ⟨.read, kernAddr s0, A.kmax⟩
   loads : ∀ p ∈ A.loads, AccessOk L ⟨.read, argPtr ps M s0 p, 128⟩
   out : ∀ p e, A.out = some (p, e) → AccessOk L ⟨.write, argPtr ps M s0 p, 128⟩
+  /-- The full wave32 EXEC (the buffer instructions' fast path). -/
+  exec32 : execOf s0 = 0xFFFFFFFF#64
+  rsrc : VSharpOk ps M s0
 
 /-- `A'` extends `A`: more kernarg bytes, more loads, the same store. -/
 structure Le (A A' : AState) : Prop where
@@ -109,7 +135,8 @@ theorem accessOk_sub {L : Layout} {k : AccessKind} {a a' : BitVec 64} {n n' d : 
 theorem Bnd.of_le {ps : List Param} {L : Layout} {M : Bytes} {s0 : WaveState cfg} {A A' : AState}
     (h : Bnd ps L M s0 A') (hle : Le A A') : Bnd ps L M s0 A :=
   ⟨accessOk_sub h.karg (d := 0) rfl (by have := hle.kmax; omega),
-    fun p hp => h.loads p (hle.loads p hp), fun p e he => h.out p e (hle.out _ he)⟩
+    fun p hp => h.loads p (hle.loads p hp), fun p e he => h.out p e (hle.out _ he), h.exec32,
+    h.rsrc⟩
 
 /-! ## Parameters -/
 
@@ -134,6 +161,29 @@ theorem paramAt_spec {ps : List Param} {want : Param} {o i : Nat} (h : paramAt p
     kargOff ps i = o := by
   have := (idxAt_spec ps (kargOffsets ps) 0 i h).2
   simpa [kargOff] using this
+
+theorem idxAt_param {want : Param} {o : Nat} :
+    ∀ (ps : List Param) (xs : List Nat) (j i : Nat), idxAt want o ps xs j = some i →
+      j ≤ i ∧ ps[i - j]? = some want
+  | [], _, _, _, h => by simp [idxAt] at h
+  | _ :: _, [], _, _, h => by simp [idxAt] at h
+  | p :: ps, x :: xs, j, i, h => by
+    simp only [idxAt] at h
+    split at h
+    · rename_i hc
+      simp only [Option.some.injEq] at h
+      subst h
+      simp [hc.1]
+    · obtain ⟨h1, h2⟩ := idxAt_param ps xs (j + 1) i h
+      refine ⟨by omega, ?_⟩
+      rw [show i - j = (i - (j + 1)) + 1 by omega]
+      simpa using h2
+
+theorem paramAt_rsrc {ps : List Param} {o i : Nat} (h : paramAt ps .rsrc o = some i) :
+    isRsrcAt ps i = true := by
+  have := (idxAt_param ps (kargOffsets ps) 0 i h).2
+  simp only [Nat.sub_zero] at this
+  simp [isRsrcAt, this, Param.isRsrc]
 
 /-! ## Scalar load addresses -/
 
@@ -197,6 +247,102 @@ theorem laneAddr_ptr {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {A : ASt
   have e2 : 4 % 2 ^ 64 = 4 := rfl
   rw [e1, e2, Nat.mod_eq_of_lt (show l * 4 < 2 ^ 64 by omega), Nat.mod_eq_of_lt (by omega)]
   omega
+
+/-! ## Buffer resources -/
+
+theorem toNat_pack' (h l : BitVec 32) : (pack h l).toNat = h.toNat * 2 ^ 32 + l.toNat := by
+  have hh := h.isLt
+  have hl := l.isLt
+  simp only [pack, BitVec.toNat_or, BitVec.toNat_shiftLeft, BitVec.toNat_setWidth]
+  rw [Nat.mod_eq_of_lt (a := h.toNat) (by omega), Nat.mod_eq_of_lt (a := l.toNat) (by omega),
+    Nat.shiftLeft_eq, Nat.mod_eq_of_lt (a := h.toNat * 2 ^ 32) (by omega), ← Nat.shiftLeft_eq,
+    ← Nat.shiftLeft_add_eq_or_of_lt hl, Nat.shiftLeft_eq]
+
+theorem rsrcAt_spec {ps : List Param} {A : AState} {R k : Nat} (h : rsrcAt ps A R = some k) :
+    ∃ o, A.sg R = .karg o ∧ A.sg (R + 1) = .karg (o + 4) ∧ A.sg (R + 2) = .karg (o + 8) ∧
+      A.sg (R + 3) = .karg (o + 12) ∧ paramAt ps .rsrc o = some k := by
+  unfold rsrcAt at h
+  split at h
+  · rename_i o o1 o2 o3 e0 e1 e2 e3
+    split at h
+    · rename_i hc
+      obtain ⟨rfl, rfl, rfl⟩ := hc
+      exact ⟨o, e0, e1, e2, e3, h⟩
+    · cases h
+  · cases h
+
+theorem sg_karg {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {A : AState}
+    {t : WaveState cfg} {Mt : Bytes} (hR : Rel ps M s0 A t Mt) {j o : Nat}
+    (h : A.sg j = .karg o) : t.readCell (.sgpr j) = wordOf M ((kernAddr s0).toNat + o) := by
+  have := hR.sg j
+  rw [h] at this
+  exact this
+
+/-- **The V# in `s[R:R+3]`** of a buffer resource parameter `k` (`rsrcAt`), under `VSharpOk`:
+base `argPtr ps M s0 k`, 128 records, TYPE 0, no swizzle, no `OOB_SELECT`. -/
+theorem bres_rsrc {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {A : AState}
+    {t : WaveState cfg} {Mt : Bytes} (hR : Rel ps M s0 A t Mt) (hV : VSharpOk ps M s0) {R k : Nat}
+    (h : rsrcAt ps A R = some k) :
+    (Buf.bres t R).base = argPtr ps M s0 k ∧ (Buf.bres t R).numRecords = 128 ∧
+      (Buf.bres t R).type = 0 ∧ (Buf.bres t R).swizzle = false ∧
+      (Buf.bres t R).oobSelect = false := by
+  obtain ⟨o, e0, e1, e2, e3, hp⟩ := rsrcAt_spec h
+  have hk := paramAt_spec hp
+  obtain ⟨h1, h2, h3⟩ := hV k (paramAt_rsrc hp)
+  rw [hk] at h1 h2 h3
+  have w0 := sg_karg hR e0
+  have w1 := sg_karg hR e1
+  have w2 := sg_karg hR e2
+  have w3 := sg_karg hR e3
+  rw [← Nat.add_assoc] at w1 w2 w3
+  rw [h2] at w2
+  rw [h3] at w3
+  have hlt : (wordOf M ((kernAddr s0).toNat + o + 4)).toNat / 2 ^ 25 = 0 := Nat.div_eq_of_lt h1
+  have hw0 := (wordOf M ((kernAddr s0).toNat + o)).isLt
+  simp only [Buf.bres, Mem.Cdna5.decodeResource, w0, w1, w2, w3]
+  refine ⟨?_, ?_, by decide, by decide, by decide⟩
+  · apply BitVec.eq_of_toNat_eq
+    simp only [argPtr, hk, toNat_pack', BitVec.toNat_ofNat, Nat.shiftRight_zero]
+    rw [Nat.mod_eq_of_lt h1, Nat.mod_eq_of_lt (by omega)]
+  · simp only [Nat.shiftRight_eq_div_pow, hlt]
+    decide
+
+/-- The VGPR offset of a buffer access: `4 l + d` (`LExpr.laneOff`). -/
+theorem vgpr_laneOff {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {A : AState}
+    {t : WaveState cfg} {Mt : Bytes} (hR : Rel ps M s0 A t Mt) {V d : Nat} {ev : LExpr}
+    (hv : A.vg V = some ev) (hd : ev.laneOff = some d) {l : Nat} (hl : l < 32) :
+    (t.readCell (.vgpr V l)).toNat = 4 * l + d ∧ d < 128 := by
+  rw [hR.vg V ev hv l hl]
+  obtain ⟨he, hd'⟩ := LExpr.laneOff_eval (ρ := tgtEnv ps M s0 l) hd hl rfl
+  rw [he, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+  exact ⟨rfl, hd'⟩
+
+theorem bvalid_eq {t : WaveState cfg} {R V c l x : Nat} (hn : (Buf.bres t R).numRecords = 128)
+    (hv : (t.readCell (.vgpr V l)).toNat = x) :
+    Buf.bvalid t R V c l = decide (c + 4 + x ≤ 128) := by
+  simp only [Buf.bvalid, hn, hv]
+
+theorem baddr_eq {t : WaveState cfg} {R V c l x : Nat} {P : BitVec 64}
+    (hb : (Buf.bres t R).base = P) (hv : (t.readCell (.vgpr V l)).toNat = x)
+    (hfit : P.toNat + c + x < 2 ^ 64) (hc : c < 2 ^ 64) :
+    Buf.baddr t R V c l = P.toNat + c + x := by
+  have hx := (t.readCell (.vgpr V l)).isLt
+  simp only [Buf.baddr, hb, BitVec.toNat_add, BitVec.toNat_ofNat, BitVec.toNat_setWidth, hv]
+  rw [hv] at hx
+  rw [Nat.mod_eq_of_lt hc, Nat.mod_eq_of_lt (a := x) (by omega), Nat.mod_eq_of_lt (by omega),
+    Nat.mod_eq_of_lt (by omega)]
+
+theorem bmask_full {t : WaveState cfg} {R V c : Nat} (h : ∀ l < 32, Buf.bvalid t R V c l = true) :
+    Buf.bmask t R V c = 0xFFFFFFFF#64 := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  rw [Buf.bmask_getLsbD]
+  by_cases h32 : i < 32
+  · rw [h i h32, Buf.getLsbD_exec32 h32]
+    simp [h32]
+  · rw [BitVec.getLsbD_ofNat, show (0xFFFFFFFF : Nat) = 2 ^ 32 - 1 from rfl,
+      Nat.testBit_two_pow_sub_one]
+    simp [h32]
 
 /-! ## Sources -/
 
@@ -461,6 +607,25 @@ theorem step_le {ps : List Param} {i : TI} {A A' : AState} (h : A.step ps i = so
       obtain ⟨p, -, rfl⟩ := Option.map_eq_some_iff.mp h
       exact ⟨Nat.le_refl _, fun _ h => h, fun x h => by simp [ho] at h⟩
     · cases h
+  | bload n D V R c =>
+    simp only [AState.step] at h
+    split at h
+    · split at h
+      · split at h
+        · obtain ⟨p, -, rfl⟩ := Option.map_eq_some_iff.mp h
+          exact ⟨Nat.le_refl _, fun _ h => List.mem_cons_of_mem _ h, fun _ h => h⟩
+        · cases h
+      · cases h
+    · cases h
+  | bstore n V R S c =>
+    simp only [AState.step] at h
+    split at h
+    · rename_i ho _ _
+      split at h
+      · obtain ⟨p, -, rfl⟩ := Option.map_eq_some_iff.mp h
+        exact ⟨Nat.le_refl _, fun _ h => h, fun x h => by simp [ho] at h⟩
+      · cases h
+    · cases h
 
 theorem run_le {ps : List Param} : ∀ (P : List TI) {A Af : AState}, A.run ps P = some Af → Le A Af
   | [], A, Af, h => by
@@ -573,7 +738,7 @@ theorem step_sound {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {L : Layou
       split at h
       · rename_i hD
         obtain ⟨p, hp, rfl⟩ := Option.map_eq_some_iff.mp h
-        obtain rfl := hR.mem0 ho
+        obtain rfl := (hR.mem0 ho).symm
         have hBp := hB.loads p (List.mem_cons_self ..)
         have hA := hBp.1
         have ha := fun l (hl : l < 32) => laneAddr_ptr hR hp hv hA hl
@@ -591,7 +756,7 @@ theorem step_sound {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {L : Layou
     split at h
     · rename_i e ho hv hR'
       obtain ⟨p, hp, rfl⟩ := Option.map_eq_some_iff.mp h
-      obtain rfl := hR.mem0 ho
+      obtain rfl := (hR.mem0 ho).symm
       have hBp := hB.out p e rfl
       have hA := hBp.1
       have ha := fun l (hl : l < 32) => laneAddr_ptr hR hp hv hA hl
@@ -612,6 +777,90 @@ theorem step_sound {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {L : Layou
           · simp only [laneByte, Nat.div_eq_of_lt hj, Nat.mod_eq_of_lt hj, Nat.add_zero,
               hR.vg R e hR' l hl, dwordByte]
           · simp only [TI.mem, hR.exec]
+    · cases h
+  | bload n D V R c =>
+    simp only [AState.step] at h
+    split at h
+    · rename_i ev ho hv
+      split at h
+      · rename_i d hd
+        split at h
+        · rename_i hc
+          obtain ⟨hD, hc4, hc128⟩ := hc
+          obtain ⟨k, hk, rfl⟩ := Option.map_eq_some_iff.mp h
+          obtain rfl := (hR.mem0 ho).symm
+          obtain ⟨hbase, hnr, hty, hsw, hoob⟩ := bres_rsrc hR hB.rsrc hk
+          have hBk := hB.loads k (List.mem_cons_self ..)
+          have hA := hBk.1
+          have hA' : (argPtr ps M s0 k).toNat + 128 ≤ 2 ^ 64 := hA
+          have hx : execOf t = 0xFFFFFFFF#64 := hR.exec.trans hB.exec32
+          have hvo := fun l (hl : l < 32) => vgpr_laneOff hR hv hd hl
+          have hval : ∀ l < 32, Buf.bvalid t R V c l = decide (c + 4 + (4 * l + d) ≤ 128) :=
+            fun l hl => bvalid_eq hnr (hvo l hl).1
+          have hadr : ∀ l < 32, c + 4 + (4 * l + d) ≤ 128 →
+              Buf.baddr t R V c l = (argPtr ps M s0 k).toNat + c + (4 * l + d) :=
+            fun l hl hin => baddr_eq hbase (hvo l hl).1 (by omega) (by omega)
+          refine ⟨⟨⟨hx, hty, hsw, hoob, fun p l hpl hl hp hl' => ?_⟩, fun l hl hvl => ?_⟩, ?_⟩
+          · rw [Buf.bmask_getLsbD, hval p (by omega)] at hp
+            rw [Buf.bmask_getLsbD, hval l hl] at hl'
+            simp only [Bool.and_eq_true, decide_eq_true_eq] at hp hl'
+            rw [hadr p (by omega) hp.2, hadr l hl hl'.2]
+            omega
+          · rw [hval l hl, decide_eq_true_eq] at hvl
+            refine accessOk_sub hBk (d := c + (4 * l + d)) ?_ (by omega)
+            rw [BitVec.toNat_ofNat, hadr l hl hvl, Nat.mod_eq_of_lt (by omega), Nat.add_assoc]
+          · show Rel ps M s0 _ (issuePost t (RjIsa.Logic.Examples.Cdna5.vWrites D 0xFFFFFFFF#64 _
+              (List.range 32)) n) M
+            rw [← hx]
+            refine rel_loads (rel_vW hR hex hD (fun l hl => ?_) n none) _
+            simp only [LExpr.eval, tgtEnv, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (show l < 2 ^ 32 by omega),
+              hval l hl]
+            by_cases hin : c + 4 + (4 * l + d) ≤ 128
+            · rw [if_pos (decide_eq_true hin), if_pos (by omega), hadr l hl hin]
+              congr 1
+              omega
+            · rw [if_neg (by simpa using hin), if_neg (by omega)]
+        · cases h
+      · cases h
+    · cases h
+  | bstore n V R S c =>
+    simp only [AState.step] at h
+    split at h
+    · rename_i ev e ho hv hS
+      split at h
+      · rename_i hc
+        obtain ⟨hd, rfl⟩ := hc
+        obtain ⟨k, hk, rfl⟩ := Option.map_eq_some_iff.mp h
+        obtain rfl := (hR.mem0 ho).symm
+        obtain ⟨hbase, hnr, hty, hsw, hoob⟩ := bres_rsrc hR hB.rsrc hk
+        have hBk := hB.out k e rfl
+        have hA := hBk.1
+        have hA' : (argPtr ps M s0 k).toNat + 128 ≤ 2 ^ 64 := hA
+        have hx : execOf t = 0xFFFFFFFF#64 := hR.exec.trans hB.exec32
+        have hvo := fun l (hl : l < 32) => vgpr_laneOff hR hv hd hl
+        have hval : ∀ l < 32, Buf.bvalid t R V 0 l = true := fun l hl => by
+          rw [bvalid_eq hnr (hvo l hl).1, decide_eq_true_eq]; omega
+        have hadr : ∀ l < 32, Buf.baddr t R V 0 l = (argPtr ps M s0 k).toNat + 4 * l :=
+          fun l hl => by rw [baddr_eq hbase (hvo l hl).1 (by omega) (by omega)]; omega
+        have hm := bmask_full hval
+        refine ⟨⟨⟨hx, hty, hsw, hoob, fun p l hpl hl _ _ => ?_⟩, fun l hl _ => ?_⟩, ?_⟩
+        · rw [hadr p (by omega), hadr l hl]
+          omega
+        · refine accessOk_sub hBk (d := 4 * l) ?_ (by omega)
+          rw [BitVec.toNat_ofNat, hadr l hl, Nat.mod_eq_of_lt (by omega)]
+        · refine ⟨?_, fun j => ?_, fun r e' he l hl => ?_, (fun h => by cases h), fun p' e' he => ?_⟩
+          · rw [TI.wave, execOf_post' n plainW_nil, hR.exec]
+          · rw [TI.wave, readCell_issuePost_eq _ _ _ (by simp) (by simp), cellAfter_nil]
+            exact hR.sg j
+          · rw [TI.wave, readCell_issuePost_eq _ _ _ (by simp) (by simp), cellAfter_nil]
+            exact hR.vg r e' he l hl
+          · simp only [Option.some.injEq, Prod.mk.injEq] at he
+            obtain ⟨rfl, rfl⟩ := he
+            refine ⟨Buf.baddr t R V 0, laneByte t S, fun l hl => hadr l hl, fun l hl j hj => ?_, ?_⟩
+            · simp only [laneByte, Nat.div_eq_of_lt hj, Nat.mod_eq_of_lt hj, Nat.add_zero,
+                hR.vg S e hS l hl, dwordByte]
+            · simp only [TI.mem, hm, ← hB.exec32]
+      · cases h
     · cases h
 
 /-! ## The run -/

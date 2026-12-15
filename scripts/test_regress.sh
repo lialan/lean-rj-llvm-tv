@@ -424,6 +424,92 @@ elif [ "${RJTV_REGRESS_NO_PROOF:-0}" != 1 ]; then
   fail class_mutants "no pinned llvm-mc (scripts/llvm-mc.pin; RJTV_LLVM_MC or LLVM_BIN)"
 fi
 
+# 6d. Buffer resources (docs/support.md): mutants of the buffer fixtures. kernel.s: a wrong
+# immediate offset, an SGPR offset, a wrong descriptor register or kernarg offset, the lane's
+# VGPR offset replaced, idxen, a store at another offset or through the other resource, a load
+# from the other resource; input.ll: a wrong voffset constant, store or load soffset; the
+# contract: a changed descriptor field (num_records, stride, swizzle, OOB_SELECT, size, kind) or
+# no descriptor. A mutant is never VERIFIED: UNKNOWN (2) or INVALID INPUT (3), before Lean. The
+# unmodified bufslsr_i32 (lanes 28 to 31 read out of range: 0) from its code object: VERIFIED.
+if python3 -I scripts/asm_words.py --asm "$fill/kernel.s" --kernel fill_i32 >/dev/null 2>&1; then
+for k in bufld_i32 bufcopy_i32 bufslsr_i32; do
+  "$rjtv" contract --source "fixtures/$k/input.ll" --kernel "$k" >"$tmp/m/$k.json" 2>/dev/null ||
+    fail "contract_$k" "rjtv contract failed"
+done
+python3 - "$tmp/m" <<'EOF3'
+import json, sys
+d = sys.argv[1]
+def mut(k, name, old, new, file="kernel.s"):
+    src = open(f"fixtures/{k}/{file}").read()
+    assert src.count(old) == 1, (k, name, old)
+    ext = "s" if file == "kernel.s" else "ll"
+    open(f"{d}/{name}.{ext}", "w").write(src.replace(old, new, 1))
+L = "buffer_load_b32 v1, v1, s[4:7], null offen offset:16"
+mut("bufslsr_i32", "buf_off20", L, "buffer_load_b32 v1, v1, s[4:7], null offen offset:20")
+mut("bufslsr_i32", "buf_off0", L, "buffer_load_b32 v1, v1, s[4:7], null offen")
+mut("bufslsr_i32", "buf_soff_s0", L, "buffer_load_b32 v1, v1, s[4:7], s0 offen offset:16")
+mut("bufslsr_i32", "buf_rsrc_karg", L, "buffer_load_b32 v1, v1, s[0:3], null offen offset:16")
+mut("bufslsr_i32", "buf_rsrc_off", "s_load_b128 s[4:7], s[0:1], 0x10 nv",
+    "s_load_b128 s[4:7], s[0:1], 0x0 nv")
+mut("bufslsr_i32", "buf_vaddr_lane", L, "buffer_load_b32 v1, v0, s[4:7], null offen offset:16")
+mut("bufslsr_i32", "buf_idxen", L, "buffer_load_b32 v1, v1, s[4:7], null idxen offset:16")
+S = "buffer_store_b32 v1, v0, s[4:7], null offen"
+mut("bufcopy_i32", "bufst_off4", S, S + " offset:4")
+mut("bufcopy_i32", "bufst_src", S, "buffer_store_b32 v1, v0, s[8:11], null offen")
+mut("bufcopy_i32", "bufld_dst", "buffer_load_b32 v1, v0, s[8:11], null offen",
+    "buffer_load_b32 v1, v0, s[4:7], null offen")
+mut("bufslsr_i32", "src_buf_off20", "add nuw nsw i32 %off, 16", "add nuw nsw i32 %off, 20",
+    "input.ll")
+mut("bufcopy_i32", "src_bufst_soff4", "i32 %r, ptr addrspace(8) %dst, i32 %off, i32 0, i32 0)",
+    "i32 %r, ptr addrspace(8) %dst, i32 %off, i32 4, i32 0)", "input.ll")
+mut("bufld_i32", "src_buf_soff16", "(ptr addrspace(8) %rsrc, i32 %off, i32 0, i32 0)",
+    "(ptr addrspace(8) %rsrc, i32 %off, i32 16, i32 0)", "input.ll")
+base = json.load(open(f"{d}/bufslsr_i32.json"))
+def con(name, f):
+    j = json.loads(json.dumps(base))
+    f([a for a in j["args"] if a["kind"] == "buffer_resource"][0])
+    json.dump(j, open(f"{d}/{name}.json", "w"))
+con("con_nr64", lambda a: a["descriptor"].__setitem__("num_records", 64))
+con("con_nr0", lambda a: a["descriptor"].__setitem__("num_records", 0))
+con("con_stride4", lambda a: a["descriptor"].__setitem__("stride", 4))
+con("con_swz", lambda a: a["descriptor"].__setitem__("swizzle", True))
+con("con_oob1", lambda a: a["descriptor"].__setitem__("oob_select", 1))
+con("con_nodesc", lambda a: a.pop("descriptor"))
+con("con_size64", lambda a: a.__setitem__("size_bytes", 64))
+con("con_kind_global", lambda a: (a.pop("descriptor"), a.__setitem__("kind", "global_buffer")))
+EOF3
+for m in buf_off20 buf_off0 buf_soff_s0 buf_rsrc_karg buf_rsrc_off buf_vaddr_lane buf_idxen; do
+  prove_case "$m" "$tmp/m/$m.s" fixtures/bufslsr_i32/input.ll bufslsr_i32 "$tmp/m/bufslsr_i32.json" 2
+done
+for m in bufst_off4 bufst_src bufld_dst; do
+  prove_case "$m" "$tmp/m/$m.s" fixtures/bufcopy_i32/input.ll bufcopy_i32 "$tmp/m/bufcopy_i32.json" 2
+done
+for mk in src_buf_off20:bufslsr_i32 src_bufst_soff4:bufcopy_i32 src_buf_soff16:bufld_i32; do
+  m="${mk%%:*}" k="${mk##*:}"
+  "$rjtv" contract --source "$tmp/m/$m.ll" --kernel "$k" >"$tmp/m/$m.json" 2>/dev/null ||
+    cp "$tmp/m/$k.json" "$tmp/m/$m.json"
+  prove_case "$m" "fixtures/$k/kernel.s" "$tmp/m/$m.ll" "$k" "$tmp/m/$m.json" 2
+done
+for mw in con_nr64:2 con_nr0:3 con_stride4:2 con_swz:2 con_oob1:2 con_nodesc:3 con_size64:2 \
+    con_kind_global:2; do
+  m="${mw%%:*}"
+  prove_case "$m" fixtures/bufslsr_i32/kernel.s fixtures/bufslsr_i32/input.ll bufslsr_i32 \
+    "$tmp/m/$m.json" "${mw##*:}"
+done
+if [ "${RJTV_REGRESS_NO_PROOF:-0}" != 1 ]; then
+  # Level 1 (checked-sync); the default profile checked-async is UNKNOWN for a buffer kernel.
+  if "$rjtv" prove --source fixtures/bufslsr_i32/input.ll --target fixtures/bufslsr_i32/kernel.hsaco \
+      --kernel bufslsr_i32 --contract "$tmp/m/bufslsr_i32.json" --out "$tmp/prove_bufslsr_hsaco" \
+      --profile checked-sync >"$tmp/prove_bufslsr_hsaco.log" 2>&1; then
+    echo "ok   rjtv_prove_bufslsr_hsaco: $(head -n 1 "$tmp/prove_bufslsr_hsaco.log")"
+  else
+    fail rjtv_prove_bufslsr_hsaco "not VERIFIED: $(head -n 1 "$tmp/prove_bufslsr_hsaco.log")"
+  fi
+fi
+elif [ "${RJTV_REGRESS_NO_PROOF:-0}" != 1 ]; then
+  fail buffer_mutants "no pinned llvm-mc (scripts/llvm-mc.pin; RJTV_LLVM_MC or LLVM_BIN)"
+fi
+
 # 7. Replay every counterexample with --input.
 for m in "${cex_cases[@]}"; do
   replay_case "$m"

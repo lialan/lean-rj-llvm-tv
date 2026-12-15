@@ -103,7 +103,8 @@ theorem ew_body_reach (hrel : ∀ k, inp.releases k = []) {ps : List Param}
     (hex : ∀ l < 32, (execOf s0).getLsbD l = true)
     (hload : AccessOk L ⟨.read, kernAddr s0, r.kargRead⟩)
     (hin : ∀ k ∈ r.loads, AccessOk L ⟨.read, argPtr ps M s0 k, 128⟩)
-    (hout : AccessOk L ⟨.write, argPtr ps M s0 r.out, 128⟩) :
+    (hout : AccessOk L ⟨.write, argPtr ps M s0 r.out, 128⟩)
+    (hx32 : execOf s0 = 0xFFFFFFFF#64) (hvs : VSharpOk ps M s0) :
     ∃ u w Mt, Reach ((mregion b body.size Pr).sys (mmachine cfg Table.forms5 inp))
         ((mregion b body.size Pr).exitTest (mmachine cfg Table.forms5 inp)) st (.exit u) ∧
       MInv inp b body {} L u w Mt ∧
@@ -116,7 +117,7 @@ theorem ew_body_reach (hrel : ∀ k, inp.releases k = []) {ps : List Param}
     ⟨by rw [hkm]; exact hload, fun p hp => hin p (hld ▸ hp), fun p e he => by
       rw [hout', Option.some.injEq, Prod.mk.injEq] at he
       obtain ⟨rfl, -⟩ := he
-      exact hout⟩
+      exact hout, hx32, hvs⟩
   obtain ⟨hT, hR⟩ := run_sound (L := L) hex r.prog hA (rel_init ps M hv) hB
   have hroom : (({} : WaitCounters).kmcnt.toNat < 30 ∧ ({} : WaitCounters).lgkmcnt.toNat < 62 ∧
       ({} : WaitCounters).vmcnt.toNat < 63 ∧ ({} : WaitCounters).vscnt.toNat < 63) := by decide
@@ -189,7 +190,8 @@ accepts (`r`), placed between the prologue and the end of `fill_i32`: from a sta
 kernel entry `b` that meets the run invariant of the prologue (wave `s` with the inputs' clocks,
 bytes `M`, counters `w0` all zero, layout `L`), with the body and end code loaded at their bases,
 `v0[l] = l` and EXEC holding lanes 0-31, the `r.kargRead` kernarg bytes readable, 128 readable
-bytes at each pointer `r.loads` names and 128 writable bytes at the output pointer, the machine
+bytes at each pointer `r.loads` names and 128 writable bytes at the output pointer, the full wave32
+EXEC and the V# of each buffer resource parameter of the contract's shape (`VSharpOk`), the machine
 run with no exit test halts in `v`, its only finished outcome, and
 
 * byte `j < 4` of each slot `l < 32` at `argPtr ps M s r.out + 4 l` is byte `j` (little-endian)
@@ -207,7 +209,8 @@ theorem ew_kernel_ids (hrel : ∀ k, inp.releases k = []) {ps : List Param}
     (htgt : tgtAnalyze ps body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog)
     (hload : AccessOk L ⟨.read, kernAddr s, r.kargRead⟩)
     (hin : ∀ k ∈ r.loads, AccessOk L ⟨.read, argPtr ps M s k, 128⟩)
-    (hout : AccessOk L ⟨.write, argPtr ps M s r.out, 128⟩) :
+    (hout : AccessOk L ⟨.write, argPtr ps M s r.out, 128⟩)
+    (hx32 : execOf s = 0xFFFFFFFF#64) (hvs : VSharpOk ps M s) :
     ∃ v, Reach (mstep cfg Table.forms5 inp) noExit st (.halt v) ∧
       (∀ o, Reach (mstep cfg Table.forms5 inp) noExit st o → o.Done → o = .halt v) ∧
       (∀ l < 32, ∀ j < 4,
@@ -229,6 +232,9 @@ theorem ew_kernel_ids (hrel : ∀ k, inp.releases k = []) {ps : List Param}
     fun k hk => by rw [argPtr_prologueWave]; exact hin k hk
   have hout' : AccessOk L ⟨.write, argPtr ps M (prologueWave s) r.out, 128⟩ := by
     rw [argPtr_prologueWave]; exact hout
+  have hx32' : execOf (prologueWave s) = 0xFFFFFFFF#64 := by rw [execOf_prologueWave]; exact hx32
+  have hvs' : VSharpOk ps M (prologueWave s) := by
+    simp only [VSharpOk, kernAddr_prologueWave]; exact hvs
   -- a code byte is not an output byte
   have hcode : ∀ x, L.isCode x = true →
       x < (argPtr ps M s r.out).toNat ∨ (argPtr ps M s r.out).toNat + 128 ≤ x := by
@@ -244,7 +250,7 @@ theorem ew_kernel_ids (hrel : ∀ k, inp.releases k = []) {ps : List Param}
   obtain ⟨t, u, v, hJt, hu, hrun, hvm, huniq⟩ :=
     ew_kernel_reach hrel Pr Pb Pe hJ hpc hlb fun t hJt => by
       obtain ⟨u, w, Mt, hu, hJu, -, hframe⟩ := ew_body_reach hrel htgt (hfacts _) Pb hJt hpc' hv'
-        hex' hload' hin' hout'
+        hex' hload' hin' hout' hx32' hvs'
       refine ⟨u, hu, endPre_of_minv hJu rfl (loaded_of_code_bytes hle ?_ ?_)⟩
       · rw [hJu.layout, hJ.layout]
       · intro x hx
@@ -252,7 +258,7 @@ theorem ew_kernel_ids (hrel : ∀ k, inp.releases k = []) {ps : List Param}
         rw [hJu.mem, hframe x (by rw [argPtr_prologueWave]; exact hcode x hx), hJ.mem]
   -- the body's exit is the one `ew_body_reach` describes
   obtain ⟨u', w, Mt, hu', hJu', hbytes, hframe⟩ := ew_body_reach hrel htgt (hfacts _) Pb hJt hpc'
-    hv' hex' hload' hin' hout'
+    hv' hex' hload' hin' hout' hx32' hvs'
   have he : Outcome.exit u = Outcome.exit u' := Reach.det hu hu' trivial trivial
   injection he with he
   subst he
@@ -278,6 +284,7 @@ def EWKernel (ps : List Param) (body : Array (BitVec 32)) (r : TgtResult) : Prop
     AccessOk L ⟨.read, kernAddr s, r.kargRead⟩ →
     (∀ k ∈ r.loads, AccessOk L ⟨.read, argPtr ps M s k, 128⟩) →
     AccessOk L ⟨.write, argPtr ps M s r.out, 128⟩ →
+    execOf s = 0xFFFFFFFF#64 → VSharpOk ps M s →
     ∃ v, Reach (mstep cfg Table.forms5 inp) noExit st (.halt v) ∧
       (∀ o, Reach (mstep cfg Table.forms5 inp) noExit st o → o.Done → o = .halt v) ∧
       (∀ l < 32, ∀ j < 4,
@@ -291,7 +298,7 @@ theorem ew_kernel {ps : List Param} {body : Array (BitVec 32)} {r : TgtResult}
     (htgt : tgtAnalyze ps body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog) :
     EWKernel ps body r :=
   by
-  intro _ hrel _ _ _ _ _ _ Pr Pb Pe hJ hpc hlb hle hw0 hv hex hload hin hout
-  exact ew_kernel_ids hrel Pr Pb Pe hJ hpc hlb hle hw0 hv hex htgt hfacts hload hin hout
+  intro _ hrel _ _ _ _ _ _ Pr Pb Pe hJ hpc hlb hle hw0 hv hex hload hin hout hx32 hvs
+  exact ew_kernel_ids hrel Pr Pb Pe hJ hpc hlb hle hw0 hv hex htgt hfacts hload hin hout hx32 hvs
 
 end RjLLVM.Gen.Target

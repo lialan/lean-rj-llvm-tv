@@ -68,6 +68,8 @@ def TI.keys (pb : Nat) : TI → WaveState cfg → List LogKey
     transferKeys pb .read (sA S (off : Int) (Operand.readLoc s)).toNat (4 * cnt)
   | .lload _ _ S V, s => laneKeys pb .read (execOf s) (laneAddrs s S V 4 0) 4
   | .lstore _ S V _, s => laneKeys pb .write (execOf s) (laneAddrs s S V 4 0) (4 * 1)
+  | .bload _ _ V R c, s => laneKeys pb .read (Buf.bmask s R V c) (Buf.baddr s R V c) 4
+  | .bstore _ V R _ c, s => laneKeys pb .write (Buf.bmask s R V c) (Buf.baddr s R V c) 4
   | _, _ => []
 
 /-- **The log keys of the run of a list** from the wave and bytes `x`, in order. -/
@@ -116,6 +118,18 @@ theorem minv_ti_log (hrel : ∀ k, inp.releases k = []) {b : BitVec 64}
     exact ⟨hF.lt, u, h1, h2, post_pc b _ n hpc, h3⟩
   | lstore n S V R =>
     obtain ⟨u, h1, h2, h3⟩ := minv_lstore_log hrel hroom.2.2.2 hI hpre.1 hpre.2 hJ hpc
+    obtain ⟨F, hF, -⟩ := hI
+    exact ⟨hF.lt, u, h1, h2, post_pc b _ n hpc, h3⟩
+  | bload n D V R c =>
+    obtain ⟨hb, ha⟩ := hpre
+    obtain ⟨u, h1, h2, h3⟩ := Buf.minv_bload_log hrel hroom.2.2.1 hI hb.exec hb.ty hb.sw hb.oob
+      hb.asc ha hJ hpc
+    obtain ⟨F, hF, -⟩ := hI
+    exact ⟨hF.lt, u, h1, h2, post_pc b _ n hpc, h3⟩
+  | bstore n V R S c =>
+    obtain ⟨hb, ha⟩ := hpre
+    obtain ⟨u, h1, h2, h3⟩ := Buf.minv_bstore_log hrel hroom.2.2.2 hI hb.exec hb.ty hb.sw hb.oob
+      hb.asc ha hJ hpc
     obtain ⟨F, hF, -⟩ := hI
     exact ⟨hF.lt, u, h1, h2, post_pc b _ n hpc, h3⟩
 
@@ -190,7 +204,8 @@ theorem ew_body_reach_log (hrel : ∀ k, inp.releases k = []) {ps : List Param}
     (hex : ∀ l < 32, (execOf s0).getLsbD l = true)
     (hload : AccessOk L ⟨.read, kernAddr s0, r.kargRead⟩)
     (hin : ∀ k ∈ r.loads, AccessOk L ⟨.read, argPtr ps M s0 k, 128⟩)
-    (hout : AccessOk L ⟨.write, argPtr ps M s0 r.out, 128⟩) :
+    (hout : AccessOk L ⟨.write, argPtr ps M s0 r.out, 128⟩)
+    (hx32 : execOf s0 = 0xFFFFFFFF#64) (hvs : VSharpOk ps M s0) :
     ∃ u w Mt, Reach ((mregion b body.size Pr).sys (mmachine cfg Table.forms5 inp))
         ((mregion b body.size Pr).exitTest (mmachine cfg Table.forms5 inp)) st (.exit u) ∧
       MInv inp b body {} L u w Mt ∧
@@ -202,7 +217,7 @@ theorem ew_body_reach_log (hrel : ∀ k, inp.releases k = []) {ps : List Param}
     ⟨by rw [hkm]; exact hload, fun p hp => hin p (hld ▸ hp), fun p e he => by
       rw [hout', Option.some.injEq, Prod.mk.injEq] at he
       obtain ⟨rfl, -⟩ := he
-      exact hout⟩
+      exact hout, hx32, hvs⟩
   obtain ⟨hT, hR⟩ := run_sound (L := L) hex r.prog hA (rel_init ps M hv) hB
   have hroom : (({} : WaitCounters).kmcnt.toNat < 30 ∧ ({} : WaitCounters).lgkmcnt.toNat < 62 ∧
       ({} : WaitCounters).vmcnt.toNat < 63 ∧ ({} : WaitCounters).vscnt.toNat < 63) := by decide
@@ -230,7 +245,8 @@ theorem ew_kernel_ids_log (hrel : ∀ k, inp.releases k = []) {ps : List Param}
     (htgt : tgtAnalyze ps body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog)
     (hload : AccessOk L ⟨.read, kernAddr s, r.kargRead⟩)
     (hin : ∀ k ∈ r.loads, AccessOk L ⟨.read, argPtr ps M s k, 128⟩)
-    (hout : AccessOk L ⟨.write, argPtr ps M s r.out, 128⟩) :
+    (hout : AccessOk L ⟨.write, argPtr ps M s r.out, 128⟩)
+    (hx32 : execOf s = 0xFFFFFFFF#64) (hvs : VSharpOk ps M s) :
     ∃ v, Reach (mstep cfg Table.forms5 inp) noExit st (.halt v) ∧
       LogExt st.cu.mem.vm v.cu.mem.vm (progKeys L.pageBytes r.prog (prologueWave s, M)) := by
   have hw : w0 = {} := waitCounters_eq_of_empty hw0
@@ -246,6 +262,9 @@ theorem ew_kernel_ids_log (hrel : ∀ k, inp.releases k = []) {ps : List Param}
     fun k hk => by rw [argPtr_prologueWave]; exact hin k hk
   have hout' : AccessOk L ⟨.write, argPtr ps M (prologueWave s) r.out, 128⟩ := by
     rw [argPtr_prologueWave]; exact hout
+  have hx32' : execOf (prologueWave s) = 0xFFFFFFFF#64 := by rw [execOf_prologueWave]; exact hx32
+  have hvs' : VSharpOk ps M (prologueWave s) := by
+    simp only [VSharpOk, kernAddr_prologueWave]; exact hvs
   have hcode : ∀ x, L.isCode x = true →
       x < (argPtr ps M s r.out).toNat ∨ (argPtr ps M s r.out).toNat + 128 ≤ x := by
     intro x hx
@@ -267,7 +286,7 @@ theorem ew_kernel_ids_log (hrel : ∀ k, inp.releases k = []) {ps : List Param}
   have hJ' := hJt _ _ hlb
   -- the body
   obtain ⟨u, w, Mt, hu, hJu, hframe, hlu⟩ :=
-    ew_body_reach_log hrel htgt (hfacts _) Pb hJ' hpc' hv' hex' hload' hin' hout'
+    ew_body_reach_log hrel htgt (hfacts _) Pb hJ' hpc' hv' hex' hload' hin' hout' hx32' hvs'
   have hE : EndPre (ewEndBase b body) u := by
     refine endPre_of_minv hJu rfl (loaded_of_code_bytes hle ?_ ?_)
     · rw [hJu.layout, hJ.layout]
@@ -345,6 +364,32 @@ theorem keys_cover (pb : Nat) : ∀ (P : List TI) (x : WaveState cfg × Bytes) (
         rcases m3 with ⟨h1, -, -⟩ | ⟨-, -, h⟩
         · exact .inl ⟨h1, rfl⟩
         · exact absurd rfl h
+      | bload n D V R c =>
+        obtain ⟨m1, -, m3, m4⟩ := RjIsa.Logic.Cdna5.Lift.mem_laneKeys (by decide) h
+        refine ⟨m1, fun j hj => ?_⟩
+        obtain ⟨l, hl, h1, h2⟩ := m4 j hj
+        obtain ⟨hl32, hv⟩ := Buf.mem_lanesOf_bmask.1 hl
+        have ha : (BitVec.ofNat 64 (Buf.baddr s R V c l)).toNat = Buf.baddr s R V c l := by
+          rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (Buf.baddr_lt s R V c l)]
+        refine ⟨⟨.read, BitVec.ofNat 64 (Buf.baddr s R V c l), 4⟩,
+          List.mem_append_left _ (List.mem_map.2 ⟨l, List.mem_filter.2
+            ⟨List.mem_range.2 hl32, hv⟩, rfl⟩), by dsimp only; omega, by dsimp only; omega, ?_⟩
+        rcases m3 with ⟨-, -, h⟩ | ⟨h1, h2, -⟩
+        · cases h
+        · exact .inr ⟨h1, h2, rfl⟩
+      | bstore n V R S c =>
+        obtain ⟨m1, -, m3, m4⟩ := RjIsa.Logic.Cdna5.Lift.mem_laneKeys (by decide) h
+        refine ⟨m1, fun j hj => ?_⟩
+        obtain ⟨l, hl, h1, h2⟩ := m4 j hj
+        obtain ⟨hl32, hv⟩ := Buf.mem_lanesOf_bmask.1 hl
+        have ha : (BitVec.ofNat 64 (Buf.baddr s R V c l)).toNat = Buf.baddr s R V c l := by
+          rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (Buf.baddr_lt s R V c l)]
+        refine ⟨⟨.write, BitVec.ofNat 64 (Buf.baddr s R V c l), 4⟩,
+          List.mem_append_left _ (List.mem_map.2 ⟨l, List.mem_filter.2
+            ⟨List.mem_range.2 hl32, hv⟩, rfl⟩), by dsimp only; omega, by dsimp only; omega, ?_⟩
+        rcases m3 with ⟨h1, -, -⟩ | ⟨-, -, h⟩
+        · exact .inl ⟨h1, rfl⟩
+        · exact absurd rfl h
       | wait | nop | smov | vmov | vbin | vtern => simp [TI.keys] at h
     · obtain ⟨m1, m2⟩ := keys_cover pb P _ k h
       refine ⟨m1, fun j hj => ?_⟩
@@ -415,7 +460,7 @@ theorem ew_tgt_log_entry {r : TgtResult}
     (fun l hl => by rw [s0E_exec hE]; revert l; decide) htgt hfacts
     (abiEntry_kargAcc hE inp hkr)
     (fun k hk => hacc (hloads k hk).1 .read (.inl rfl))
-    (by rw [hout]; exact hacc hptr .write (.inr rfl))
+    (by rw [hout]; exact hacc hptr .write (.inr rfl)) (s0E_exec hE inp) (s0E_vsharp hc hE inp)
 
 /-- **Every entry the machine logs is permitted** (plan §1 item 5, §2 A2), from the entry. For
 a body that the target analysis accepts (`r`), with the output of the source (`hout`) and loads

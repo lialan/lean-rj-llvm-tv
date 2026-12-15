@@ -53,6 +53,14 @@ def accOf (Γ : Ctx) : SInstr → List Access
     match look Γ q with
     | some (.slot k) => [⟨k, .write⟩]
     | _ => []
+  | .bload _ _ r _ _ _ _ =>
+    match look Γ r with
+    | some (.rsrc k) => [⟨k, .read⟩]
+    | _ => []
+  | .bstore _ _ _ r _ _ _ _ =>
+    match look Γ r with
+    | some (.rsrc k) => [⟨k, .write⟩]
+    | _ => []
   | _ => []
 
 /-- The accesses of the instructions, in order, along the abstract run. -/
@@ -173,11 +181,11 @@ theorem srcAccesses_of_analyze {D : Definition} {dl : DataLayout} {sp : EWSpec}
 /-- The abstract registers name pointer parameters only. -/
 def CtxWf (ps : List Param) (Γ : Ctx) : Prop :=
   ∀ r a, look Γ r = some a → match a with
-    | .ptr k | .slot k => isPtrAt ps k = true
+    | .ptr k | .slot k | .rsrc k => isPtrAt ps k = true
     | _ => True
 
 theorem CtxWf.cons {ps : List Param} {Γ : Ctx} (h : CtxWf ps Γ) (r : RawId) (a : AVal)
-    (ha : match a with | .ptr k | .slot k => isPtrAt ps k = true | _ => True) :
+    (ha : match a with | .ptr k | .slot k | .rsrc k => isPtrAt ps k = true | _ => True) :
     CtxWf ps ((r, a) :: Γ) := by
   intro r' a' h'
   simp only [look, List.lookup] at h'
@@ -270,6 +278,24 @@ theorem absStep_wf {ps : List Param} {Γ : Ctx} {st : Stored} {s : SInstr} {Γ' 
       obtain ⟨rfl, -⟩ := h
       exact hΓ
     · cases h
+  | bload dst =>
+    simp only [absStep] at h
+    split at h
+    · split at h
+      · simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, -⟩ := h
+        exact hΓ.cons dst _ trivial
+      · cases h
+    · cases h
+  | bstore =>
+    simp only [absStep] at h
+    split at h
+    · split at h
+      · simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, -⟩ := h
+        exact hΓ
+      · cases h
+    · cases h
 
 theorem accOf_ptr {ps : List Param} {Γ : Ctx} (hΓ : CtxWf ps Γ) (s : SInstr) :
     ∀ a ∈ accOf Γ s, isPtrAt ps a.param = true := by
@@ -284,6 +310,22 @@ theorem accOf_ptr {ps : List Param} {Γ : Ctx} (hΓ : CtxWf ps Γ) (s : SInstr) 
       exact hΓ q _ hq
     · simp at ha
   | store _ _ q =>
+    simp only [accOf] at ha
+    split at ha
+    · rename_i k hq
+      simp only [List.mem_singleton] at ha
+      subst ha
+      exact hΓ q _ hq
+    · simp at ha
+  | bload _ _ q =>
+    simp only [accOf] at ha
+    split at ha
+    · rename_i k hq
+      simp only [List.mem_singleton] at ha
+      subst ha
+      exact hΓ q _ hq
+    · simp at ha
+  | bstore _ _ _ q =>
     simp only [accOf] at ha
     split at ha
     · rename_i k hq
@@ -328,7 +370,9 @@ theorem srcAccesses_ptr {D : Definition} {sp : EWSpec} {accs : List Access}
 /-! ## The write -/
 
 theorem accOf_write_store {Γ : Ctx} {s : SInstr} {a : Access} (ha : a ∈ accOf Γ s)
-    (hw : a.kind = .write) : ∃ iid v q, s = .store iid v q ∧ look Γ q = some (.slot a.param) := by
+    (hw : a.kind = .write) : (∃ iid v q, s = .store iid v q ∧ look Γ q = some (.slot a.param)) ∨
+      ∃ iid fmf v q vo so nr site, s = .bstore iid fmf v q vo so nr site ∧
+        look Γ q = some (.rsrc a.param) := by
   cases s with
   | load _ q _ =>
     simp only [accOf] at ha
@@ -340,7 +384,19 @@ theorem accOf_write_store {Γ : Ctx} {s : SInstr} {a : Access} (ha : a ∈ accOf
     split at ha
     · rename_i k hq
       simp only [List.mem_singleton] at ha; subst ha
-      exact ⟨iid, v, q, rfl, hq⟩
+      exact .inl ⟨iid, v, q, rfl, hq⟩
+    · simp at ha
+  | bload _ _ q =>
+    simp only [accOf] at ha
+    split at ha
+    · simp only [List.mem_singleton] at ha; subst ha; cases hw
+    · simp at ha
+  | bstore iid fmf v q vo so nr site =>
+    simp only [accOf] at ha
+    split at ha
+    · rename_i k hq
+      simp only [List.mem_singleton] at ha; subst ha
+      exact .inr ⟨iid, fmf, v, q, vo, so, nr, site, rfl, hq⟩
     · simp at ha
   | _ => simp [accOf] at ha
 
@@ -363,17 +419,30 @@ theorem absAccs_write : ∀ (ss : List SInstr) (Γ : Ctx) (st : Stored) (accs : 
         subst h
         intro a ha hw
         rcases List.mem_append.1 ha with ha | ha
-        · obtain ⟨iid, v, q, rfl, hq⟩ := accOf_write_store ha hw
-          simp only [absStep, hq] at hs
-          split at hs
-          · rename_i k e hq' hv
-            simp only [Option.some.injEq, Prod.mk.injEq] at hs
-            obtain ⟨rfl, rfl⟩ := hs
-            have := absRun_some' ss _ (k, e) _ hr
-            simp only [Option.some.injEq] at this
-            cases hq'
-            rw [this]
-          · cases hs
+        · rcases accOf_write_store ha hw with ⟨iid, v, q, rfl, hq⟩ |
+            ⟨iid, fmf, v, q, vo, so, nr, site, rfl, hq⟩
+          · simp only [absStep, hq] at hs
+            split at hs
+            · rename_i k e hq' hv
+              simp only [Option.some.injEq, Prod.mk.injEq] at hs
+              obtain ⟨rfl, rfl⟩ := hs
+              have := absRun_some' ss _ (k, e) _ hr
+              simp only [Option.some.injEq] at this
+              cases hq'
+              rw [this]
+            · cases hs
+          · simp only [absStep, hq] at hs
+            split at hs
+            · rename_i k e ev es hq' hv hvo hso
+              split at hs
+              · simp only [Option.some.injEq, Prod.mk.injEq] at hs
+                obtain ⟨rfl, rfl⟩ := hs
+                have := absRun_some' ss _ (k, e) _ hr
+                simp only [Option.some.injEq] at this
+                cases hq'
+                rw [this]
+              · cases hs
+            · cases hs
         · exact absAccs_write ss Γ' st' rest r ht hr a ha hw
     · cases h
 where
@@ -408,6 +477,8 @@ where
               · cases hs
             · cases hs
           | store => simp [absStep] at hs
+          | bload => simp [absStep] at hs
+          | bstore => simp [absStep] at hs
           | mm _ _ _ _ _ _ _ | abs _ _ _ _ _ _ | gepc _ _ _ | pf _ _ _ _ _ _ _ =>
             simp only [absStep] at hs
             split at hs <;> first

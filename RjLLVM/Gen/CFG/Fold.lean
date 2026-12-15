@@ -37,6 +37,7 @@ def _root_.RjLLVM.Gen.LExpr.argsAll (f : Nat → Bool) : LExpr → Bool
   | .buf _ | .lane | .const _ => true
   | .ac _ a b | .sub a b | .shlv a b | .lshrv a b | .ashrv a b => a.argsAll f && b.argsAll f
   | .not a | .shl a _ | .lshr a _ | .ashr a _ => a.argsAll f
+  | .bld _ _ => false
 
 /-- Every argument leaf of the condition has `f i`. -/
 def BExpr.argsAll (f : Nat → Bool) : BExpr → Bool
@@ -57,26 +58,28 @@ structure EnvAgree (f : Nat → Bool) (ρ ρ' : Env) : Prop where
   buf : ρ.buf = ρ'.buf
   lane : ρ.lane = ρ'.lane
   arg : ∀ i, f i = true → ρ.arg i = ρ'.arg i
+  bword : ρ.bword = ρ'.bword
 
 theorem EnvAgree.refl (f : Nat → Bool) (ρ : Env) : EnvAgree f ρ ρ :=
-  ⟨rfl, rfl, fun _ _ => rfl⟩
+  ⟨rfl, rfl, fun _ _ => rfl, rfl⟩
 
 theorem EnvAgree.symm {f : Nat → Bool} {ρ ρ' : Env} (h : EnvAgree f ρ ρ') : EnvAgree f ρ' ρ :=
-  ⟨h.buf.symm, h.lane.symm, fun i hi => (h.arg i hi).symm⟩
+  ⟨h.buf.symm, h.lane.symm, fun i hi => (h.arg i hi).symm, h.bword.symm⟩
 
 theorem EnvAgree.trans {f : Nat → Bool} {ρ ρ' ρ'' : Env} (h1 : EnvAgree f ρ ρ')
     (h2 : EnvAgree f ρ' ρ'') : EnvAgree f ρ ρ'' :=
-  ⟨h1.buf.trans h2.buf, h1.lane.trans h2.lane, fun i hi => (h1.arg i hi).trans (h2.arg i hi)⟩
+  ⟨h1.buf.trans h2.buf, h1.lane.trans h2.lane, fun i hi => (h1.arg i hi).trans (h2.arg i hi),
+    h1.bword.trans h2.bword⟩
 
 theorem EnvAgree.mono {f g : Nat → Bool} {ρ ρ' : Env} (h : EnvAgree g ρ ρ')
     (hfg : ∀ i, f i = true → g i = true) : EnvAgree f ρ ρ' :=
-  ⟨h.buf, h.lane, fun i hi => h.arg i (hfg i hi)⟩
+  ⟨h.buf, h.lane, fun i hi => h.arg i (hfg i hi), h.bword⟩
 
 theorem EnvAgree.setArg {f : Nat → Bool} (ρ : Env) {i : Nat} (hi : f i = false) (v : BitVec 32) :
     EnvAgree f ρ (ρ.setArg i v) :=
   ⟨rfl, rfl, fun k hk => by
     have : k ≠ i := by rintro rfl; rw [hi] at hk; cases hk
-    simp [Env.setArg, this]⟩
+    simp [Env.setArg, this], rfl⟩
 
 theorem _root_.RjLLVM.Gen.LExpr.eval_agree {f : Nat → Bool} {ρ ρ' : Env} (h : EnvAgree f ρ ρ') :
     ∀ {e : LExpr}, e.argsAll f = true → e.eval ρ = e.eval ρ'
@@ -84,6 +87,7 @@ theorem _root_.RjLLVM.Gen.LExpr.eval_agree {f : Nat → Bool} {ρ ρ' : Env} (h 
   | .arg i, hf => h.arg i hf
   | .lane, _ => h.lane
   | .const _, _ => rfl
+  | .bld _ _, hf => by simp [LExpr.argsAll] at hf
   | .ac _ a b, hf | .sub a b, hf | .shlv a b, hf | .lshrv a b, hf | .ashrv a b, hf => by
     simp only [LExpr.argsAll, Bool.and_eq_true] at hf
     simp only [LExpr.eval, LExpr.eval_agree h hf.1, LExpr.eval_agree h hf.2]
@@ -139,6 +143,7 @@ def _root_.RjLLVM.Gen.LExpr.subst : LExpr → Nat → LExpr → LExpr
   | .buf b, _, _ => .buf b
   | .lane, _, _ => .lane
   | .const v, _, _ => .const v
+  | .bld k c, _, _ => .bld k c
   | .ac o a b, i, r => .ac o (a.subst i r) (b.subst i r)
   | .sub a b, i, r => .sub (a.subst i r) (b.subst i r)
   | .shlv a b, i, r => .shlv (a.subst i r) (b.subst i r)
@@ -156,7 +161,7 @@ theorem _root_.RjLLVM.Gen.LExpr.eval_subst (ρ : Env) (i : Nat) (r : LExpr) :
     split
     · rename_i h; subst h; simp [LExpr.eval, Env.setArg]
     · rename_i h; simp [LExpr.eval, Env.setArg, h]
-  | .buf _ | .lane | .const _ => rfl
+  | .buf _ | .lane | .const _ | .bld _ _ => rfl
   | .ac _ a b | .sub a b | .shlv a b | .lshrv a b | .ashrv a b => by
     simp only [LExpr.subst, LExpr.eval, LExpr.eval_subst ρ i r a, LExpr.eval_subst ρ i r b]
   | .not a | .shl a _ | .lshr a _ | .ashr a _ => by

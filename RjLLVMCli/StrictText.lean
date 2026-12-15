@@ -35,6 +35,7 @@ def ArgDesc.toLean (a : ArgDesc) : String :=
   let kind := match a.kind with
     | .ptr => ".ptr"
     | .i32 => ".i32"
+    | .rsrc => ".rsrc"
   let acc := match a.access with
     | some p => s!"some {permLean p}"
     | none => "none"
@@ -60,11 +61,18 @@ def contractDescOf (cj : Json) : Except String ContractDesc := do
         | .error _ => throw s!"buffer {name} has no access field"
       let some p := RjLLVM.Gen.Source.Perm.ofString? acc | throw s!"buffer {name}: unknown access {acc}"
       pure ({ kind := .ptr, access := some p } : ArgDesc)
+    | .ok "buffer_resource" =>
+      let acc ← match a.getObjValAs? String "access" with
+        | .ok s => pure s
+        | .error _ => throw s!"buffer resource {name} has no access field"
+      let some p := RjLLVM.Gen.Source.Perm.ofString? acc |
+        throw s!"buffer resource {name}: unknown access {acc}"
+      pure ({ kind := .rsrc, access := some p } : ArgDesc)
     | .ok "scalar" =>
       match a.getObjValAs? String "type" with
       | .ok "i32" => pure ({ kind := .i32, access := none } : ArgDesc)
       | _ => throw s!"scalar {name} is not an i32"
-    | _ => throw s!"argument {name} is not a global_buffer or a scalar"
+    | _ => throw s!"argument {name} is not a global_buffer, a buffer_resource or a scalar"
   let pre ← preOf cj
   return { kernel, args := items, pre }
 

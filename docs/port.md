@@ -10,8 +10,11 @@ commits, oldest first:
 | `d9575b7` | compatibility | proofs, tactic scripts and renamed core APIs; no statement changes |
 | `e48adaa` | semantics | `SemanticsConfig.workItemId?` and `llvm.amdgcn.workitem.id.{x,y,z}` |
 | `ba95e59` | semantics | the work-item intrinsics take no arguments and return `i32`; an ID outside `[0, 1024)` is a static error |
+| `4950c7c` | semantics | the prefetch intrinsics (`llvm.prefetch.p1`, `llvm.amdgcn.global.prefetch`, `llvm.amdgcn.s.prefetch.data.p1`) as hints without effect (`evalPrefetch`) |
+| `67c0bad` | semantics | `llvm.amdgcn.raw.ptr.buffer.load.i32` and `.store.i32` behind `SemanticsConfig.amdgpuBuffers` (default off); cherry-pick of `a4efe04` |
 
-The pinned revision is the last one (see `lake-manifest.json`).
+The commits after `ba95e59` are on branch `vendor/lean-nano-llvm-fork`. The pinned revision is
+the last one (see `lake-manifest.json`).
 
 ## Compatibility commit
 

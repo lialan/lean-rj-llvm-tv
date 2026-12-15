@@ -187,12 +187,33 @@ frees nothing, does not synchronise, unwind or call back"
 allows that"
     else .unknown s!"the function attribute {a} of {name}"
 
+/-- A function attribute of the declaration of a raw buffer intrinsic `name`
+(`llvm.amdgcn.raw.ptr.buffer.load.i32` or `.store.i32`): the semantics' intrinsic halts, does not
+synchronise, free, unwind or call back, and reads (load) or writes (store) only the buffer of its
+resource operand (`amdgpuBufferLoad`, `amdgpuBufferStore`). -/
+def classifyBufFn (name a : String) : Decision :=
+  let isLoad := name == "llvm.amdgcn.raw.ptr.buffer.load.i32"
+  match a with
+  | "mustprogress" | "willreturn" | "nofree" | "nosync" | "nounwind" | "nocallback" =>
+    .accept .modelled [] s!"{name} halts and does not free, synchronise, unwind or call back (the \
+semantics' buffer intrinsic is one memory access)"
+  | "memory(argmem: read)" =>
+    if isLoad then .accept .modelled [] s!"{name} reads only the buffer of its resource operand"
+    else .unknown s!"the function attribute {a} of {name}"
+  | "memory(argmem: write)" =>
+    if isLoad then .unknown s!"the function attribute {a} of {name}"
+    else .accept .modelled [] s!"{name} writes only the buffer of its resource operand"
+  | _ => .unknown s!"the function attribute {a} of {name}"
+
 /-- A function attribute of the declaration of the intrinsic `name` (`llvm.{s,u}{min,max}.i32`,
 `llvm.abs.i32`): a fact about the intrinsic, which the semantics evaluates as a pure function of
 its operands. `nocreateundeforpoison` holds for the minimum and maximum (defined operands give a
 defined result), not for `llvm.abs.i32` (`is_int_min_poison`). -/
 def classifyLibFn (name a : String) : Decision :=
   if isPfName name then classifyPfFn name a else
+  if name == "llvm.amdgcn.raw.ptr.buffer.load.i32" || name == "llvm.amdgcn.raw.ptr.buffer.store.i32" then
+    classifyBufFn name a
+  else
   match a with
   | "mustprogress" | "willreturn" | "nofree" | "nosync" | "nounwind" | "norecurse"
   | "nocallback" | "speculatable" =>
@@ -207,7 +228,9 @@ evaluates it as a pure function of its operands)"
     else .unknown s!"the function attribute {a} of {name}"
 
 /-- A parameter attribute of the declaration of the intrinsic `name`: `immarg` on the `i1`
-operand of `llvm.abs.i32` (the source analysis takes the operand as a constant, `SInstr.abs`). -/
+operand of `llvm.abs.i32` (the source analysis takes the operand as a constant, `SInstr.abs`);
+on a raw buffer intrinsic, `immarg` on the `aux` operand (the analysis takes it as the constant
+0), and `readonly` (load), `writeonly` (store) or `captures(none)` on the resource operand. -/
 def classifyLibParam (name : String) (k : Nat) (a : String) : Decision :=
   if a == "immarg" && name == "llvm.abs.i32" && k == 1 then
     .accept .modelled [] "the analysis takes the is_int_min_poison operand as a constant"
@@ -217,6 +240,22 @@ def classifyLibParam (name : String) (k : Nat) (a : String) : Decision :=
   else if isPfName name && k ≠ 0 && (a == "immarg" || a.startsWith "range(") then
     .accept .modelled [] s!"{name} has no effect for every operand value (evalPrefetch), poison \
 included"
+  else if name == "llvm.amdgcn.raw.ptr.buffer.load.i32" then
+    match k, a with
+    | 3, "immarg" => .accept .modelled [] "the analysis takes the aux operand as the constant 0"
+    | 0, "readonly" => .accept .modelled [] "the semantics' buffer load only reads through the \
+resource"
+    | 0, "captures(none)" => .accept .modelled [] "the semantics' buffer load does not keep the \
+resource"
+    | _, _ => .unknown s!"the attribute {a} of parameter {k} of {name}"
+  else if name == "llvm.amdgcn.raw.ptr.buffer.store.i32" then
+    match k, a with
+    | 4, "immarg" => .accept .modelled [] "the analysis takes the aux operand as the constant 0"
+    | 1, "writeonly" => .accept .modelled [] "the semantics' buffer store only writes through the \
+resource"
+    | 1, "captures(none)" => .accept .modelled [] "the semantics' buffer store does not keep the \
+resource"
+    | _, _ => .unknown s!"the attribute {a} of parameter {k} of {name}"
   else .unknown s!"the attribute {a} of parameter {k} of {name}"
 
 /-- A function attribute that describes what the kernel does and that the class has. -/

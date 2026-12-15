@@ -31,7 +31,8 @@ structure CFSpec where
   deriving DecidableEq, Repr
 
 /-- A well-formed specification: `out` is a pointer parameter, `val` is well formed. -/
-def CFSpec.wf (sp : CFSpec) : Bool := isPtrAt sp.params sp.out && sp.val.wf sp.params
+def CFSpec.wf (sp : CFSpec) : Bool :=
+  isPtrAt sp.params sp.out && (sp.val.wf sp.params && sp.params.all (!·.isRsrc))
 
 /-- The launch data of the specification (the value is not used: `.const 0`). -/
 def CFSpec.toEW (sp : CFSpec) : EWSpec := ⟨sp.params, sp.out, .const 0⟩

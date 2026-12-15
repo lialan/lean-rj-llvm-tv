@@ -79,7 +79,7 @@ def outPtr (B : BitVec 64) : RegisterValue :=
 
 /-- The launch environment of work-item `i`. -/
 def laneCfg (i : Nat) : SemanticsConfig :=
-  { SemanticsConfig.modern with workItemId? := some (i, 0, 0) }
+  { SemanticsConfig.modern with workItemId? := some (i, 0, 0), amdgpuBuffers := true }
 
 /-- Work-item `i`'s call of `@fill_i32`. -/
 def laneCall (i : Nat) (B : BitVec 64) (v : BitVec 32) (bs : Array MemByte) : Config :=

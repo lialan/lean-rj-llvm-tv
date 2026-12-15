@@ -13,6 +13,12 @@ elementwise kernel (`RjLLVM.Gen.EWSpec`) proves its theorem for: gfx1250, Wave32
 overlapping the code object, the kernarg segment or another buffer; arbitrary initial contents;
 arbitrary scalars; no other writer, no volatile, atomic, barrier or LDS access.
 
+A buffer resource parameter (`ptr addrspace(8)`, `kind: buffer_resource`) is such a buffer seen
+through its V#: the `descriptor` field gives the V# the launch writes in the kernarg segment
+(`RjLLVM.Gen.rsrcVal`): the gfx1250 layout, base the buffer's address (below `2^57`),
+`num_records = 128`, stride 0, no swizzle, `OOB_SELECT` 0, type 0. A raw buffer access out of
+range reads 0 and drops the store.
+
 A buffer's `access` says what the kernel does with it: `write` (the output, not read), `read`,
 `read_write` (the output, also read) or `unused`. It is the permission
 `RjLLVM.Gen.Source.canonPerm accs k` of the kernel's actual accesses `accs`
@@ -47,6 +53,13 @@ def ewContractJson (kernel : String) (names : List String) (sp : EWSpec)
         ("size_bytes", (128 : Nat)), ("align", (4 : Nat)), ("non_null", true),
         ("no_overlap", Json.arr #["code_object", "kernarg"]), ("initial_contents", "arbitrary")]
     | .i32 => Json.mkObj [("name", n), ("kind", "scalar"), ("type", "i32"), ("value", "arbitrary")]
+    | .rsrc => Json.mkObj [("name", n), ("kind", "buffer_resource"), ("access", bufAccess accs k),
+        ("size_bytes", (128 : Nat)), ("align", (4 : Nat)), ("non_null", true),
+        ("no_overlap", Json.arr #["code_object", "kernarg"]), ("initial_contents", "arbitrary"),
+        ("descriptor", Json.mkObj [("layout", "gfx1250"), ("base", "the buffer's address, below 2^57"),
+          ("num_records", (128 : Nat)), ("stride", (0 : Nat)), ("swizzle", false),
+          ("oob_select", (0 : Nat)), ("type", (0 : Nat)),
+          ("out_of_range", "load returns 0, store is dropped")])]
   let ptrs := (sp.params.zip names).filterMap fun (p, n) => if p.isPtr then some (Json.str n) else none
   Json.mkObj (([
     ("kernel", kernel),

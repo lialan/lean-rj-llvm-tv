@@ -80,6 +80,8 @@ def TI.toLean : TI → String
     s!"(.vtern {VTern.toLean op} {n} {D} {SrcK.toLean a} {SrcK.toLean b} {SrcK.toLean c})"
   | .lload n D S V => s!"(.lload {n} {D} {S} {V})"
   | .lstore n S V R => s!"(.lstore {n} {S} {V} {R})"
+  | .bload n D V R c => s!"(.bload {n} {D} {V} {R} {c})"
+  | .bstore n V R S c => s!"(.bstore {n} {V} {R} {S} {c})"
 
 def natListLean (xs : List Nat) : String := "[" ++ ", ".intercalate (xs.map toString) ++ "]"
 
@@ -141,6 +143,18 @@ def hasStrictTemplate : Profile → Bool
 /-- The index of the first body instruction in the effect list of the kernel text `ewText body`:
 the common prologue has four instructions (`RjLLVM.Refinement.AsyncExamples`). -/
 def asyncK0 : Nat := 4
+
+/-- The body has a raw buffer instruction (`buffer_load_b32`, `buffer_store_b32`). -/
+def hasBufOp (P : List TI) : Bool := P.any fun
+  | .bload .. | .bstore .. => true
+  | _ => false
+
+/-- Why level 2 is not claimed for a body with a raw buffer instruction. -/
+def bufAsyncWhy : String :=
+  "profile checked-async: the body has a raw buffer instruction (buffer_load_b32 or \
+buffer_store_b32, classes 1393 and 1399); the timing table has no row for them, because the \
+asynchronous model of lean-rj-isa (RjIsa.Logic.Cdna5.AsyncOps) has no buffer operation and no \
+schedule theorem for one: level 2 is not claimed for buffer kernels (docs/timing.md)"
 
 /-- The kernel text of a body: `RjLLVM.Gen.ewText` (the common prologue, the body, `s_endpgm`),
 without the import of the launch theorems. A different text only makes the check in the
@@ -345,7 +359,7 @@ def generate (root dir : System.FilePath) (kernel : String) (p : Profile := .leg
 class; its certificate (StrictAsm) is on the assembly path only: use --asm or --target"))
   let gen := dir / "gen"
   if ← gen.pathExists then IO.FS.removeDirAll gen
-  let params := ",".intercalate (sp.params.map fun | .ptr => "ptr" | .i32 => "i32")
+  let params := ",".intercalate (sp.params.map fun | .ptr => "ptr" | .i32 => "i32" | .rsrc => "rsrc")
   let script ← IO.FS.realPath (root / "scripts" / "gen_ew_launch.py")
   let py := (← IO.getEnv "RJTV_PYTHON").getD "python3"
   let pyArgs : Array String :=
@@ -369,6 +383,8 @@ class; its certificate (StrictAsm) is on the assembly path only: use --asm or --
 the output parameter {sp.out}; the access proof of EWCheckedSync needs every loaded parameter to \
 be a buffer other than the output"))
   -- `ew_checked_async`: the timing check of the kernel text (`asyncOkB`, PR 06).
+  if p == .checkedAsync && hasBufOp r.prog then
+    return .error (.unknown (.openObligation bufAsyncWhy))
   if p == .checkedAsync && !RjLLVM.Timing.Async.asyncOkB (ewTextOf body) asyncK0 r.prog then
     return .error (.unknown (.openObligation "profile checked-async: timing check: asyncOkB of \
 the kernel text fails (the waits, the scoreboard or the decoded body; docs/timing.md)"))

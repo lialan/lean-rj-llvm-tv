@@ -102,7 +102,7 @@ theorem base_stepE {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : Nat
     {s : SInstr} {cs : List CInstr} {Γ Γ' : Ctx} {Δ : Conds} {stored stored' : Stored}
     {st : MachineState} {fr : CallFrame} {cur : BlockId} {term : Terminator}
     (hs : absStep Γ stored s = some (Γ', stored'))
-    (hfresh : freshIn Δ (sdst s) = true)
+    (hfresh : freshS Δ s = true)
     (hobl : ∀ o ∈ oblOf Γ s, o.holds (laneEnv bufs args l) = true)
     (hout : ∀ k e, stored' = some (k, e) → k = sp.out)
     (hS : CStE D dl l.val st fr cur term (.base s :: cs) (memAtL L bufs args w l stored))
@@ -117,8 +117,11 @@ theorem base_stepE {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : Nat
   have hphi' : fr.defn.phisChoiceFree = true := by rw [hS.defn]; exact hphi
   have hc : fr.remainingCode = s.enc :: cs.map CInstr.enc := hS.code
   have hfr : ∀ d, sdst s = some d → Δ.lookup d = none := by
-    intro d hd; rw [hd] at hfresh; simpa [freshIn] using hfresh
+    intro d hd; simp only [freshS, Bool.and_eq_true] at hfresh; rw [hd] at hfresh
+    simpa [freshIn] using hfresh.2
   cases s with
+  | bload => simp [freshS, SInstr.isBuf] at hfresh
+  | bstore => simp [freshS, SInstr.isBuf] at hfresh
   | wid dst fmf nr site =>
     simp only [absStep, Option.some.injEq, Prod.mk.injEq] at hs
     obtain ⟨rfl, rfl⟩ := hs
@@ -340,6 +343,7 @@ theorem base_stepE {D : Definition} {dl : DataLayout} {sp : EWSpec} {bases : Nat
           | poff k ln c => exact ⟨_, _, rfl, rfl⟩
           | val _ => cases hq
           | idx => cases hq
+          | rsrc _ => cases hq
       have hgq := hΓ.get q _ ha
       rw [hQ] at hgq
       let ev : Opnd → BitVec 32 := fun x =>
@@ -488,7 +492,7 @@ theorem concI_agree {ι : Nat → Nat} {f : Nat → Bool} {ρ ρ' : Env} (h : En
     (bases : Nat → BitVec 64) (l : Nat) : ∀ {a : AVal}, a.argsAll f = true →
       concI ι ρ bases l a = concI ι ρ' bases l a
   | .val e, hf => by simp only [concI, LExpr.eval_agree h hf]
-  | .idx, _ | .ptr _, _ | .slot _, _ | .poff _ _ _, _ => rfl
+  | .idx, _ | .ptr _, _ | .slot _, _ | .poff _ _ _, _ | .rsrc _, _ => rfl
 
 /-- `CtxOk.agree` for `CtxOkI`. -/
 theorem CtxOkI.agree {ι : Nat → Nat} {ps : List Param} {ρ ρ' : Env} {bases : Nat → BitVec 64}
@@ -998,6 +1002,7 @@ theorem cf_entryE {D : Definition} {dl : DataLayout} {sp : EWSpec} {argTys : Lis
     (hA : Analyzed D dl sp) (hty : D.prototype.type = .function .void argTys false)
     (hbl : D.blocks = blk :: rest) (hps : paramsOf argTys = some sp.params)
     (hcs : decodeAllC blk.code = some cs) (hlen : D.args.length = sp.params.length)
+    (hn8 : sp.params.all (!·.isRsrc) = true)
     {bases : Nat → BitVec 64} (L : Layout sp bases) (hB : SrcBases sp bases)
     {fns : AssocMap FunctionId Definition} {decls : AssocMap FunctionId Declaration}
     (henv : envAllow fns decls = true)
@@ -1006,6 +1011,17 @@ theorem cf_entryE {D : Definition} {dl : DataLayout} {sp : EWSpec} {argTys : Lis
       CStE D dl l.val st fr blk.id blk.terminator.2 cs (memL L bufs b) ∧
       CtxOkI L.ι sp.params (laneEnv bufs args l) bases l.val (initCtx 0 D.args sp.params [])
         fr.registers := by
+  have h8 : ∀ k, isRsrcAt sp.params k = true →
+      (D.prototype.argAttrs.getD k []).all attrOk8 = true := by
+    intro k hk
+    exfalso
+    unfold isRsrcAt at hk
+    cases hg : sp.params[k]? with
+    | none => rw [hg] at hk; cases hk
+    | some p =>
+      rw [hg] at hk
+      have := List.all_eq_true.1 hn8 p (List.mem_of_getElem? hg)
+      simp at hk this; rw [hk] at this; cases this
   have hfine : ∀ k, isPtrAt sp.params k = true →
       ArgFine dl (memL L bufs b) (.ptr 1 (.value (basePtr (L.ι k) (bases k)))) := by
     intro k hk
@@ -1017,7 +1033,7 @@ theorem cf_entryE {D : Definition} {dl : DataLayout} {sp : EWSpec} {argTys : Lis
       simp [Pointer.isNull, basePtr, DataLayout.getNullPtrValue, hn, h0]
     · simp [MemoryState.isInaccessible, L.inacc]
   obtain ⟨regs, hgo, hctx⟩ := bind_goI L.ι dl (memL L bufs b) D.prototype.argAttrs hA.attrs
-    sp.params bases bufs args l hfine argTys 0 D.args ∅ [] (by simpa using hps)
+    sp.params bases bufs args l hfine h8 argTys 0 D.args ∅ [] (by simpa using hps)
     (by simpa using hlen) (CtxOkI.nil _ _ _ _ _ _)
   simp only [List.drop_zero] at hgo hctx
   have hlt := paramsOf_length hps
@@ -1062,7 +1078,7 @@ theorem cf_lane_detHaltsE {D : Definition} {dl : DataLayout} {sp : CFSpec}
   obtain ⟨hA, argTys, blk, cs, hS⟩ := cf_analyzed h
   obtain ⟨rest, hbl⟩ := hS.blocks
   obtain ⟨st, fr, hc, hL, hctx⟩ :=
-    cf_entryE hA hS.type hbl hS.params hS.code hS.len L hB henv bufs args (bufOf w) l
+    cf_entryE hA hS.type hbl hS.params hS.code hS.len (by have := hS.wf; simp only [CFSpec.wf, Bool.and_eq_true] at this; exact this.2.2) L hB henv bufs args (bufOf w) l
   have hwf : Config.WellFormed (.running st) := by
     show MemoryState.WellFormed st.memory
     rw [hL.mem]

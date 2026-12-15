@@ -298,6 +298,7 @@ for k in $cov; do
   cp "$tmp/m_contract_$k.log" "$tmp/$k.json"
 done
 cfk="ifelse_i32 select_i32 uniform_i32 sum4_i32 sum_n_i32 prod_n_i32"
+bufk="bufld_i32 bufcopy_i32 bufslsr_i32 bufld_i32_gisel bufcopy_i32_gisel bufslsr_i32_gisel"
 for k in $cfk; do
   python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])) == json.load(open(sys.argv[2])) else 1)' \
     "$tmp/$k.json" "contracts/$k.json" ||
@@ -365,6 +366,22 @@ if [ "$have_mc" = 1 ]; then
     { echo "FAIL m_gen_add_nsw_i32: not obl_async_of_checks"; fails=$((fails + 1)); }
   grep -q "cf_sync_of_checks" "$tmp/mg_select_i32_checked-sync/gen/RjTV/Gen/Strict.lean" ||
     { echo "FAIL m_gen_select_i32: not cf_sync_of_checks"; fails=$((fails + 1)); }
+  # Buffer resources (`ptr addrspace(8)`, raw buffer intrinsics, buffer_load_b32 and
+  # buffer_store_b32; docs/support.md): the contract has the V# descriptor; level 1 is generated,
+  # level 2 is UNKNOWN (no timing row for the buffer instructions) before any Lean run.
+  for k in $bufk; do
+    expect "m_contract_$k" 0 - - contract --source "fixtures/$k/input.ll" --kernel "$k"
+    cp "$tmp/m_contract_$k.log" "$tmp/$k.json"
+    python3 -c 'import json,sys; a=[x for x in json.load(open(sys.argv[1]))["args"] if x["kind"]=="buffer_resource"]; d=a[0]["descriptor"]; sys.exit(0 if a and d["num_records"]==128 and d["stride"]==0 and d["swizzle"] is False and d["oob_select"]==0 else 1)' "$tmp/$k.json" ||
+      { echo "FAIL m_contract_$k: no buffer resource with the V# descriptor"; fails=$((fails + 1)); }
+    expect "m_gen_${k}_checked-sync" 0 - - gen --source "fixtures/$k/input.ll" \
+      --asm "fixtures/$k/kernel.s" --kernel "$k" --out "$tmp/mg_${k}_checked-sync" --profile checked-sync
+    expect "m_buf_async_$k" 2 openObligation "$tmp/m_buf_async_$k" prove \
+      --source "fixtures/$k/input.ll" --asm "fixtures/$k/kernel.s" --kernel "$k" \
+      --contract "$tmp/$k.json" --out "$tmp/m_buf_async_$k" --profile checked-async
+    grep -q "raw buffer instruction" "$tmp/m_buf_async_$k.log" ||
+      { echo "FAIL m_buf_async_$k: the reason is not the buffer instruction"; fails=$((fails + 1)); }
+  done
 fi
 
 # The cases below run Lean on the certificate modules: the registry modules must be built
@@ -529,6 +546,13 @@ if [ "${RJTV_TEST_NO_PROOF:-0}" != 1 ]; then
         --asm "fixtures/$k/kernel.s" --kernel "$k" --contract "$tmp/$k.json" \
         --out "$tmp/n_${k}_$p" --profile "$p"
     done
+  done
+  # Buffer resources at level 1: VERIFIED (the GlobalISel fixtures have the same text; one of
+  # them is proved). About 80 seconds and 6 GB each.
+  for k in bufld_i32 bufcopy_i32 bufslsr_i32 bufslsr_i32_gisel; do
+    expect "n_${k}_checked-sync" 0 - "$tmp/n_${k}_checked-sync" prove \
+      --source "fixtures/$k/input.ll" --asm "fixtures/$k/kernel.s" --kernel "$k" \
+      --contract "$tmp/$k.json" --out "$tmp/n_${k}_checked-sync" --profile checked-sync
   done
   # result.json names the class and the obligations; the claim text states them.
   python3 - "$tmp/n_add_nsw_i32_checked-sync/result.json" <<'EOF2' ||

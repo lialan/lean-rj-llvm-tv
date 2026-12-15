@@ -12,6 +12,7 @@
 #   FROM_FIXTURE: take input.raw.ll from fixtures/FROM_FIXTURE instead of running opt on
 #     source.ll (for a second llc configuration of the same IR).
 # Tools: LLVM_BIN (default $HOME/llvm-project/build/bin), LLD (default /opt/rocm/llvm/bin/ld.lld).
+# LLC_FLAGS: more llc flags, for example -global-isel=1 (default none).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 dir=$1
@@ -20,6 +21,7 @@ from=${3:-}
 bin=${LLVM_BIN:-$HOME/llvm-project/build/bin}
 lld=${LLD:-/opt/rocm/llvm/bin/ld.lld}
 tgt=(-mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -mattr=+wavefrontsize32)
+read -r -a llcx <<< "${LLC_FLAGS:-}"
 cd "$dir"
 if [ -n "$from" ]; then
   cp "../$from/input.raw.ll" input.raw.ll
@@ -31,8 +33,8 @@ else
   optcmd="$bin/opt ${tgt[*]} -O3 -S source.ll -o input.raw.ll"
 fi
 python3 "$here/strip_abi_hints.py" input.raw.ll input.ll 2> strip.log
-"$bin/llc" "${tgt[@]}" -O$lvl input.ll -o kernel.s
-"$bin/llc" "${tgt[@]}" -O$lvl -filetype=obj input.ll -o kernel.o
+"$bin/llc" "${tgt[@]}" -O$lvl ${llcx[@]+"${llcx[@]}"} input.ll -o kernel.s
+"$bin/llc" "${tgt[@]}" -O$lvl ${llcx[@]+"${llcx[@]}"} -filetype=obj input.ll -o kernel.o
 "$lld" -shared kernel.o -o kernel.hsaco
 "$bin/llvm-objdump" -d --mcpu=gfx1250 kernel.hsaco > kernel.dis
 # The revision the binaries were built from (not the checkout's current HEAD).
@@ -48,8 +50,8 @@ rev=$(sed -n 's/^#define LLVM_REVISION R"(\(.*\))"$/\1/p' "$vcs" 2>/dev/null || 
   echo "  $optcmd"
   echo "  python3 scripts/strip_abi_hints.py input.raw.ll input.ll"
   sed 's/^/    /' strip.log
-  echo "  $bin/llc ${tgt[*]} -O$lvl input.ll -o kernel.s"
-  echo "  $bin/llc ${tgt[*]} -O$lvl -filetype=obj input.ll -o kernel.o"
+  echo "  $bin/llc ${tgt[*]} -O$lvl${LLC_FLAGS:+ $LLC_FLAGS} input.ll -o kernel.s"
+  echo "  $bin/llc ${tgt[*]} -O$lvl${LLC_FLAGS:+ $LLC_FLAGS} -filetype=obj input.ll -o kernel.o"
   echo "  $lld -shared kernel.o -o kernel.hsaco"
   echo "sha256:"
   sha256sum $( [ -f source.ll ] && echo source.ll ) input.raw.ll input.ll kernel.o kernel.hsaco | sed 's/^/  /'

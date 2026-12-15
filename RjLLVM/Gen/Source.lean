@@ -60,7 +60,7 @@ theorem lane_detHaltsX {D : Definition} {dl : DataLayout} {sp : EWSpec} {obls : 
     exact memOf_wf hB hout _
   rw [hc]
   exact run_detHalts (args := args) hA.phi hA.nr (retType_void hS.1) (DlFacts.of hA.dl) hB hw ss _
-    none st fr hS.2.2.2.2.2 (fun o ho => hobl l o (hobls ▸ ho)) hL hctx hwf
+    none st fr hS.2.2.2.2.2.1 hS.2.2.2.2.2.2.1 (fun o ho => hobl l o (hobls ▸ ho)) hL hctx hwf
 
 /-- **One work-item** (`lane_detHaltsX` without obligations). -/
 theorem lane_detHalts {D : Definition} {dl : DataLayout} {sp : EWSpec}

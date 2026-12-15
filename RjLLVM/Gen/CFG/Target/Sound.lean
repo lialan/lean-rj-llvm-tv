@@ -726,6 +726,7 @@ theorem stepTI_le {ps : List Param} {i : TI} {A A' : CState} (h : A.stepTI ps i 
         exact ⟨Nat.le_refl _, fun _ h => h, fun x hx => by rw [ho] at hx; cases hx⟩
       · cases h
     · cases h
+  | bload | bstore => simp [CState.stepTI] at h
 
 theorem step_le {ps : List Param} {A A' : CState} {k : Nat} {P : List CI} {i : CI}
     (h : A.step ps k P i = some A') : CLe A A' := by
@@ -851,6 +852,7 @@ theorem stepTI_sound {i : TI} {A A' : CState} {t : WaveState cfg} {Mt : Bytes}
     (h : A.stepTI ps i = some A') (hR : CRel ps M s0 E A t Mt) (hB : CBnd ps L M s0 A') :
     i.Pre {} L t ∧ CRel ps M s0 E A' (i.wave t Mt) (i.mem t Mt) := by
   cases i with
+  | bload | bstore => simp [CState.stepTI] at h
   | sload cls n D cnt S off =>
     simp only [CState.stepTI] at h
     split at h
@@ -1077,7 +1079,7 @@ theorem stepTI_off {i : TI} {A A' : CState} {t : WaveState cfg} {Mt : Bytes}
         exact ⟨crel_loads (crel_setV_off hR hoff _ _) _, rfl⟩
       · cases h
     · cases h
-  | sload | smov | lstore => simp [CI.inert] at hi
+  | sload | smov | lstore | bload | bstore => simp [CI.inert] at hi
 
 /-- **The items a taken branch skips** leave the wave as the abstract state after them describes
 it, when no lane's EXEC condition holds. -/

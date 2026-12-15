@@ -231,14 +231,15 @@ structure ClassAsyncEvidence (D : Definition) (dl : DataLayout) (sp : EWSpec) (C
 /-- A condition reads only its leaves. -/
 theorem bexpr_eval_congr {ps : List Param} {ρ ρ' : RjLLVM.Gen.Env}
     (hb : ∀ k, isPtrAt ps k = true → ρ.buf k = ρ'.buf k)
-    (ha : ∀ i, isI32At ps i = true → ρ.arg i = ρ'.arg i) (hl : ρ.lane = ρ'.lane) :
+    (ha : ∀ i, isI32At ps i = true → ρ.arg i = ρ'.arg i) (hl : ρ.lane = ρ'.lane)
+    (hw : ∀ k, isRsrcAt ps k = true → ∀ j < 32, ρ.bword k j = ρ'.bword k j) :
     ∀ c : BExpr, c.wf ps = true → c.eval ρ = c.eval ρ' := by
   intro c
   induction c with
   | tt | ff => exact fun _ => rfl
   | cmp p a b =>
     intro h; simp only [BExpr.wf, Bool.and_eq_true] at h
-    simp only [BExpr.eval, LExpr.eval_congr hb ha hl a h.1, LExpr.eval_congr hb ha hl b h.2]
+    simp only [BExpr.eval, LExpr.eval_congr hb ha hl hw a h.1, LExpr.eval_congr hb ha hl hw b h.2]
   | not a ih => intro h; simp only [BExpr.wf] at h; simp only [BExpr.eval, ih h]
   | and a b iha ihb | or a b iha ihb | xor a b iha ihb =>
     intro h; simp only [BExpr.wf, Bool.and_eq_true] at h
@@ -255,6 +256,7 @@ theorem lexpr_eval_congrIn {ps : List Param} {bnd : List Nat} {ρ ρ' : RjLLVM.G
   | arg i => exact fun h => ha i h
   | lane => exact fun _ => hl
   | const _ => exact fun _ => rfl
+  | bld => exact fun h => by simp [LExpr.wfIn] at h
   | ac o a b iha ihb =>
     intro h; simp only [LExpr.wfIn, Bool.and_eq_true] at h
     simp only [LExpr.eval, iha h.1, ihb h.2]
@@ -502,18 +504,20 @@ theorem ClassEvidence.of_cf_checks {sp : CFSpec} {r : CTgtResult}
     (hE : EntryOnC (cfC sp) (ewText body) sp.toEW eb init) :
     ClassEvidence D dl sp.toEW (cfC sp) (LaneIn.ok sp.toEW) init := by
   have hwf' : isPtrAt sp.params sp.out = true ∧ sp.val.wf sp.params = true := by
-    simpa [CFSpec.wf] using hwf
+    simp only [CFSpec.wf, Bool.and_eq_true] at hwf; exact ⟨hwf.1, hwf.2.1⟩
   have hptr : isPtrAt sp.toEW.params sp.toEW.out = true := hwf'.1
   have hsat : ∃ i, cfC sp i := ⟨⟨satBases, fun _ _ => 0, fun _ => 0⟩, satBases_ok hlen⟩
   have hseq : ∀ i, cfC sp i → ∀ order : List Nat, order.Perm (List.range 32) →
       SeqRun D dl sp.toEW i.ptrs i.bufs i.args order (bufOf (i.bufs sp.toEW.out))
         (bufOf (cfOW sp i)) :=
     fun i hi order hp => RjLLVM.Gen.CFG.cf_kernel_source hsrc (srcBases_of hi) i.bufs i.args order hp
-  have hk : KernelV sp.toEW.params body r.kargRead r.loads r.out (fun ρ => r.val.eval ρ) :=
-    RjLLVM.Gen.CFG.Target.cf_kernel htgt hfacts
+  have hk : KernelV sp.toEW.params body r.kargRead r.loads r.out (fun ρ => r.val.eval ρ) := by
+    intro _ hrel _ _ _ _ _ _ Pr Pb Pe hJ hpc hlb hle hw0 hv hex hload hin hout _ _
+    exact RjLLVM.Gen.CFG.Target.cf_kernel htgt hfacts hrel Pr Pb Pe hJ hpc hlb hle hw0 hv hex hload
+      hin hout
   have h : TV3AtW D dl sp.toEW (cfC sp) (cfOW sp) init :=
     tv3AtW_of (fun _ hi => hi) hseq hk hout hptr hkr (fun k hk => (hloads k hk).1)
-      (fun i _ l ρ hb ha hl => by
+      (fun i _ l ρ hb ha hl _ => by
         show r.val.eval ρ = sp.val.eval (laneEnv i.bufs i.args l)
         rw [← RjLLVM.Gen.CFG.eval_eq_of_joinF hjoin]
         exact cexpr_eval_congr (ps := sp.params) (ρ := ρ) (ρ' := laneEnv i.bufs i.args l) hb ha hl
@@ -562,11 +566,11 @@ theorem oblTV3AtW {sp : EWSpec} {obls : List Obl} {r : TgtResult}
     (fun i hi order hp => ew_kernel_sourceX hsrc (srcBases_of hi.1) i.bufs i.args hi.2 order hp)
     (EWKernel.toV (ew_kernel htgt hfacts)) hout hwf'.1 hkr
       (fun k hk => (hloads k hk).1)
-      (fun i _ l ρ hb ha hl => by
+      (fun i _ l ρ hb ha hl hw => by
         show r.expr.eval ρ = sp.expr.eval (laneEnv i.bufs i.args l)
         rw [← eval_eq_of_rnormE_eq hjoin]
         exact LExpr.eval_congr (ps := sp.params) (ρ := ρ) (ρ' := laneEnv i.bufs i.args l) hb ha hl
-          sp.expr hwf'.2) hE
+          (fun k hk j hj => by rw [hw k hk j hj]; simp only [laneEnv, dif_pos hj]) sp.expr hwf'.2) hE
 
 /-- **The level-1 evidence of the class with obligations** from the checks of `ew_seq_tv`, and
 the per-instruction access trace. -/
@@ -592,11 +596,11 @@ theorem oblEvidence_of_checks {sp : EWSpec} {obls : List Obl} {r : TgtResult}
   have h : TV3AtW D dl sp (oblC sp obls) (oblOW sp) init :=
     tv3AtW_of (fun _ hi => hi.1) hseq (EWKernel.toV (ew_kernel htgt hfacts)) hout hptr hkr
       (fun k hk => (hloads k hk).1)
-      (fun i _ l ρ hb ha hl => by
+      (fun i _ l ρ hb ha hl hw => by
         show r.expr.eval ρ = sp.expr.eval (laneEnv i.bufs i.args l)
         rw [← eval_eq_of_rnormE_eq hjoin]
         exact LExpr.eval_congr (ps := sp.params) (ρ := ρ) (ρ' := laneEnv i.bufs i.args l) hb ha hl
-          sp.expr hwf'.2) hE
+          (fun k hk j hj => by rw [hw k hk j hj]; simp only [laneEnv, dif_pos hj]) sp.expr hwf'.2) hE
   have hlog : ∀ i, oblC sp obls i → ∀ inp : Inputs, NoExternalReleases inp →
       ∀ v, Reach (mstep cfg Table.forms5 inp) noExit (init i) (.halt v) →
         ∃ es : List RjIsa.Mem.Access,

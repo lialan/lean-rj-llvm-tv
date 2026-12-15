@@ -90,7 +90,7 @@ def libOk (fns : AssocMap FunctionId Definition) (decls : AssocMap FunctionId De
 def libNames : List FunctionId :=
   [.name MM.smin.name, .name MM.smax.name, .name MM.umin.name, .name MM.umax.name, absName,
    .name "llvm.prefetch.p1", .name "llvm.amdgcn.global.prefetch",
-   .name "llvm.amdgcn.s.prefetch.data.p1"]
+   .name "llvm.amdgcn.s.prefetch.data.p1", bloadName, bstoreName]
 
 /-- The function tables of the full module: the intrinsics of `libNames` are the semantics'
 intrinsics (`libOk`); no definition of the work-item intrinsic, and a declaration of it that
@@ -104,10 +104,14 @@ def envOk (fns : AssocMap FunctionId Definition) (decls : AssocMap FunctionId De
       | some d => widDeclOk d
       | none => false)
 
+/-- The names of the raw buffer intrinsics (`SInstr.bload`, `SInstr.bstore`), as text. -/
+def bufTexts : List String :=
+  ["llvm.amdgcn.raw.ptr.buffer.load.i32", "llvm.amdgcn.raw.ptr.buffer.store.i32"]
+
 /-- The names of `libNames`, as text. -/
 def libTexts : List String :=
   [MM.smin.name, MM.smax.name, MM.umin.name, MM.umax.name, "llvm.abs.i32", "llvm.prefetch.p1",
-   "llvm.amdgcn.global.prefetch", "llvm.amdgcn.s.prefetch.data.p1"]
+   "llvm.amdgcn.global.prefetch", "llvm.amdgcn.s.prefetch.data.p1"] ++ bufTexts
 
 /-- The prefetch intrinsics of `libTexts` (`pfArity`). -/
 def isPfText (name : String) : Bool :=
@@ -122,21 +126,34 @@ def libSig (name : String) : Option (String × List String × LlvmRetType × Lis
     some ("void", ["ptr addrspace(1)", "i32", "i32", "i32"], .void, [.ptr 1, .int 32, .int 32, .int 32])
   else if isPfText name then
     some ("void", ["ptr addrspace(1)", "i32"], .void, [.ptr 1, .int 32])
+  else if name == "llvm.amdgcn.raw.ptr.buffer.load.i32" then
+    some ("i32", ["ptr addrspace(8)", "i32", "i32", "i32"], .ret (.int 32),
+      [.ptr 8, .int 32, .int 32, .int 32])
+  else if name == "llvm.amdgcn.raw.ptr.buffer.store.i32" then
+    some ("void", ["i32", "ptr addrspace(8)", "i32", "i32", "i32"], .void,
+      [.int 32, .ptr 8, .int 32, .int 32, .int 32])
   else if libTexts.contains name then
     some ("i32", ["i32", "i32"], .ret (.int 32), [.int 32, .int 32])
   else none
 
+/-- The parameter attributes that the parsed declaration of the intrinsic `name` may have: on the
+resource operand of a buffer intrinsic, `readonly` and `captures(none)` (`AttrPolicy` decides each
+attribute as written); none otherwise. -/
+def libArgAttrOk (name : String) (a : ValueAttr) : Bool :=
+  bufTexts.contains name && (a == .readonly || a == .noCapture)
+
 /-- The parsed declaration of the intrinsic `name` of `libTexts`: the intrinsic's type
-(`i32 (i32, i32)`, `i32 (i32, i1)`, or `void (ptr addrspace(1), i32, ...)` for a prefetch), the
-default calling convention, not `nobuiltin` (so `libOk` holds when the module does not define the
-name), no return attribute. No parameter attribute, but for a prefetch (the parser drops
-`immarg`): the semantics runs a prefetch as no effect for every operand value (`evalPrefetch`),
-and a call does not use the parameter attributes of the declaration. -/
+(`i32 (i32, i32)`, `i32 (i32, i1)`, `void (ptr addrspace(1), i32, ...)` for a prefetch, or the
+buffer intrinsic's type), the default calling convention, not `nobuiltin` (so `libOk` holds when
+the module does not define the name), no return attribute. The parameter attributes: any on a
+prefetch (the semantics runs a prefetch as no effect for every operand value, `evalPrefetch`, and
+a call does not use the parameter attributes of the declaration), only those of `libArgAttrOk`
+otherwise (the parser drops `immarg`). -/
 def libDeclOk (name : String) (d : Declaration) : Bool :=
   match libSig name with
   | some (_, _, rt, tys) =>
     d.type == .function rt tys false && !d.isNoBuiltin && d.callingConv == "" &&
-      d.retAttrs.isEmpty && (isPfText name || d.argAttrs.all (·.isEmpty))
+      d.retAttrs.isEmpty && (isPfText name || d.argAttrs.all (·.all (libArgAttrOk name)))
   | none => false
 
 /-! ## The checked module -/
@@ -261,6 +278,7 @@ def conflict? (as : List String) : Option String := Id.run do
 
 def paramOfText : String → Option Gen.Param
   | "ptr addrspace(1)" => some .ptr
+  | "ptr addrspace(8)" => some .rsrc
   | "i32" => some .i32
   | _ => none
 
@@ -361,7 +379,7 @@ the kernel")
   for p in h.params do
     let some pp := paramOfText p.ty |
       throw (.unsupported s!"line {h.line}: parameter {pidx} has the type {p.ty} (the class has \
-ptr addrspace(1) and i32)")
+ptr addrspace(1), ptr addrspace(8) and i32)")
     let (r, o) ← decideAll h.line s!"parameter %{p.name}" (.kernelParam pidx) p.attrs
     recs := recs ++ r; obls := obls ++ o
     params := params ++ [⟨p.name, pp, p.attrs⟩]
@@ -493,7 +511,8 @@ control-flow class cfSrcAnalyze; docs/support.md)")
       unless libDeclOk di.name pd do
         throw (.unsupported s!"line {di.line}: the parsed declaration of @{di.name} is not one \
 the proof covers (libDeclOk: the intrinsic's type, the default calling convention, no nobuiltin, \
-no return attribute, no parameter attribute but on a prefetch)")
+no return attribute, parameter attributes only on a prefetch and on the resource of a \
+buffer intrinsic)")
     pure { di with decl := pd }
   for c in called do
     unless declsP.any (·.name == c) do
@@ -522,12 +541,11 @@ does not allow: undefined behaviour")
         throw (.unsupported s!"@{kernel} calls a function other than @{widText} and the pure \
 intrinsics of the source analysis")
     | .flagClass op f =>
-      let ok := if f == "samesign" then cls == .cf else cls == .obl || cls == .cf
-      unless ok do
-        throw (.unsupported s!"{op} {f}: the flag is accepted only in the \
-{if f == "samesign" then "control-flow class (cfSrcAnalyze)" else "class with definedness \
-obligations (srcAnalyzeX) and in the control-flow class (cfSrcAnalyze, obligations on ground \
-operands)"}; @{kernel} is in the {cls.name} class")
+      -- In the straight-line class (`srcAnalyze`: `srcAnalyzeX` with no obligation) the analysis
+      -- proves the obligation of every flag (for example `shl nuw nsw` of the work-item ID).
+      if f == "samesign" && cls != .cf then
+        throw (.unsupported s!"{op} {f}: the flag is accepted only in the control-flow class \
+(cfSrcAnalyze); @{kernel} is in the {cls.name} class")
     | .noCall intr =>
       if called.contains s!"llvm.amdgcn.{intr}" then
         throw (.undefined s!"@{kernel} calls llvm.amdgcn.{intr} and has the hint that it does \

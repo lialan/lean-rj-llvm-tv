@@ -38,10 +38,12 @@ def LExpr.toLean : LExpr → String
   | .shlv a b => s!"(.shlv {LExpr.toLean a} {LExpr.toLean b})"
   | .lshrv a b => s!"(.lshrv {LExpr.toLean a} {LExpr.toLean b})"
   | .ashrv a b => s!"(.ashrv {LExpr.toLean a} {LExpr.toLean b})"
+  | .bld k c => s!"(.bld {k} {c})"
 
 def Param.toLean : Param → String
   | .ptr => ".ptr"
   | .i32 => ".i32"
+  | .rsrc => ".rsrc"
 
 def EWSpec.toLean (sp : EWSpec) : String :=
   let ps := ", ".intercalate (sp.params.map Param.toLean)

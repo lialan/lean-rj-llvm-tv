@@ -83,12 +83,24 @@ theorem cf_entry {D : Definition} {dl : DataLayout} {sp : EWSpec} {argTys : List
     (hA : Analyzed D dl sp) (hty : D.prototype.type = .function .void argTys false)
     (hbl : D.blocks = blk :: rest) (hps : paramsOf argTys = some sp.params)
     (hcs : decodeAllC blk.code = some cs) (hlen : D.args.length = sp.params.length)
+    (hn8 : sp.params.all (!·.isRsrc) = true)
     {bases : Nat → BitVec 64} (hB : SrcBases sp bases) (bufs : Nat → Fin 32 → BitVec 32)
     (args : Nat → BitVec 32) (b : Array MemByte) (l : Fin 32) :
     ∃ st fr, laneCall D dl sp bases bufs args b l.val = .running st ∧
       CSt D dl l.val st fr blk.id blk.terminator.2 cs (memD sp bases bufs b) ∧
       CtxOk sp.params (laneEnv bufs args l) bases l.val (initCtx 0 D.args sp.params [])
         fr.registers := by
+  have h8 : ∀ k, isRsrcAt sp.params k = true →
+      (D.prototype.argAttrs.getD k []).all attrOk8 = true := by
+    intro k hk
+    exfalso
+    unfold isRsrcAt at hk
+    cases hg : sp.params[k]? with
+    | none => rw [hg] at hk; cases hk
+    | some p =>
+      rw [hg] at hk
+      have := List.all_eq_true.1 hn8 p (List.mem_of_getElem? hg)
+      simp at hk this; rw [hk] at this; cases this
   have hfine : ∀ k, isPtrAt sp.params k = true →
       ArgFine dl (memD sp bases bufs b) (.ptr 1 (.value (basePtr k (bases k)))) := by
     intro k hk
@@ -98,7 +110,7 @@ theorem cf_entry {D : Definition} {dl : DataLayout} {sp : EWSpec} {argTys : List
     simp only [DataLayout.getNullPtrValue] at hn
     simp [Pointer.isNull, basePtr, DataLayout.getNullPtrValue, hn, h0]
   obtain ⟨regs, hgo, hctx⟩ := bind_go dl (memD sp bases bufs b) D.prototype.argAttrs hA.attrs
-    sp.params bases bufs args l hfine argTys 0 D.args ∅ [] (by simpa using hps) (by simpa using hlen)
+    sp.params bases bufs args l hfine h8 argTys 0 D.args ∅ [] (by simpa using hps) (by simpa using hlen)
     (CtxOk.nil _ _ _ _ _)
   simp only [List.drop_zero] at hgo hctx
   have hlt := paramsOf_length hps

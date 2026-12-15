@@ -49,7 +49,7 @@ theorem cf_lane_detHalts {D : Definition} {dl : DataLayout} {sp : CFSpec}
   obtain ⟨hA, argTys, blk, cs, hS⟩ := cf_analyzed h
   obtain ⟨rest, hbl⟩ := hS.blocks
   obtain ⟨st, fr, hc, hL, hctx⟩ :=
-    cf_entry hA hS.type hbl hS.params hS.code hS.len hB bufs args (bufOf w) l
+    cf_entry hA hS.type hbl hS.params hS.code hS.len (by have := hS.wf; simp only [CFSpec.wf, Bool.and_eq_true] at this; exact this.2.2) hB bufs args (bufOf w) l
   have hout : isPtrAt sp.params sp.out = true := by
     have := hS.wf
     simp only [CFSpec.wf, Bool.and_eq_true] at this

@@ -239,6 +239,11 @@ inductive LExpr where
   | lshrv (a b : LExpr)
   /-- Arithmetic shift right by the value of `b`, modulo 32. -/
   | ashrv (a b : LExpr)
+  /-- The dword that a raw buffer load (`llvm.amdgcn.raw.ptr.buffer.load.i32`, `buffer_load_b32`)
+  through the buffer resource of parameter `k` returns at byte offset `4 * lane + c` of its
+  128-byte buffer (`num_records = 128`): word `lane + c / 4` of the buffer when `4 * lane + c + 4 ≤
+  128`, else `0` (out of range). The analyses produce it only with `c % 4 = 0`. -/
+  | bld (k c : Nat)
   deriving DecidableEq, Repr
 
 /-- The values an expression reads, for one work-item. -/
@@ -246,6 +251,8 @@ structure Env where
   buf : Nat → BitVec 32
   arg : Nat → BitVec 32
   lane : BitVec 32
+  /-- Word `j` of the buffer of parameter `k` (any `j`; read by `bld` for `j < 32` only). -/
+  bword : Nat → Nat → BitVec 32 := fun _ _ => 0
 
 namespace ACOp
 
@@ -345,6 +352,7 @@ def eval (ρ : Env) : LExpr → BitVec 32
   | shlv a b => a.eval ρ <<< ((b.eval ρ).toNat % 32)
   | lshrv a b => a.eval ρ >>> ((b.eval ρ).toNat % 32)
   | ashrv a b => (a.eval ρ).sshiftRight ((b.eval ρ).toNat % 32)
+  | bld k c => if 4 * ρ.lane.toNat + c + 4 ≤ 128 then ρ.bword k (ρ.lane.toNat + c / 4) else 0
 
 /-- A shift amount without the mask `31` (the shifts read the amount modulo 32). -/
 def stripMask : LExpr → LExpr
@@ -402,7 +410,7 @@ theorem eval_leaves (ρ : Env) (o : ACOp) :
       rfl
     · simp [foldV_single]
   | buf _ | arg _ | lane | const _ | sub _ _ | not _ | shl _ _ | lshr _ _ | ashr _ _
-  | shlv _ _ | lshrv _ _ | ashrv _ _ => by
+  | shlv _ _ | lshrv _ _ | ashrv _ _ | bld _ _ => by
     simp [leaves, foldV_single]
 
 /-! ## Sorting -/
@@ -422,6 +430,7 @@ def code : LExpr → List Nat
   | shlv a b => [10] ++ code a ++ [999999] ++ code b
   | lshrv a b => [11] ++ code a ++ [999999] ++ code b
   | ashrv a b => [12] ++ code a ++ [999999] ++ code b
+  | bld k c => [13, k, c]
 
 /-- Lexicographic `≤` on lists of numbers (structural). -/
 def lexLe : List Nat → List Nat → Bool
@@ -480,7 +489,7 @@ def isConst (u : Nat) : LExpr → Bool
 theorem eq_of_isConst {u : Nat} : ∀ {e : LExpr}, isConst u e = true → e = const u
   | const v, h => by simp [isConst] at h; subst h; rfl
   | buf _, h | arg _, h | lane, h | ac _ _ _, h | sub _ _, h | not _, h | shl _ _, h
-  | lshr _ _, h | ashr _ _, h | shlv _ _, h | lshrv _ _, h | ashrv _ _, h => by
+  | lshr _ _, h | ashr _ _, h | shlv _ _, h | lshrv _ _, h | ashrv _ _, h | bld _ _, h => by
     simp [isConst] at h
 
 /-- `xs` without the identity constant of `o`. -/
@@ -528,7 +537,7 @@ theorem norm_sound (ρ : Env) : ∀ e : LExpr, (norm e).eval ρ = e.eval ρ
   | lshr a k => by simp only [norm, eval, norm_sound ρ a]
   | ashr a k => by simp only [norm, eval, norm_sound ρ a]
   | shlv a b | lshrv a b | ashrv a b => by simp only [norm, eval, norm_sound ρ a, norm_sound ρ b]
-  | buf _ | arg _ | lane | const _ => rfl
+  | buf _ | arg _ | lane | const _ | bld _ _ => rfl
 
 /-- **The join rule**: expressions with the same normal form have the same value. -/
 theorem eval_eq_of_norm_eq {a b : LExpr} (h : norm a = norm b) (ρ : Env) : a.eval ρ = b.eval ρ := by

@@ -48,11 +48,12 @@ structure DlFacts (dl : DataLayout) : Prop where
   ptr1 : dl.getPointerSizeInBits 1 = 64
   null1 : dl.getNullPtrValue 1 = 0
   alloc8 : dl.typeAllocSize (.int 8) = 1
+  ptr8 : dl.getPointerSizeInBits 8 = 128
 
 theorem DlFacts.of {dl : DataLayout} (h : dlOk dl = true) : DlFacts dl := by
   simp only [dlOk, Bool.and_eq_true, beq_iff_eq] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩ := h
-  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩ := h
+  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩
 
 /-! ## The work-item intrinsic -/
 

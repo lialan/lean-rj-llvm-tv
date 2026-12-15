@@ -29,6 +29,7 @@ def leBytes (v n : Nat) : List UInt8 := (List.range n).map fun i => (v >>> (8 * 
 def paramBytes (bases : Nat → Nat) (args : Nat → BitVec 32) (k : Nat) : Param → List UInt8
   | .ptr => leBytes (bases k) 8
   | .i32 => leBytes (args k).toNat 4
+  | .rsrc => leBytes (rsrcVal (bases k)) 16
 
 /-- The kernarg bytes of the parameters `ps` (the first is parameter `k`) from offset `o`. -/
 def kargListFrom (bases : Nat → Nat) (args : Nat → BitVec 32) : Nat → Nat → List Param → List UInt8
@@ -175,6 +176,16 @@ theorem byteAt_kargBytesOf_i32 {ps : List Param} {j off i : Nat} (bases : Nat �
   rw [kargBytesOf, byteAt_mk, h]
   simp [paramBytes, leBytes_getElem? hi]
 
+/-- Byte `i` of buffer resource parameter `j` is byte `i` of the V# `rsrcVal (bases j)`. -/
+theorem byteAt_kargBytesOf_rsrc {ps : List Param} {j off i : Nat} (bases : Nat → Nat)
+    (args : Nat → BitVec 32) (hp : ps[j]? = some .rsrc) (ho : (kargOffsets ps)[j]? = some off)
+    (hi : i < 16) :
+    byteAt (kargBytesOf ps bases args) (off + i) = (rsrcVal (bases j) >>> (8 * i)) % 256 := by
+  have h := kargListFrom_getElem? bases args ps 0 0 j .rsrc off i hp ho hi
+  simp only [Nat.sub_zero, Nat.zero_add] at h
+  rw [kargBytesOf, byteAt_mk, h]
+  simp [paramBytes, leBytes_getElem? hi]
+
 /-! ## Buffers -/
 
 /-- 32 words as 128 little-endian bytes (`RjLLVM.Certificates.Add3Kernel.wordsBuf`). -/
@@ -210,13 +221,15 @@ theorem mem_ptrBufs {ps : List Param} {bases : Nat → Nat} {bufs : Nat → Fin 
   · rintro ⟨⟨p, k⟩, hk, hx⟩
     simp only at hk hx
     cases p <;> simp [Param.isPtr] at hx
-    exact ⟨k, by simp [hk, Param.isPtr], hx.symm⟩
+    · exact ⟨k, by simp [hk, Param.isPtr], hx.symm⟩
+    · exact ⟨k, by simp [hk, Param.isPtr], hx.symm⟩
   · rintro ⟨k, hk, rfl⟩
     cases h : ps[k]? with
     | none => simp [h] at hk
     | some p =>
       cases p with
       | ptr => exact ⟨(.ptr, k), h, by simp [Param.isPtr]⟩
+      | rsrc => exact ⟨(.rsrc, k), h, by simp [Param.isPtr]⟩
       | i32 => simp [h, Param.isPtr] at hk
 
 end RjLLVM.Gen
