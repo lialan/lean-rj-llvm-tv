@@ -1,5 +1,11 @@
-I checked only `.ll` files under `llvm/test/CodeGen/AMDGPU/` in [this diff](https://github.com/llvm/llvm-project/compare/{base}...{head}). `.mir` files are outside the proof.
-Lean verified the result bits for {summary} in the FileCheck expectations, counted per RUN configuration.{gaps}
+We used [lean-rj-llvm-tv](https://github.com/lialan/lean-rj-llvm-tv) to check the changes to the FileCheck expectations in [this PR’s AMDGPU tests](https://github.com/llvm/llvm-project/compare/{base}...{head}).
+It’s a [Lean 4](https://lean-lang.org/)-based verifier that checks whether AMDGPU instructions preserve the behavior of the original LLVM IR.
+
+For this PR, we checked only `.ll` files under `llvm/test/CodeGen/AMDGPU/`. `.mir` files are outside the proof.
+
+**Here are the results**
+
+Lean proved that the result bits match for {summary}, counted separately for each `RUN` configuration.{gaps}
 
 **How to reproduce**
 
