@@ -6,6 +6,9 @@
 # with an unsupported intrinsic, and checks the verdicts; it runs `rjtv prove --target` on every
 # mutant (never VERIFIED) and `rjtv prove --asm` on mutated assembly files (never VERIFIED); it
 # replays every counterexample with `--input` (the same difference).
+# The `rjtv prove` cases run as parallel jobs: RJTV_TEST_JOBS at a time (default
+# min(nproc / 2, RJTV_MEM_GB / 7), RJTV_MEM_GB default 35; scripts/test_jobs.sh). Their ok/FAIL
+# lines come in the order of the cases, before the replays of step 7.
 # The mutants are made in a temporary directory and removed at the end.
 set -u
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -19,6 +22,8 @@ rjtv="$root/.lake/build/bin/rjtv"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 fails=0
+# job, job_join: the rjtv prove cases run as parallel jobs (RJTV_TEST_JOBS at a time).
+. "$root/scripts/test_jobs.sh"
 fill=fixtures/fill_i32
 add3=fixtures/add3_i32
 
@@ -111,7 +116,11 @@ replay_case() {
 # hand-written certificate binds takes the generated path (`RjLLVMCli.Gen`); a failed analysis or
 # join runs rjdiff, whose counterexample gives exit 1.
 # A <target> that ends in .s is given as --asm (the pinned llvm-mc assembles it).
+# prove_case starts the case as a job (job_join prints its result).
 prove_case() {
+  job "prove_$1" prove_case_run "$@"
+}
+prove_case_run() {
   local name="$1" tgt="$2" src="$3" kernel="$4" con="$5" want="$6"
   local opt=--target
   case "$tgt" in *.s) opt=--asm ;; esac
@@ -535,6 +544,7 @@ for mw in con_nr64:2 con_nr0:3 con_stride4:2 con_swz:2 con_oob1:2 con_nodesc:3 c
 done
 if [ "${RJTV_REGRESS_NO_PROOF:-0}" != 1 ]; then
   # Level 1 (checked-sync); the default profile checked-async is UNKNOWN for a buffer kernel.
+  prove_bufslsr_hsaco() {
   if "$rjtv" prove --source fixtures/bufslsr_i32/input.ll --target fixtures/bufslsr_i32/kernel.hsaco \
       --kernel bufslsr_i32 --contract "$tmp/m/bufslsr_i32.json" --out "$tmp/prove_bufslsr_hsaco" \
       --profile checked-sync >"$tmp/prove_bufslsr_hsaco.log" 2>&1; then
@@ -542,10 +552,15 @@ if [ "${RJTV_REGRESS_NO_PROOF:-0}" != 1 ]; then
   else
     fail rjtv_prove_bufslsr_hsaco "not VERIFIED: $(head -n 1 "$tmp/prove_bufslsr_hsaco.log")"
   fi
+  }
+  job prove_bufslsr_hsaco prove_bufslsr_hsaco
 fi
 elif [ "${RJTV_REGRESS_NO_PROOF:-0}" != 1 ]; then
   fail buffer_mutants "no pinned llvm-mc (scripts/llvm-mc.pin; RJTV_LLVM_MC or LLVM_BIN)"
 fi
+
+# The results of the rjtv prove jobs.
+job_join
 
 # 7. Replay every counterexample with --input.
 for m in "${cex_cases[@]}"; do
