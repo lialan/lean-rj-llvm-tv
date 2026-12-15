@@ -290,7 +290,7 @@ theorem exec_vmm {st : MachineState} {fr : CallFrame} {rest : Code} {dst : RawId
     {k : MM} {n w : Nat} {fmf : FastMathFlags} {a b : RawId} {nr : Bool} {site : CallSiteInfo}
     {xs ys : List (BitVec w)} (o : OracleState)
     (hf : st.frames = [fr]) (hc : fr.remainingCode = (VI.mm dst f k n w fmf a b nr site).enc :: rest)
-    (hfa : fr.frameAllocas = []) (hfn : st.functions = ∅) (hdc : st.declarations = ∅)
+    (hfa : fr.frameAllocas = []) (hal : st.allowLibcallsFor (.name f) = true)
     (hname : vmmName f = some (k, n, w)) (hlen : xs.length = ys.length)
     (ha : fr.registers.get? (.local_id a) = some (vecVal w xs))
     (hb : fr.registers.get? (.local_id b) = some (vecVal w ys)) :
@@ -302,8 +302,6 @@ theorem exec_vmm {st : MachineState} {fr : CallFrame} {rest : Code} {dst : RawId
   have hn : RawId.toString (.name f) = f := rfl
   have hia := (vmm_names hname).1
   have hsl := vmm_specLoad st st.memory hname [vecVal w xs, vecVal w ys]
-  have hal : st.allowLibcallsFor (.name f) = true := by
-    simp [MachineState.allowLibcallsFor, hfn, hdc]
   have hat : ∀ m v, applyValueAttrsPure st.dataLayout m (.vector n (.int w)) v
       (byvalDeferredAttrs []) = .ok v := fun _ _ => rfl
   rcases site with ⟨isTail, cc, fnTy, nw⟩
@@ -313,6 +311,13 @@ theorem exec_vmm {st : MachineState} {fr : CallFrame} {rest : Code} {dst : RawId
     RjLLVM.Gen.Source.reg_exec o hb, hat, execCallee, hn, hal, hia, Bool.and_false,
     Bool.false_eq_true, ite_false, hsl, List.map_cons, List.map_nil, hint, ite_self,
     execAssumeBundles, applyRet_vec, finishCallResult]
+
+/-- The vector min/max intrinsics are names of `libNames`. -/
+theorem vmm_lib {f : String} {k : MM} {n w : Nat} (hname : vmmName f = some (k, n, w)) :
+    (.name f : FunctionId) ∈ RjLLVM.CheckedModule.libNames := by
+  obtain ⟨-, h⟩ := vmmName_cases hname
+  rcases h with ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩ <;>
+    simp [RjLLVM.CheckedModule.libNames, RjLLVM.CheckedModule.vecMMNames]
 
 theorem ncf_vmm {st : MachineState} {fr : CallFrame} {rest : Code} {dst : RawId} {f : String}
     {k : MM} {n w : Nat} {fmf : FastMathFlags} {a b : RawId} {nr : Bool} {site : CallSiteInfo}

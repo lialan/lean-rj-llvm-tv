@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
-import RjLLVM.Gen.Vec.Source.Model
+import RjLLVM.Gen.Vec.Source.ModelE
 
 /-!
 # The memory of a work-item of the vector class
@@ -11,7 +11,8 @@ The facts on `vmemOf` (`RjLLVM.Gen.Vec.Source.Model`) that the run of a work-ite
 * `vmemOf_wf`: the memory is well formed;
 * `vmemOf_write`: a write to the object of `out` changes only the bytes of `out`;
 * `verify_acc`: an access of `sz` bytes at byte `off` of buffer `k` is valid when it is inside the
-  buffer and its address is aligned.
+  buffer and its address is aligned;
+* `vstdLayout`: `vmemOf` is a layout (`VLayout`, `ι k = k`), well formed (`vstdLayout_wf`).
 -/
 
 namespace RjLLVM.Gen.Vec.Source
@@ -180,5 +181,26 @@ theorem verify_acc (mem : MemoryState) (k : Nat) (B : BitVec 64) (b : VBuf) (bs 
   cases isStore <;>
     simp [show ¬ (B.toNat + off < B.toNat) by omega, show ¬ (b.size < sz) by omega,
       show ¬ (b.size - sz < off) by omega]
+
+/-! ## The layout of `vLaneCall` -/
+
+/-- The layout of `vLaneCall`: buffer `k` at allocation `k + 1`, no other object. -/
+def vstdLayout (ps : List Param) (out : Nat) (bv : Nat → VBuf) (bases : Nat → BitVec 64) :
+    VLayout ps out bv bases where
+  ι k := k
+  M := vmemOf ps out bv bases
+  get bytes _ hk := vmemOf_get bv bases bytes hk
+  write := vmemOf_write ps out bv bases
+  inacc _ := rfl
+
+theorem vstdLayout_wf {ps : List Param} {out : Nat} {bv : Nat → VBuf}
+    (hout : isPtrAt ps out = true) : VLayoutsWf ps out bv (vstdLayout ps out bv) :=
+  fun _ hB bytes => vmemOf_wf hB hout bytes
+
+/-- **A family of well-formed layouts exists**: `vstdLayout`. -/
+theorem vlayout_exists {ps : List Param} {out : Nat} {bv : Nat → VBuf}
+    (hout : isPtrAt ps out = true) :
+    ∃ Lf : (bases : Nat → BitVec 64) → VLayout ps out bv bases, VLayoutsWf ps out bv Lf :=
+  ⟨vstdLayout ps out bv, vstdLayout_wf hout⟩
 
 end RjLLVM.Gen.Vec.Source

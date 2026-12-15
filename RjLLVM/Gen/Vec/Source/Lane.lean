@@ -19,7 +19,9 @@ namespace RjLLVM.Gen.Vec.Source
 open LeanNanoLlvm LeanNanoLlvm.AST LeanNanoLlvm.Semantics RjLLVM.LLVM RjLLVM.Gen.Vec
 open RjLLVM.LLVM.Fill (ofBits wrBytes laneCfg)
 open RjLLVM.Gen.Source (basePtr MM isWid_eq leaf_reg detHalts_next detHalts_exec exec_gep ncf_gep
-  exec_wid ncf_wid conv_ok DlFacts SInstr)
+  ncf_wid conv_ok DlFacts SInstr widName)
+open RjLLVM.LLVM.Projection (exec_widE)
+open RjLLVM.CheckedModule (libNames)
 
 /-! ## Decoding -/
 
@@ -106,12 +108,12 @@ theorem absRun_le : ∀ (is : List VI) (s sf : AState), absRun s is = some sf �
 
 /-! ## Concrete registers -/
 
-/-- The value of an abstract register in work-item `l`. -/
-def VAV.conc (ρ : VEnv) (bases : Nat → BitVec 64) (l : Nat) : VAV → RegisterValue
+/-- The value of an abstract register in work-item `l`, buffer `k` at allocation `ι k + 1`. -/
+def VAV.conc (ι : Nat → Nat) (ρ : VEnv) (bases : Nat → BitVec 64) (l : Nat) : VAV → RegisterValue
   | .lane => .bv 32 (.value (BitVec.ofNat 32 l))
   | .idx => .bv 64 (.value (BitVec.ofNat 64 l))
-  | .ptr k => .ptr 1 (.value (basePtr k (bases k)))
-  | .slot k S => .ptr 1 (.value (vslotP k (bases k) (S * l)))
+  | .ptr k => .ptr 1 (.value (basePtr (ι k) (bases k)))
+  | .slot k S => .ptr 1 (.value (vslotP (ι k) (bases k) (S * l)))
   | .vec e xs => .vector e.ty (xs.map fun x => e.val (x.eval ρ))
 
 /-- The pointers name pointer parameters; the elements of a vector have the element width. -/
@@ -128,13 +130,14 @@ def VAV.good (bv : Nat → VBuf) : VAV → Prop
   | _ => True
 
 /-- The registers agree with the abstract registers. -/
-structure VCtxOk (ps : List Param) (bv : Nat → VBuf) (ρ : VEnv) (bases : Nat → BitVec 64) (l : Nat)
+structure VCtxOk (ι : Nat → Nat) (ps : List Param) (bv : Nat → VBuf) (ρ : VEnv) (bases : Nat → BitVec 64) (l : Nat)
     (Γ : VCtx) (regs : AssocMap Identifier RegisterValue) : Prop where
-  get : ∀ r a, look Γ r = some a → a.good bv → regs.get? (.local_id r) = some (a.conc ρ bases l)
+  get : ∀ r a, look Γ r = some a → a.good bv → regs.get? (.local_id r) = some (a.conc ι ρ bases l)
   ok : ∀ r a, look Γ r = some a → a.okIn ps
 
-theorem VCtxOk.nil (ps : List Param) (bv : Nat → VBuf) (ρ : VEnv) (bases : Nat → BitVec 64)
-    (l : Nat) (regs : AssocMap Identifier RegisterValue) : VCtxOk ps bv ρ bases l [] regs :=
+theorem VCtxOk.nil (ι : Nat → Nat) (ps : List Param) (bv : Nat → VBuf) (ρ : VEnv)
+    (bases : Nat → BitVec 64) (l : Nat) (regs : AssocMap Identifier RegisterValue) :
+    VCtxOk ι ps bv ρ bases l [] regs :=
   ⟨fun _ _ h => by simp [look] at h, fun _ _ h => by simp [look] at h⟩
 
 theorem look_cons (Γ : VCtx) (r r' : RawId) (a : VAV) :
@@ -145,11 +148,11 @@ theorem look_cons (Γ : VCtx) (r r' : RawId) (a : VAV) :
   · have h' : (r' == r) = false := by simpa using h
     simp [h, h']
 
-theorem VCtxOk.cons {ps : List Param} {bv : Nat → VBuf} {ρ : VEnv} {bases : Nat → BitVec 64}
+theorem VCtxOk.cons {ι : Nat → Nat} {ps : List Param} {bv : Nat → VBuf} {ρ : VEnv} {bases : Nat → BitVec 64}
     {l : Nat} {Γ : VCtx} {regs : AssocMap Identifier RegisterValue}
-    (h : VCtxOk ps bv ρ bases l Γ regs) (r : RawId) (a : VAV) (v : RegisterValue)
-    (hv : a.good bv → v = a.conc ρ bases l) (ha : a.okIn ps) :
-    VCtxOk ps bv ρ bases l ((r, a) :: Γ) (regs.insert (.local_id r) v) := by
+    (h : VCtxOk ι ps bv ρ bases l Γ regs) (r : RawId) (a : VAV) (v : RegisterValue)
+    (hv : a.good bv → v = a.conc ι ρ bases l) (ha : a.okIn ps) :
+    VCtxOk ι ps bv ρ bases l ((r, a) :: Γ) (regs.insert (.local_id r) v) := by
   constructor
   · intro r' a' h' hg
     rw [look_cons] at h'
@@ -167,7 +170,9 @@ theorem VCtxOk.cons {ps : List Param} {bv : Nat → VBuf} {ρ : VEnv} {bases : N
 
 /-! ## The state of a work-item -/
 
-/-- The only frame runs `is` of `D`; the machine has no other function; the memory is `mem`. -/
+/-- The only frame runs `is` of `D`; the call of the work-item intrinsic is the semantics'
+work-item ID and the calls of the intrinsics of `libNames` are the semantics' intrinsics; the
+memory is `mem`. -/
 structure VLaneSt (D : Definition) (dl : DataLayout) (l : Nat) (st : MachineState)
     (fr : CallFrame) (is : List VI) (mem : MemoryState) : Prop where
   frames : st.frames = [fr]
@@ -175,8 +180,8 @@ structure VLaneSt (D : Definition) (dl : DataLayout) (l : Nat) (st : MachineStat
   defn : fr.defn = D
   term : fr.terminator.2 = .retVoid
   allocas : fr.frameAllocas = []
-  fns : st.functions = ∅
-  decls : st.declarations = ∅
+  allow : st.allowLibcallsFor widName = true
+  lib : ∀ f ∈ libNames, st.allowLibcallsFor f = true
   cfg : st.config = laneCfg l
   dl : st.dataLayout = dl
   mem : st.memory = mem
@@ -260,26 +265,28 @@ theorem vslot_addr (B : BitVec 64) (a : Nat) (h : B.toNat + a < 2 ^ 64) :
 
 /-- **An access of `sz` bytes at slot `S * l` of buffer `k`** is valid. -/
 theorem verify_slotV {ps : List Param} {out : Nat} {bv : Nat → VBuf} {bases : Nat → BitVec 64}
+    (L : VLayout ps out bv bases)
     (bytes : Nat → Array MemByte) (hB : VSrcBases ps bv bases) {k S sz a l : Nat}
     (hk : isPtrAt ps k = true) (hl : l < 32) (hbd : S * 31 + sz ≤ (bv k).size) (hsz : 0 < sz)
     (ha : 0 < a) (hSa : S % a = 0) (hal : (bv k).align % a = 0) (isStore : Bool) :
-    (vmemOf ps out bv bases bytes).verifyMemAccess (vslotP k (bases k) (S * l)) sz a isStore =
-      .ok (vbufObj (k + 1) (bases k) (bv k) (bytes k), S * l) := by
+    (L.M bytes).verifyMemAccess (vslotP (L.ι k) (bases k) (S * l)) sz a isStore =
+      .ok (vbufObj (L.ι k + 1) (bases k) (bv k) (bytes k), S * l) := by
   have hSl : S * l ≤ S * 31 := Nat.mul_le_mul_left _ (by omega)
   have hfit := hB.fits k hk
-  apply verify_acc _ k _ _ _ _ _ _ _ _ (vmemOf_get bv bases bytes hk) rfl rfl
+  apply verify_acc _ (L.ι k) _ _ _ _ _ _ _ _ (L.get bytes k hk) (L.inacc bytes) rfl
     (vslot_addr _ _ (by omega)) ha _ (by omega)
   have h1 : a ∣ (bases k).toNat :=
     Nat.dvd_trans (Nat.dvd_of_mod_eq_zero hal) (Nat.dvd_of_mod_eq_zero (hB.align k hk))
   have h2 : a ∣ S * l := Nat.dvd_trans (Nat.dvd_of_mod_eq_zero hSa) (Nat.dvd_mul_right S l)
   exact Nat.mod_eq_zero_of_dvd (Nat.dvd_add h1 h2)
 
-theorem slotOf_reg {ps : List Param} {bv : Nat → VBuf} {ρ : VEnv} {bases : Nat → BitVec 64}
+theorem slotOf_reg {ι : Nat → Nat} {ps : List Param} {bv : Nat → VBuf} {ρ : VEnv}
+    {bases : Nat → BitVec 64}
     {l : Nat} {Γ : VCtx} {regs : AssocMap Identifier RegisterValue}
-    (hΓ : VCtxOk ps bv ρ bases l Γ regs) {q : RawId} {k S : Nat}
+    (hΓ : VCtxOk ι ps bv ρ bases l Γ regs) {q : RawId} {k S : Nat}
     (h : slotOf (look Γ q) = some (k, S)) (hg : S * 31 < (bv k).size ∧ S * 31 < 2 ^ 63) :
     isPtrAt ps k = true ∧
-      regs.get? (.local_id q) = some (.ptr 1 (.value (vslotP k (bases k) (S * l)))) := by
+      regs.get? (.local_id q) = some (.ptr 1 (.value (vslotP (ι k) (bases k) (S * l)))) := by
   cases hq : look Γ q with
   | none => rw [hq] at h; cases h
   | some a =>
@@ -375,9 +382,10 @@ theorem prefix_single {α : Type} {xs : List α} {x y : α} (h : xs ++ [x] <+: [
 
 /-- The memory of work-item `l` in abstract state `s`: the `out` bytes `b` before the store,
 `bF` after it. -/
-abbrev laneMem (ps : List Param) (out : Nat) (bv : Nat → VBuf) (bases : Nat → BitVec 64)
+abbrev laneMem {ps : List Param} {out : Nat} {bv : Nat → VBuf} {bases : Nat → BitVec 64}
+    (L : VLayout ps out bv bases)
     (mem : Nat → Nat → BitVec 8) (b bF : Array MemByte) (s : AState) : MemoryState :=
-  vmemD ps out bv bases mem (if s.stores.isEmpty then b else bF)
+  vmemE L mem (if s.stores.isEmpty then b else bF)
 
 /-- The hypotheses of the run of work-item `l` that do not change along the run. -/
 structure RunHyp (D : Definition) (dl : DataLayout) (ps : List Param) (out : Nat)
@@ -444,15 +452,15 @@ theorem load_bits {D : Definition} {dl : DataLayout} {ps : List Param} {out : Na
 theorem vrun_detHalts {D : Definition} {dl : DataLayout} {ps : List Param} {out : Nat}
     {bv : Nat → VBuf} {bases : Nat → BitVec 64} {mem : Nat → Nat → BitVec 8}
     {args : Nat → BitVec 32} {b : Array MemByte} {l : Nat} {sf : AState} {st0 : VStore}
-    (H : RunHyp D dl ps out bv bases mem b l sf st0) :
+    (L : VLayout ps out bv bases) (H : RunHyp D dl ps out bv bases mem b l sf st0) :
     ∀ (is : List VI) (s : AState) (st : MachineState) (fr : CallFrame),
       absRun s is = some sf → (∀ v ∈ is, v.decOk) → (∀ v ∈ is, v.dlOk dl = true) →
       (s.stored = false → s.stores = []) →
-      VLaneSt D dl l st fr is (laneMem ps out bv bases mem b
+      VLaneSt D dl l st fr is (laneMem L mem b
         (wrBytes b (st0.stride * l + st0.off) (storeBytes st0 (laneEnv mem args l))) s) →
-      VCtxOk ps bv (laneEnv mem args l) bases l s.Γ fr.registers →
+      VCtxOk L.ι ps bv (laneEnv mem args l) bases l s.Γ fr.registers →
       Config.WellFormed (.running st) →
-      DetHalts .void (vmemD ps out bv bases mem
+      DetHalts .void (vmemE L mem
         (wrBytes b (st0.stride * l + st0.off) (storeBytes st0 (laneEnv mem args l)))) (.running st)
   | [], s, st, fr, hrun, _, _, _, hS, _, hwf => by
     simp only [absRun, Option.some.injEq] at hrun
@@ -482,10 +490,10 @@ theorem vrun_detHalts {D : Definition} {dl : DataLayout} {ps : List Param} {out 
       subst hs
       refine detHalts_exec (ncf_wid (fmf := fmf) (nr := nr) (site := site) hS.frames
         (by rw [hS.code]; rfl) hphi') (fun o => by
-        rw [exec_wid o hS.frames (by rw [hS.code]; rfl) hS.allocas hS.fns hS.decls
+        rw [exec_widE o hS.frames (by rw [hS.code]; rfl) hS.allocas hS.allow
           (by rw [hS.cfg]; rfl) (by omega)]
         exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
-      exact vrun_detHalts H is _ _ _ hrun hdec' hdlo' hinv (hS.step _ hS.mem)
+      exact vrun_detHalts L H is _ _ _ hrun hdec' hdlo' hinv (hS.step _ hS.mem)
         (by rw [advance_regs]; exact hΓ.cons dst .lane _ (fun _ => rfl) trivial) hwf'
     | ext dst op src =>
       simp only [absStep] at hs
@@ -499,7 +507,7 @@ theorem vrun_detHalts {D : Definition} {dl : DataLayout} {ps : List Param} {out 
           (leaf_reg (hΓ.get src _ hsrc trivial))
           (fun o => conv_ok _ _ _ op hop l hl o)
         refine detHalts_next hiff hwf fun hwf' => ?_
-        exact vrun_detHalts H is _ _ _ hrun hdec' hdlo' hinv (hS.step _ hS.mem)
+        exact vrun_detHalts L H is _ _ _ hrun hdec' hdlo' hinv (hS.step _ hS.mem)
           (by rw [advance_regs]; exact hΓ.cons dst .idx _ (fun _ => rfl) trivial) hwf'
       · cases hs
     | gep dst flags bt S p i =>
@@ -511,34 +519,34 @@ theorem vrun_detHalts {D : Definition} {dl : DataLayout} {ps : List Param} {out 
         have hk : isPtrAt ps k = true := hΓ.ok p _ hp
         have hSz : dl.typeAllocSize bt = S := by
           simpa [VI.dlOk] using hdli
-        have hobj : st.memory.resolveObject? (basePtr k (bases k)) =
-            some (vbufObj (k + 1) (bases k) (bv k)
+        have hobj : st.memory.resolveObject? (basePtr (L.ι k) (bases k)) =
+            some (vbufObj (L.ι k + 1) (bases k) (bv k)
               (if k = out then (if s.stores.isEmpty then b else
                 wrBytes b (st0.stride * l + st0.off) (storeBytes st0 (laneEnv mem args l)))
               else bytesOf bv mem k)) := by
-          rw [hS.mem]; exact vmemOf_get bv bases _ hk
+          rw [hS.mem]; exact L.get _ k hk
         have hpv := hΓ.get p _ hp trivial
         have hiv := hΓ.get i _ hi trivial
         by_cases hg : S * 31 < (bv k).size ∧ S * 31 < 2 ^ 63
         · have hSl : S * l ≤ S * 31 := Nat.mul_le_mul_left _ (by omega)
           have hgv := vgep_val st.dataLayout (by rw [hS.dl]; exact H.hdl.idx1) bt S
-            (by rw [hS.dl]; exact hSz) st.memory flags k (bases k) l _ hobj rfl
+            (by rw [hS.dl]; exact hSz) st.memory flags (L.ι k) (bases k) l _ hobj rfl
             (by simp only [vbufObj]; omega) (H.hB.fits k hk) (by omega) hl
           refine detHalts_exec (ncf_gep (bt := bt) (it := .int 64) hS.frames
             (by rw [hS.code]; rfl) hphi') (fun o => by
             rw [exec_gep (bt := bt) (it := .int 64) o hS.frames
               (by rw [hS.code]; rfl) hpv hiv hgv]
             exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
-          exact vrun_detHalts H is _ _ _ hrun hdec' hdlo' hinv (hS.step _ hS.mem)
+          exact vrun_detHalts L H is _ _ _ hrun hdec' hdlo' hinv (hS.step _ hS.mem)
             (by rw [advance_regs]; exact hΓ.cons dst (.slot k S) _ (fun _ => rfl) hk) hwf'
-        · obtain ⟨r, hr⟩ := gep_ok st.dataLayout st.memory flags bt (basePtr k (bases k))
+        · obtain ⟨r, hr⟩ := gep_ok st.dataLayout st.memory flags bt (basePtr (L.ι k) (bases k))
             (BitVec.ofNat 64 l)
           refine detHalts_exec (ncf_gep (bt := bt) (it := .int 64) hS.frames
             (by rw [hS.code]; rfl) hphi') (fun o => by
             rw [exec_gep (bt := bt) (it := .int 64) o hS.frames
               (by rw [hS.code]; rfl) hpv hiv hr]
             exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
-          exact vrun_detHalts H is _ _ _ hrun hdec' hdlo' hinv (hS.step _ hS.mem)
+          exact vrun_detHalts L H is _ _ _ hrun hdec' hdlo' hinv (hS.step _ hS.mem)
             (by rw [advance_regs]; exact hΓ.cons dst (.slot k S) _ (fun h => absurd h hg) hk)
             hwf'
       · cases hs
@@ -561,9 +569,9 @@ theorem vrun_detHalts {D : Definition} {dl : DataLayout} {ps : List Param} {out 
           obtain ⟨-, hqv⟩ := slotOf_reg hΓ hq ⟨by omega, hst⟩
           simp only [VI.dlOk, Bool.and_eq_true, beq_iff_eq] at hdli
           obtain ⟨hbits, hstore⟩ := hdli
-          have hm : st.memory = vmemD ps out bv bases mem b := by
+          have hm : st.memory = vmemE L mem b := by
             rw [hS.mem, laneMem, hinv hns]; rfl
-          have hver := verify_slotV (out := out) (fun j => if j = out then b else bytesOf bv mem j)
+          have hver := verify_slotV L (fun j => if j = out then b else bytesOf bv mem j)
             H.hB hk hl (sz := n * (w / 8)) (by omega) hpos ha hSa (align_of H.al halg) false
           have hw8 : n * w % 8 = 0 := by rcases intOk_cases hw with rfl | rfl | rfl <;> omega
           refine detHalts_load (rv := .vector (.int w) ((List.range n).map fun i =>
@@ -574,7 +582,7 @@ theorem vrun_detHalts {D : Definition} {dl : DataLayout} {ps : List Param} {out 
           · rw [hS.dl, hstore]
             exact bytesToValue_vec (isLE_of H.hdl) _ _ n w hbits hw8 _
               (load_bits H hw hacc _ _) o
-          · refine vrun_detHalts H is _ _ _ hrun hdec' hdlo' hinv
+          · refine vrun_detHalts L H is _ _ _ hrun hdec' hdlo' hinv
               (hS.step _ (by rw [hS.mem]; exact bindWildcard_concrete' _ _ _))
               (by
                 rw [advance_regs]
@@ -609,10 +617,10 @@ theorem vrun_detHalts {D : Definition} {dl : DataLayout} {ps : List Param} {out 
               some (vecVal w (ys.map fun x => BitVec.ofNat w (x.eval (laneEnv mem args l)))) := by
             rw [hΓ.get b' _ hb trivial]; simp [VAV.conc, VElem.ty, VElem.val, vecVal, List.map_map]
           refine detHalts_exec (ncf_vmm hS.frames (by rw [hS.code]; rfl) hphi' hname) (fun o => by
-            rw [exec_vmm o hS.frames (by rw [hS.code]; rfl) hS.allocas hS.fns hS.decls hname
+            rw [exec_vmm o hS.frames (by rw [hS.code]; rfl) hS.allocas (hS.lib _ (vmm_lib hname)) hname
               (by simp [hxl, hyl]) hav hbv]
             exact ⟨rfl, rfl⟩) hwf fun hwf' => ?_
-          refine vrun_detHalts H is _ _ _ hrun hdec' hdlo' hinv (hS.step _ hS.mem)
+          refine vrun_detHalts L H is _ _ _ hrun hdec' hdlo' hinv (hS.step _ hS.mem)
             (by
               rw [advance_regs]
               refine hΓ.cons dst _ _ (fun _ => ?_) ⟨hpos, h8, zip_bin_width _ xs ys hxw⟩
@@ -637,7 +645,7 @@ theorem vrun_detHalts {D : Definition} {dl : DataLayout} {ps : List Param} {out 
           have hiff := Step.conversionOp_leaf_iff hS.frames (by rw [hS.code]; rfl)
             (leaf_reg hsv) (fun o => uitofp_vec_le24 _ _ _ (by decide) n _ o)
           refine detHalts_next hiff hwf fun hwf' => ?_
-          refine vrun_detHalts H is _ _ _ hrun hdec' hdlo' hinv (hS.step _ hS.mem)
+          refine vrun_detHalts L H is _ _ _ hrun hdec' hdlo' hinv (hS.step _ hS.mem)
             (by
               rw [advance_regs]
               refine hΓ.cons dst _ _ (fun _ => ?_) ⟨by decide, by decide, ?_⟩
@@ -677,15 +685,15 @@ theorem vrun_detHalts {D : Definition} {dl : DataLayout} {ps : List Param} {out 
           simp only [VI.dlOk, Bool.and_eq_true, beq_iff_eq] at hdli
           obtain ⟨hbits, hstore⟩ := hdli
           obtain ⟨hepos, he8, hxw⟩ := hΓ.ok v _ hv
-          have hm : st.memory = vmemD ps k bv bases mem b := by
+          have hm : st.memory = vmemE L mem b := by
             rw [hS.mem, laneMem, hs0]; rfl
-          have hver := verify_slotV (out := k) (fun j => if j = k then b else bytesOf bv mem j)
+          have hver := verify_slotV L (fun j => if j = k then b else bytesOf bv mem j)
             H.hB hk hl (sz := n * (e'.bits / 8)) (by omega) hpos ha hSa (align_of H.al halg) true
           refine detHalts_store hS.frames (by rw [hS.code]; rfl) (leaf_reg (hΓ.get v _ hv trivial))
             (leaf_reg hqv) (by rw [hS.dl, hstore, hm]; exact hver) hwf fun hwf' => ?_
-          refine vrun_detHalts H is _ _ _ hrun hdec' hdlo' (fun h => by simp at h) (hS.step _ ?_)
+          refine vrun_detHalts L H is _ _ _ hrun hdec' hdlo' (fun h => by simp at h) (hS.step _ ?_)
             (by rw [advance_regs]; exact hΓ) hwf'
-          · have hval : (VAV.vec e' xs).conc (laneEnv mem args l) bases l =
+          · have hval : (VAV.vec e' xs).conc L.ι (laneEnv mem args l) bases l =
                 .vector e'.ty ((xs.map (VExpr.eval (laneEnv mem args l))).map e'.val) := by
               simp [VAV.conc, List.map_map]
             have hV := valueToBytes_vec (isLE_of H.hdl) st.config e' hbits hepos he8
@@ -693,9 +701,9 @@ theorem vrun_detHalts {D : Definition} {dl : DataLayout} {ps : List Param} {out 
               (fun bb _ => (ofElems_testBit (laneEnv mem args l) e'.bits hepos xs hxw bb).symm)
             rw [hS.mem, laneMem, hs0, hval]
             simp only [vslotP, vbufObj, List.isEmpty_nil, ite_true]
-            rw [bindWildcard_concrete', hS.dl, hV, vmemOf_write]
+            rw [bindWildcard_concrete', hS.dl, hV, L.write]
             simp only [List.nil_append, List.isEmpty_cons, Bool.false_eq_true, ite_false]
-            apply congrArg (vmemOf ps k bv bases)
+            apply congrArg L.M
             funext j
             by_cases hj : j = k
             · subst hj
