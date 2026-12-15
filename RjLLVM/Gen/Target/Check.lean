@@ -366,24 +366,26 @@ theorem vbinB_sound {code : Array (BitVec 32)} {k cls n D : Nat} {a c : SrcK}
         B.hk B.hs B.dec B.hsz (by rw [hcls]; exact hf) rfl rfl hm hbody hdst ha hc
     all_goals (rw [hsh] at h; dsimp only at h; cases h)
 
-/-- A three-source VALU instruction of class `cls` into `vD` from `a`, `c`, `e`. -/
-def vternB (code : Array (BitVec 32)) (k cls n D : Nat) (a c e : SrcK) : Bool :=
+/-- A three-source VALU instruction of class `cls` with the modifier word `mv` (the truth table
+of `v_bitop3_b32`, else 0) into `vD` from `a`, `c`, `e`. -/
+def vternB (code : Array (BitVec 32)) (k cls : Nat) (mv : BitVec 64) (n D : Nat) (a c e : SrcK) :
+    Bool :=
   let d := dOf cls code k n
   baseB code k d n && PlainAlu cls && !Hand.Cdna5.Dpp.isModifierPath d &&
   match vintSpec? cls with
   | some s =>
     match s.shape with
     | .ternary _ mods dd sa sb sc aB bB =>
-      modsOf d mods == 0 && bytesEval d 0 aB == 0xF && bytesEval d 0 bB == 0xF &&
+      modsOf d mods == mv && bytesEval d mv aB == 0xF && bytesEval d mv bB == 0xF &&
         vgprOf? (slotOf d dd).o == some D && slotB d sa a && slotB d sb c && slotB d sc e
     | _ => false
   | none => false
 
-theorem vternB_sound {code : Array (BitVec 32)} {k cls n D : Nat} {a c e : SrcK}
-    {m : RjArith.Mirror} {F : BitVec 32 → BitVec 32 → BitVec 32 → BitVec 32} (hm : MirrorT m 0 F)
+theorem vternB_sound {code : Array (BitVec 32)} {k cls n D : Nat} {mv : BitVec 64} {a c e : SrcK}
+    {m : RjArith.Mirror} {F : BitVec 32 → BitVec 32 → BitVec 32 → BitVec 32} (hm : MirrorT m mv F)
     (hf : Table.forms5 cls = (vintSpec? cls).map specForm)
     (hmir : (vintSpec? cls).bind (fun s => ternM s.shape) = some m)
-    (h : vternB code k cls n D a c e = true) (b : BitVec 64) :
+    (h : vternB code k cls mv n D a c e = true) (b : BitVec 64) :
     InstOk b code k n (wTernary D F a c e) := by
   unfold vternB at h
   simp only [Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true] at h
@@ -409,7 +411,7 @@ theorem vternB_sound {code : Array (BitVec 32)} {k cls n D : Nat} {a c e : SrcK}
       obtain ⟨hsb, hc⟩ := slotB_sound hc
       obtain ⟨hsc, he⟩ := slotB_sound he
       have hbody : specBody s cfg (Step.Cdna5.instOfDecoded d) =
-          Glue.Cdna5.executeTernary32 cfg s.entry m' (cfg).arithmeticFlags 0 (slotOf d dd).o
+          Glue.Cdna5.executeTernary32 cfg s.entry m' (cfg).arithmeticFlags mv (slotOf d dd).o
             { o := (slotOf d sa).o } { o := (slotOf d sb).o } { o := (slotOf d sc).o } 0xF 0xF := by
         rw [specBody_inst hmod, hsh]
         show Glue.Cdna5.executeTernary32 _ _ _ _ (modsOf d mods) _ _ _ _
@@ -512,14 +514,15 @@ theorem waitB_sound {code : Array (BitVec 32)} {k cls n imm : Nat}
   refine wait_ok hp B.hk B.hs B.dec B.hsz (bodyRun_of_runOf hn fun g => ?_)
   rw [wait_run hc, hi]
 
-/-- The classes without writes or wait target: `s_clause`, `s_delay_alu`, `s_wait_xcnt`. -/
-def nopClasses : List Nat := [141, 143, 173]
+/-- The classes without writes or wait target: `s_clause`, `s_delay_alu`, `s_wait_xcnt`,
+`global_prefetch_b8`, `flat_prefetch_b8`, `s_prefetch_data`. -/
+def nopClasses : List Nat := [141, 143, 173, 1602, 1507, 288]
 
 theorem nop_run {c : Nat} (hc : c ∈ nopClasses) (i : Cdna5.Inst)
     (g : RjIsa.Operand.Loc → BitVec 64) :
     runOf c i g = some (.ok { writes := [] }) := by
   simp only [nopClasses, List.mem_cons, List.not_mem_nil, or_false] at hc
-  rcases hc with rfl | rfl | rfl <;> kernel_rfl
+  rcases hc with rfl | rfl | rfl | rfl | rfl | rfl <;> kernel_rfl
 
 /-- An instruction of class `cls` without writes or wait target. -/
 def nopB (code : Array (BitVec 32)) (k cls n : Nat) : Bool :=
@@ -592,7 +595,80 @@ theorem lstoreB_sound {code : Array (BitVec 32)} {k n S V R : Nat}
   have B := baseB_sound hb
   exact lstore_ok B.hk B.dec B.hsz hm lstore_form hmeta (saddrB_sound hF) hoV hoR hS hV hR hsc hI
 
-/-! ## SALU operations without SCC write
+/-! ## Buffer loads and stores -/
+
+/-- The V# SGPRs `s[R:R+3]` resolve and the wave owns them (`Buf.RsrcOk`). -/
+def rsrcB (R : Nat) : Bool :=
+  R != 104 &&
+    decide (Glue.Mem.resolveScalarStorageRange cfg R 4 = some ⟨.sgpr, R, 4⟩) &&
+    decide (Glue.Mem.resolveScalarStorageRange cfg R 1 = some ⟨.sgpr, R, 1⟩) &&
+    decide (Glue.Mem.resolveScalarStorageRange cfg (R + 1) 1 = some ⟨.sgpr, R + 1, 1⟩) &&
+    decide (Glue.Mem.resolveScalarStorageRange cfg (R + 2) 1 = some ⟨.sgpr, R + 2, 1⟩) &&
+    decide (Glue.Mem.resolveScalarStorageRange cfg (R + 3) 1 = some ⟨.sgpr, R + 3, 1⟩) &&
+    RjIsa.Operand.ownsSgpr cfg R 1 && RjIsa.Operand.ownsSgpr cfg (R + 1) 1 &&
+    RjIsa.Operand.ownsSgpr cfg (R + 2) 1 && RjIsa.Operand.ownsSgpr cfg (R + 3) 1
+
+theorem rsrcB_sound {R : Nat} (h : rsrcB R = true) : @Buf.RsrcOk RjLLVM.ISA.fillRegs R := by
+  simp only [rsrcB, Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne, ne_eq] at h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨hne, h4⟩, h0⟩, h1⟩, h2⟩, h3⟩, o0⟩, o1⟩, o2⟩, o3⟩ := h
+  exact @Buf.RsrcOk.mk RjLLVM.ISA.fillRegs R hne h4 h0 h1 h2 h3 o0 o1 o2 o3
+
+/-- The fields of a buffer access: SOFFSET `null`, `offen`, no `idxen`, the V# and the VGPR
+offset (`Buf.FieldsOk`). -/
+def bfieldsB (F : Mem.Cdna5.Vbuffer.Fields) : Bool :=
+  !Mem.Cdna5.hasSmemOffset F.soffset && F.offen && !F.idxen && rsrcB F.rsrc &&
+    ownsVgpr cfg F.vaddr 1
+
+theorem bfieldsB_sound {F : Mem.Cdna5.Vbuffer.Fields} (h : bfieldsB F = true) :
+    @Buf.FieldsOk RjLLVM.ISA.fillRegs F := by
+  simp only [bfieldsB, Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true] at h
+  exact @Buf.FieldsOk.mk RjLLVM.ISA.fillRegs F h.1.1.1.1 h.1.1.1.2 h.1.1.2 (rsrcB_sound h.1.2) h.2
+
+/-- The memory form of `buffer_load_b32`. -/
+theorem bload_form : Table.forms5 1393 =
+    some (Mem.Cdna5.memForm "buffer_load_b32" (Mem.Cdna5.Vbuffer.load 4 1 id)) := by
+  kernel_rfl
+
+/-- The memory form of `buffer_store_b32`. -/
+theorem bstore_form : Table.forms5 1399 =
+    some (Mem.Cdna5.memForm "buffer_store_b32" (Mem.Cdna5.Vbuffer.store 4 1)) := by
+  kernel_rfl
+
+/-- `buffer_load_b32 vD, vV, s[R:R+3], null offen offset:c` (class 1393). -/
+def bloadB (code : Array (BitVec 32)) (k n D V R c : Nat) : Bool :=
+  let d := dOf 1393 code k n
+  let F := bfOf 1393 code k n
+  baseB code k d n && Machine.Cdna5.isMemClass 1393 &&
+    decide ((Mem.Cdna5.Issue.metaOf (Step.Cdna5.instOfDecoded d)).map
+      (fun v => (v.addressing, v.info.tokens)) = some (.buffer, [.loadcnt])) &&
+    bfieldsB F && ownsVgpr cfg F.vdata 1 && F.vdata == D && decide (D < 1024) && F.vaddr == V &&
+    F.rsrc == R && F.ioffset == c && decide (c < 2 ^ 23)
+
+theorem bloadB_sound {code : Array (BitVec 32)} {k n D V R c : Nat}
+    (h : bloadB code k n D V R c = true) (b : BitVec 64) : TI.Ok b code k (.bload n D V R c) := by
+  simp only [bloadB, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hb, hm⟩, hmeta⟩, hF⟩, hoD⟩, hD⟩, hD'⟩, hV⟩, hR⟩, hc⟩, hc'⟩ := h
+  have B := baseB_sound hb
+  exact bload_ok B.hk B.dec B.hsz hm bload_form hmeta (bfieldsB_sound hF) hoD hD hD' hV hR hc hc'
+
+/-- `buffer_store_b32 vS, vV, s[R:R+3], null offen offset:c` (class 1399). -/
+def bstoreB (code : Array (BitVec 32)) (k n V R S c : Nat) : Bool :=
+  let d := dOf 1399 code k n
+  let F := bfOf 1399 code k n
+  baseB code k d n && Machine.Cdna5.isMemClass 1399 &&
+    decide ((Mem.Cdna5.Issue.metaOf (Step.Cdna5.instOfDecoded d)).map
+      (fun v => (v.addressing, v.info.tokens)) = some (.buffer, [.storecnt])) &&
+    bfieldsB F && ownsVgpr cfg F.vdata 1 && F.vaddr == V && F.rsrc == R && F.vdata == S &&
+    F.ioffset == c && decide (c < 2 ^ 23)
+
+theorem bstoreB_sound {code : Array (BitVec 32)} {k n V R S c : Nat}
+    (h : bstoreB code k n V R S c = true) (b : BitVec 64) : TI.Ok b code k (.bstore n V R S c) := by
+  simp only [bstoreB, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨hb, hm⟩, hmeta⟩, hF⟩, hoS⟩, hV⟩, hR⟩, hS⟩, hc⟩, hc'⟩ := h
+  have B := baseB_sound hb
+  exact bstore_ok B.hk B.dec B.hsz hm bstore_form hmeta (bfieldsB_sound hF) hoS hV hR hS hc hc'
+
+/-! ## SALU operations (SCC written when the shape writes it)
 
 A generated SALU class runs its entry's spec on the operands its slots pick (`genForm`), for
 every instruction of the class. The checks: the operands do not cross a register region, no
@@ -613,7 +689,8 @@ theorem salu_mirror (op : SOp) : (saluEntry? op.cls).map (·.spec.mirror) = some
 abbrev saluOps (e : Exec.Cdna5.Salu.Entry) (i : Cdna5.Inst) : List Operand.Cdna5.Opnd :=
   e.ops.map (Exec.Cdna5.Salu.Slot.pick i.srcs i.dsts)
 
-/-- A SALU operation `op` into `sD` from `a` (and `c` when it has two sources). -/
+/-- A SALU operation `op` into `sD` from `a` (and `c` when it has two sources), SCC when its
+shape writes it. -/
 def saluB (code : Array (BitVec 32)) (k : Nat) (op : SOp) (n D : Nat) (a c : SrcK) : Bool :=
   let d := dOf op.cls code k n
   let i := Step.Cdna5.instOfDecoded d
@@ -765,9 +842,11 @@ def tiB (code : Array (BitVec 32)) (k : Nat) : TI → Bool
   | .vbin (.bin op) n D a c => vbinB code k op.cls n D a c
   | .vbin (.un op) n D a _ => vunB code k op.cls n D a
   | .vbin (.s op) n D a c => saluB code k op n D a c
-  | .vtern op n D a c e => vternB code k op.cls n D a c e
+  | .vtern op n D a c e => vternB code k op.cls op.mv n D a c e
   | .lload n D S V => lloadB code k n D S V
   | .lstore n S V R => lstoreB code k n S V R
+  | .bload n D V R c => bloadB code k n D V R c
+  | .bstore n V R S c => bstoreB code k n V R S c
 
 /-- A value of some type: one side of a premise that is an equality (of functions). -/
 abbrev Sem : Type 1 := (α : Type) × α
@@ -813,6 +892,8 @@ theorem tiB_sound {code : Array (BitVec 32)} {k : Nat} {i : TI} (h : tiB code k 
   | vtern op n D a c e => exact (vternB_sound op.mirror (vtern_form op) (vtern_mirror op) h b).w
   | lload => exact lloadB_sound h b
   | lstore => exact lstoreB_sound h b
+  | bload => exact bloadB_sound h b
+  | bstore => exact bstoreB_sound h b
 
 /-- **The decoded checks of a body** from word `k`: each instruction (`tiB`), and the list ends
 at the end of the code. -/
