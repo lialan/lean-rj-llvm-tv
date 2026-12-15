@@ -3459,6 +3459,3285 @@
    "join": {
     "index": null,
     "ok": false,
+    "reason": "not run"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "kernel": "k_bitop3_and3n",
+   "level1": false,
+   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level2": false,
+   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .and (.buf 1) (.arg 3)) (.ac .xor (.buf 2) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .and (.buf 1) (.arg 3)) (.ac .xor (.buf 2) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "cls": 778,
+    "index": 22,
+    "ok": false,
+    "reason": "class 778: not accepted by classify"
+   },
+   "target_cat": "v_bfi_b32 (opcode)",
+   "target_inst": "v_bfi_b32 v1, v1, 0, v2"
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_and3n",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .and (.buf 1) (.arg 3)) (.ac .xor (.buf 2) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .and (.buf 1) (.arg 3)) (.ac .xor (.buf 2) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.arg 3) (.const 0)) (.ac .and (.not (.arg 3)) (.const 0)))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.arg 3) (.const 4294967295)) (.ac .and (.not (.arg 3)) (.const 0)))))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.arg 3) (.const 0)) (.ac .and (.not (.arg 3)) (.const 0)))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.arg 3) (.const 0)) (.ac .and (.not (.arg 3)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "kernel": "k_bitop3_and3n",
+   "level1": false,
+   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level2": false,
+   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .and (.buf 1) (.arg 3)) (.ac .xor (.buf 2) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .and (.buf 1) (.arg 3)) (.ac .xor (.buf 2) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "cls": 778,
+    "index": 17,
+    "ok": false,
+    "reason": "class 778: not accepted by classify"
+   },
+   "target_cat": "v_bfi_b32 (opcode)",
+   "target_inst": "v_bfi_b32 v1, v2, 0, v1"
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_and3n",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .and (.buf 1) (.arg 3)) (.ac .xor (.buf 2) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .and (.buf 1) (.arg 3)) (.ac .xor (.buf 2) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.arg 3) (.const 0)) (.ac .and (.not (.arg 3)) (.const 0)))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.arg 3) (.const 4294967295)) (.ac .and (.not (.arg 3)) (.const 0)))))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.arg 3) (.const 0)) (.ac .and (.not (.arg 3)) (.const 0)))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.arg 3) (.const 0)) (.ac .and (.not (.arg 3)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_andn_or",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 1) (.ac .xor (.buf 2) (.const 4294967295))) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 1) (.ac .xor (.buf 2) (.const 4294967295))) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 1) (.not (.buf 2))) (.arg 3))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_andn_or",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 1) (.ac .xor (.buf 2) (.const 4294967295))) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 1) (.ac .xor (.buf 2) (.const 4294967295))) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 2) (.const 4294967295)) (.ac .and (.not (.buf 2)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 2) (.const 0)) (.ac .and (.not (.buf 2)) (.const 4294967295)))))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 2) (.const 4294967295)) (.ac .and (.not (.buf 2)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 2) (.const 0)) (.ac .and (.not (.buf 2)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_andn_or",
+   "level1": true,
+   "level1_reason": null,
+   "level2": false,
+   "level2_reason": "UNKNOWN (openObligation: profile checked-async: timing check: asyncOkB of the kernel text fails (the waits, the scoreboard or the decoded body; docs/timing.md))",
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 1) (.ac .xor (.buf 2) (.const 4294967295))) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 1) (.ac .xor (.buf 2) (.const 4294967295))) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 1) (.not (.buf 2))) (.arg 3))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_andn_or",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 1) (.ac .xor (.buf 2) (.const 4294967295))) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 1) (.ac .xor (.buf 2) (.const 4294967295))) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 2) (.const 4294967295)) (.ac .and (.not (.buf 2)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 2) (.const 0)) (.ac .and (.not (.buf 2)) (.const 4294967295)))))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 2) (.const 4294967295)) (.ac .and (.not (.buf 2)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 2) (.const 0)) (.ac .and (.not (.buf 2)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_andnot",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.buf 2) (.ac .xor (.buf 1) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.buf 2) (.ac .xor (.buf 1) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.buf 2) (.const 0)) (.ac .and (.not (.buf 2)) (.const 0)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.buf 2) (.const 4294967295)) (.ac .and (.not (.buf 2)) (.const 4294967295)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.buf 2) (.const 0)) (.ac .and (.not (.buf 2)) (.const 0)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.buf 2) (.const 0)) (.ac .and (.not (.buf 2)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_andnot",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.buf 2) (.ac .xor (.buf 1) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.buf 2) (.ac .xor (.buf 1) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.buf 2) (.const 0)) (.ac .and (.not (.buf 2)) (.const 0)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.buf 2) (.const 4294967295)) (.ac .and (.not (.buf 2)) (.const 4294967295)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.buf 2) (.const 0)) (.ac .and (.not (.buf 2)) (.const 0)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.buf 2) (.const 0)) (.ac .and (.not (.buf 2)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_andnot",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.buf 2) (.ac .xor (.buf 1) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.buf 2) (.ac .xor (.buf 1) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.buf 2) (.const 0)) (.ac .and (.not (.buf 2)) (.const 0)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.buf 2) (.const 4294967295)) (.ac .and (.not (.buf 2)) (.const 4294967295)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.buf 2) (.const 0)) (.ac .and (.not (.buf 2)) (.const 0)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.buf 2) (.const 0)) (.ac .and (.not (.buf 2)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_andnot",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.buf 2) (.ac .xor (.buf 1) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.buf 2) (.ac .xor (.buf 1) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.buf 2) (.const 0)) (.ac .and (.not (.buf 2)) (.const 0)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.buf 2) (.const 4294967295)) (.ac .and (.not (.buf 2)) (.const 4294967295)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.buf 2) (.const 0)) (.ac .and (.not (.buf 2)) (.const 0)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.buf 2) (.const 0)) (.ac .and (.not (.buf 2)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_andxor",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .and (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .and (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_andxor",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .and (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .and (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_andxor",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .and (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .and (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_andxor",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .and (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .and (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "kernel": "k_bitop3_maj",
+   "level1": false,
+   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level2": false,
+   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.ac .or (.buf 2) (.arg 3)) (.buf 1)) (.ac .and (.buf 2) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.ac .or (.buf 2) (.arg 3)) (.buf 1)) (.ac .and (.buf 2) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "cls": 778,
+    "index": 21,
+    "ok": false,
+    "reason": "class 778: not accepted by classify"
+   },
+   "target_cat": "v_bfi_b32 (opcode)",
+   "target_inst": "v_bfi_b32 v1, v1, v2, v3"
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "kernel": "k_bitop3_maj",
+   "level1": false,
+   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level2": false,
+   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.ac .or (.buf 2) (.arg 3)) (.buf 1)) (.ac .and (.buf 2) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.ac .or (.buf 2) (.arg 3)) (.buf 1)) (.ac .and (.buf 2) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "cls": 778,
+    "index": 32,
+    "ok": false,
+    "reason": "class 778: not accepted by classify"
+   },
+   "target_cat": "v_bfi_b32 (opcode)",
+   "target_inst": "v_bfi_b32 v1, v1, s2, v2"
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "kernel": "k_bitop3_maj",
+   "level1": false,
+   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level2": false,
+   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.ac .or (.buf 2) (.arg 3)) (.buf 1)) (.ac .and (.buf 2) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.ac .or (.buf 2) (.arg 3)) (.buf 1)) (.ac .and (.buf 2) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "cls": 778,
+    "index": 16,
+    "ok": false,
+    "reason": "class 778: not accepted by classify"
+   },
+   "target_cat": "v_bfi_b32 (opcode)",
+   "target_inst": "v_bfi_b32 v1, v2, s10, v1"
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "kernel": "k_bitop3_maj",
+   "level1": false,
+   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level2": false,
+   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.ac .or (.buf 2) (.arg 3)) (.buf 1)) (.ac .and (.buf 2) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.ac .or (.buf 2) (.arg 3)) (.buf 1)) (.ac .and (.buf 2) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "cls": 778,
+    "index": 16,
+    "ok": false,
+    "reason": "class 778: not accepted by classify"
+   },
+   "target_cat": "v_bfi_b32 (opcode)",
+   "target_inst": "v_bfi_b32 v1, v2, s10, v1"
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_mux",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 2) (.ac .xor (.arg 3) (.const 4294967295))) (.ac .and (.buf 1) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 2) (.ac .xor (.arg 3) (.const 4294967295))) (.ac .and (.buf 1) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.arg 3) (.const 4294967295)) (.ac .and (.not (.arg 3)) (.const 4294967295)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.arg 3) (.const 0)) (.ac .and (.not (.arg 3)) (.const 4294967295)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.arg 3) (.const 4294967295)) (.ac .and (.not (.arg 3)) (.const 0)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.arg 3) (.const 0)) (.ac .and (.not (.arg 3)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "kernel": "k_bitop3_mux",
+   "level1": false,
+   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level2": false,
+   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 2) (.ac .xor (.arg 3) (.const 4294967295))) (.ac .and (.buf 1) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 2) (.ac .xor (.arg 3) (.const 4294967295))) (.ac .and (.buf 1) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "cls": 778,
+    "index": 30,
+    "ok": false,
+    "reason": "class 778: not accepted by classify"
+   },
+   "target_cat": "v_bfi_b32 (opcode)",
+   "target_inst": "v_bfi_b32 v1, s2, v1, v2"
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_mux",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 2) (.ac .xor (.arg 3) (.const 4294967295))) (.ac .and (.buf 1) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 2) (.ac .xor (.arg 3) (.const 4294967295))) (.ac .and (.buf 1) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.arg 3) (.const 4294967295)) (.ac .and (.not (.arg 3)) (.const 4294967295)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.arg 3) (.const 0)) (.ac .and (.not (.arg 3)) (.const 4294967295)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.arg 3) (.const 4294967295)) (.ac .and (.not (.arg 3)) (.const 0)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.arg 3) (.const 0)) (.ac .and (.not (.arg 3)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_mux",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 2) (.ac .xor (.arg 3) (.const 4294967295))) (.ac .and (.buf 1) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 2) (.ac .xor (.arg 3) (.const 4294967295))) (.ac .and (.buf 1) (.arg 3))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.arg 3) (.const 4294967295)) (.ac .and (.not (.arg 3)) (.const 4294967295)))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.arg 3) (.const 4294967295)) (.ac .and (.not (.arg 3)) (.const 0)))))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.arg 3) (.const 0)) (.ac .and (.not (.arg 3)) (.const 4294967295)))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.arg 3) (.const 0)) (.ac .and (.not (.arg 3)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "kernel": "k_bitop3_nand",
+   "level1": false,
+   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level2": false,
+   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.arg 3) (.ac .xor (.ac .and (.buf 2) (.buf 1)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.arg 3) (.ac .xor (.ac .and (.buf 2) (.buf 1)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "cls": 778,
+    "index": 21,
+    "ok": false,
+    "reason": "class 778: not accepted by classify"
+   },
+   "target_cat": "v_bfi_b32 (opcode)",
+   "target_inst": "v_bfi_b32 v1, v1, 0, v2"
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_nand",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.arg 3) (.ac .xor (.ac .and (.buf 2) (.buf 1)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.arg 3) (.ac .xor (.ac .and (.buf 2) (.buf 1)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 4294967295)))))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "kernel": "k_bitop3_nand",
+   "level1": false,
+   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level2": false,
+   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.arg 3) (.ac .xor (.ac .and (.buf 2) (.buf 1)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.arg 3) (.ac .xor (.ac .and (.buf 2) (.buf 1)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "cls": 778,
+    "index": 16,
+    "ok": false,
+    "reason": "class 778: not accepted by classify"
+   },
+   "target_cat": "v_bfi_b32 (opcode)",
+   "target_inst": "v_bfi_b32 v1, v1, 0, s10"
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_nand",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.arg 3) (.ac .xor (.ac .and (.buf 2) (.buf 1)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.arg 3) (.ac .xor (.ac .and (.buf 2) (.buf 1)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 4294967295)))))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "kernel": "k_bitop3_nor",
+   "level1": false,
+   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level2": false,
+   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.arg 3) (.ac .xor (.ac .or (.buf 2) (.buf 1)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.arg 3) (.ac .xor (.ac .or (.buf 2) (.buf 1)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "cls": 778,
+    "index": 21,
+    "ok": false,
+    "reason": "class 778: not accepted by classify"
+   },
+   "target_cat": "v_bfi_b32 (opcode)",
+   "target_inst": "v_bfi_b32 v1, v1, 0, v2"
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_nor",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.arg 3) (.ac .xor (.ac .or (.buf 2) (.buf 1)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.arg 3) (.ac .xor (.ac .or (.buf 2) (.buf 1)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "kernel": "k_bitop3_nor",
+   "level1": false,
+   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level2": false,
+   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.arg 3) (.ac .xor (.ac .or (.buf 2) (.buf 1)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.arg 3) (.ac .xor (.ac .or (.buf 2) (.buf 1)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "cls": 778,
+    "index": 16,
+    "ok": false,
+    "reason": "class 778: not accepted by classify"
+   },
+   "target_cat": "v_bfi_b32 (opcode)",
+   "target_inst": "v_bfi_b32 v1, v1, 0, s10"
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_nor",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.arg 3) (.ac .xor (.ac .or (.buf 2) (.buf 1)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.arg 3) (.ac .xor (.ac .or (.buf 2) (.buf 1)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_orand",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .or (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .or (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_orand",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .or (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .or (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_orand",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .or (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .or (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_orand",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .or (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .or (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_ornot",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.buf 2) (.ac .xor (.buf 1) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.buf 2) (.ac .xor (.buf 1) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.buf 2) (.const 4294967295)) (.ac .and (.not (.buf 2)) (.const 4294967295)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.buf 2) (.const 4294967295)) (.ac .and (.not (.buf 2)) (.const 4294967295)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.buf 2) (.const 0)) (.ac .and (.not (.buf 2)) (.const 0)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.buf 2) (.const 4294967295)) (.ac .and (.not (.buf 2)) (.const 4294967295)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_ornot",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.buf 2) (.ac .xor (.buf 1) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.buf 2) (.ac .xor (.buf 1) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.buf 2) (.const 4294967295)) (.ac .and (.not (.buf 2)) (.const 4294967295)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.buf 2) (.const 4294967295)) (.ac .and (.not (.buf 2)) (.const 4294967295)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.buf 2) (.const 0)) (.ac .and (.not (.buf 2)) (.const 0)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.buf 2) (.const 4294967295)) (.ac .and (.not (.buf 2)) (.const 4294967295)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_ornot",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.buf 2) (.ac .xor (.buf 1) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.buf 2) (.ac .xor (.buf 1) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.buf 2) (.const 4294967295)) (.ac .and (.not (.buf 2)) (.const 4294967295)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.buf 2) (.const 4294967295)) (.ac .and (.not (.buf 2)) (.const 4294967295)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.buf 2) (.const 0)) (.ac .and (.not (.buf 2)) (.const 0)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.buf 2) (.const 4294967295)) (.ac .and (.not (.buf 2)) (.const 4294967295)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_ornot",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.buf 2) (.ac .xor (.buf 1) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.buf 2) (.ac .xor (.buf 1) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.buf 2) (.const 4294967295)) (.ac .and (.not (.buf 2)) (.const 4294967295)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.buf 2) (.const 4294967295)) (.ac .and (.not (.buf 2)) (.const 4294967295)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.buf 2) (.const 0)) (.ac .and (.not (.buf 2)) (.const 0)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.buf 2) (.const 4294967295)) (.ac .and (.not (.buf 2)) (.const 4294967295)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_orxor_c",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .or (.buf 2) (.buf 1)) (.const 255)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .or (.buf 2) (.buf 1)) (.const 255)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.const 255) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))) (.ac .and (.not (.const 255)) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 4294967295)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.const 255) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.const 255)) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_orxor_c",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .or (.buf 2) (.buf 1)) (.const 255)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .or (.buf 2) (.buf 1)) (.const 255)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.const 255) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))) (.ac .and (.not (.const 255)) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 4294967295)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.const 255) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.const 255)) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_orxor_c",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .or (.buf 2) (.buf 1)) (.const 255)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .or (.buf 2) (.buf 1)) (.const 255)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.const 255) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))) (.ac .and (.not (.const 255)) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 4294967295)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.const 255) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.const 255)) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_orxor_c",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .or (.buf 2) (.buf 1)) (.const 255)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .or (.buf 2) (.buf 1)) (.const 255)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.const 255) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))) (.ac .and (.not (.const 255)) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 4294967295)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.const 255) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.const 255)) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "kernel": "k_bitop3_shared",
+   "level1": false,
+   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level2": false,
+   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .umax (.shl (.ac .xor (.buf 1) (.arg 3)) 8) (.ac .xor (.buf 1) (.arg 3))) (.ac .xor (.ac .xor (.buf 1) (.arg 3)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .umax (.shl (.ac .xor (.buf 1) (.arg 3)) 8) (.ac .xor (.buf 1) (.arg 3))) (.ac .xor (.ac .xor (.buf 1) (.arg 3)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "cls": 778,
+    "index": 22,
+    "ok": false,
+    "reason": "class 778: not accepted by classify"
+   },
+   "target_cat": "v_bfi_b32 (opcode)",
+   "target_inst": "v_bfi_b32 v1, v1, 0, v2"
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_shared",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .umax (.shl (.ac .xor (.buf 1) (.arg 3)) 8) (.ac .xor (.buf 1) (.arg 3))) (.ac .xor (.ac .xor (.buf 1) (.arg 3)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .umax (.shl (.ac .xor (.buf 1) (.arg 3)) 8) (.ac .xor (.buf 1) (.arg 3))) (.ac .xor (.ac .xor (.buf 1) (.arg 3)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.ac .umax (.shl (.ac .xor (.buf 1) (.arg 3)) 8) (.ac .xor (.buf 1) (.arg 3))) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.arg 3) (.const 4294967295)) (.ac .and (.not (.arg 3)) (.const 0)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.arg 3) (.const 0)) (.ac .and (.not (.arg 3)) (.const 4294967295)))))) (.ac .and (.not (.ac .umax (.shl (.ac .xor (.buf 1) (.arg 3)) 8) (.ac .xor (.buf 1) (.arg 3)))) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.arg 3) (.const 0)) (.ac .and (.not (.arg 3)) (.const 0)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.arg 3) (.const 0)) (.ac .and (.not (.arg 3)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "kernel": "k_bitop3_shared",
+   "level1": false,
+   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level2": false,
+   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .umax (.shl (.ac .xor (.buf 1) (.arg 3)) 8) (.ac .xor (.buf 1) (.arg 3))) (.ac .xor (.ac .xor (.buf 1) (.arg 3)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .umax (.shl (.ac .xor (.buf 1) (.arg 3)) 8) (.ac .xor (.buf 1) (.arg 3))) (.ac .xor (.ac .xor (.buf 1) (.arg 3)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "cls": 778,
+    "index": 15,
+    "ok": false,
+    "reason": "class 778: not accepted by classify"
+   },
+   "target_cat": "v_bfi_b32 (opcode)",
+   "target_inst": "v_bfi_b32 v1, v1, 0, v2"
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_shared",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .umax (.shl (.ac .xor (.buf 1) (.arg 3)) 8) (.ac .xor (.buf 1) (.arg 3))) (.ac .xor (.ac .xor (.buf 1) (.arg 3)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .umax (.shl (.ac .xor (.buf 1) (.arg 3)) 8) (.ac .xor (.buf 1) (.arg 3))) (.ac .xor (.ac .xor (.buf 1) (.arg 3)) (.const 4294967295))) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.ac .umax (.shl (.ac .xor (.arg 3) (.buf 1)) 8) (.ac .xor (.arg 3) (.buf 1))) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.arg 3) (.const 4294967295)) (.ac .and (.not (.arg 3)) (.const 0)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.arg 3) (.const 0)) (.ac .and (.not (.arg 3)) (.const 4294967295)))))) (.ac .and (.not (.ac .umax (.shl (.ac .xor (.arg 3) (.buf 1)) 8) (.ac .xor (.arg 3) (.buf 1)))) (.ac .or (.ac .and (.buf 1) (.ac .or (.ac .and (.arg 3) (.const 0)) (.ac .and (.not (.arg 3)) (.const 0)))) (.ac .and (.not (.buf 1)) (.ac .or (.ac .and (.arg 3) (.const 0)) (.ac .and (.not (.arg 3)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "kernel": "k_bitop3_xnor3",
+   "level1": false,
+   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level2": false,
+   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .xor (.ac .xor (.arg 3) (.buf 1)) (.buf 2)) (.const 4294967295)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .xor (.ac .xor (.arg 3) (.buf 1)) (.buf 2)) (.const 4294967295)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "cls": 751,
+    "index": 22,
+    "ok": false,
+    "reason": "class 751: not accepted by classify"
+   },
+   "target_cat": "v_xnor_b32_e64 (opcode)",
+   "target_inst": "v_xnor_b32_e64 v1, v1, v2"
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_xnor3",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .xor (.ac .xor (.arg 3) (.buf 1)) (.buf 2)) (.const 4294967295)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .xor (.ac .xor (.arg 3) (.buf 1)) (.buf 2)) (.const 4294967295)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "joinX": {
+    "index": null,
+    "ok": false,
+    "reason": "not run"
+   },
+   "kernel": "k_bitop3_xnor3",
+   "level1": false,
+   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "level2": false,
+   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .xor (.ac .xor (.arg 3) (.buf 1)) (.buf 2)) (.const 4294967295)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .xor (.ac .xor (.arg 3) (.buf 1)) (.buf 2)) (.const 4294967295)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "cls": 590,
+    "index": 17,
+    "ok": false,
+    "reason": "class 590: not accepted by classify"
+   },
+   "target_cat": "v_xnor_b32_e32 (opcode)",
+   "target_inst": "v_xnor_b32_e32 v1, v1, v2"
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_xnor3",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .xor (.ac .xor (.arg 3) (.buf 1)) (.buf 2)) (.const 4294967295)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .xor (.ac .xor (.ac .xor (.arg 3) (.buf 1)) (.buf 2)) (.const 4294967295)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_xorand",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .xor (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .xor (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_xorand",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .xor (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .xor (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_xorand",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .xor (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .xor (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_xorand",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .xor (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .and (.ac .xor (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_xorc_and",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 1) (.const 4294966061)) (.buf 2)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 1) (.const 4294966061)) (.buf 2)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 1) (.const 4294966061)) (.buf 2))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_xorc_and",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 1) (.const 4294966061)) (.buf 2)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 1) (.const 4294966061)) (.buf 2)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 1) (.const 4294966061)) (.buf 2))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_xorc_and",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 1) (.const 4294966061)) (.buf 2)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 1) (.const 4294966061)) (.buf 2)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 1) (.const 4294966061)) (.buf 2))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_xorc_and",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 1) (.const 4294966061)) (.buf 2)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .and (.buf 1) (.const 4294966061)) (.buf 2)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 1) (.const 4294966061)) (.buf 2))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_xoror",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .xor (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .xor (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_xoror",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .xor (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .xor (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_xoror",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .xor (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .xor (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O3-sdag",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "joinX": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "kernel": "k_bitop3_xoror",
+   "level1": true,
+   "level1_reason": null,
+   "level2": true,
+   "level2_reason": null,
+   "source": {
+    "index": null,
+    "obligations": 0,
+    "obls": "[]",
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .xor (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "sourceCF": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "sourceX": {
+    "index": null,
+    "obligations": 0,
+    "ok": true,
+    "reason": "",
+    "spec": "({ params := [.ptr, .ptr, .ptr, .i32], out := 0, expr := (.ac .or (.ac .xor (.buf 2) (.buf 1)) (.arg 3)) } : RjLLVM.Gen.EWSpec)"
+   },
+   "target": {
+    "expr": "(.ac .or (.ac .and (.buf 2) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 0)) (.ac .and (.not (.buf 1)) (.const 4294967295)))))) (.ac .and (.not (.buf 2)) (.ac .or (.ac .and (.arg 3) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 4294967295)))) (.ac .and (.not (.arg 3)) (.ac .or (.ac .and (.buf 1) (.const 4294967295)) (.ac .and (.not (.buf 1)) (.const 0)))))))",
+    "index": null,
+    "ok": true,
+    "out": 0,
+    "reason": ""
+   }
+  },
+  {
+   "class": "straight",
+   "config": "O0-gisel",
+   "contract": {
+    "index": null,
+    "ok": true,
+    "reason": ""
+   },
+   "join": {
+    "index": null,
+    "ok": false,
     "reason": "UNKNOWN (openObligation: the machine computes (.ac .smax (.ac .smin (.ac .smax (.buf 1) (.const 4294967196)) (.const 100)) (.ac .smin (.buf 1) (.const 4294967196))), the source (.ac .smin (.ac .smax (.buf 1) (.const 4294967196)) (.const 100)), and the two have different normal forms; run rjdiff for a counterexample)"
    },
    "joinX": {
@@ -10123,9 +13402,9 @@
    },
    "kernel": "k_sel_absdiff",
    "level1": false,
-   "level1_reason": "UNKNOWN (openObligation: the machine stores (.leaf (.sub (.ac .smax (.buf 1) (.buf 2)) (.ac .smin (.buf 1) (.buf 2)))), the source (.ite (.cmp .sgt (.buf 1) (.buf 2)) (.leaf (.sub (.buf 1) (.buf 2))) (.leaf (.sub (.buf 2) (.buf 1)))), and the two differ under some assignment of the conditions (joinOk))",
+   "level1_reason": "UNKNOWN (openObligation: the machine stores (.leaf (.sub (.ac .smax (.buf 1) (.buf 2)) (.ac .smin (.buf 1) (.buf 2)))), the source (.ite (.cmp .sgt (.buf 1) (.buf 2)) (.leaf (.sub (.buf 1) (.buf 2))) (.leaf (.sub (.buf 2) (.buf 1)))), and the two differ under some assignment of the conditions, or the folds of loops differ (joinF))",
    "level2": false,
-   "level2_reason": "UNKNOWN (openObligation: the machine stores (.leaf (.sub (.ac .smax (.buf 1) (.buf 2)) (.ac .smin (.buf 1) (.buf 2)))), the source (.ite (.cmp .sgt (.buf 1) (.buf 2)) (.leaf (.sub (.buf 1) (.buf 2))) (.leaf (.sub (.buf 2) (.buf 1)))), and the two differ under some assignment of the conditions (joinOk))",
+   "level2_reason": "UNKNOWN (openObligation: the machine stores (.leaf (.sub (.ac .smax (.buf 1) (.buf 2)) (.ac .smin (.buf 1) (.buf 2)))), the source (.ite (.cmp .sgt (.buf 1) (.buf 2)) (.leaf (.sub (.buf 1) (.buf 2))) (.leaf (.sub (.buf 2) (.buf 1)))), and the two differ under some assignment of the conditions, or the folds of loops differ (joinF))",
    "source": {
     "index": 6,
     "ok": false,
@@ -10376,10 +13655,10 @@
     "reason": "not run"
    },
    "kernel": "k_sel_eq0",
-   "level1": false,
-   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported control-flow class (cfTgtAnalyze; docs/support.md))",
+   "level1": true,
+   "level1_reason": null,
    "level2": false,
-   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported control-flow class (cfTgtAnalyze; docs/support.md))",
+   "level2_reason": "UNKNOWN (openObligation: profile checked-async: the control-flow class has no level-2 claim: the timing model of level 2 (RjLLVM.Timing.Async, asyncOkB) is about a straight-line instruction list (List TI), and the body of the class has s_cbranch_execz and EXEC masks (List CI); AsmClaimCF ... .checkedAsync is False (RjLLVM.Strict.AsmClaimCF.not_async). The profile checked-sync has a certificate for the class)",
    "source": {
     "index": 6,
     "ok": false,
@@ -10427,10 +13706,10 @@
     "reason": "not run"
    },
    "kernel": "k_sel_eq0",
-   "level1": false,
-   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported control-flow class (cfTgtAnalyze; docs/support.md))",
+   "level1": true,
+   "level1_reason": null,
    "level2": false,
-   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported control-flow class (cfTgtAnalyze; docs/support.md))",
+   "level2_reason": "UNKNOWN (openObligation: profile checked-async: the control-flow class has no level-2 claim: the timing model of level 2 (RjLLVM.Timing.Async, asyncOkB) is about a straight-line instruction list (List TI), and the body of the class has s_cbranch_execz and EXEC masks (List CI); AsmClaimCF ... .checkedAsync is False (RjLLVM.Strict.AsmClaimCF.not_async). The profile checked-sync has a certificate for the class)",
    "source": {
     "index": 6,
     "ok": false,
@@ -10479,9 +13758,9 @@
    },
    "kernel": "k_sel_eq0",
    "level1": false,
-   "level1_reason": "UNKNOWN (openObligation: the machine stores (.ite (.cmp .eq (.const 0) (.buf 1)) (.leaf (.buf 2)) (.leaf (.buf 1))), the source (.ite (.cmp .eq (.buf 1) (.const 0)) (.leaf (.buf 2)) (.leaf (.buf 1))), and the two differ under some assignment of the conditions (joinOk))",
+   "level1_reason": "UNKNOWN (openObligation: the machine stores (.ite (.cmp .eq (.const 0) (.buf 1)) (.leaf (.buf 2)) (.leaf (.buf 1))), the source (.ite (.cmp .eq (.buf 1) (.const 0)) (.leaf (.buf 2)) (.leaf (.buf 1))), and the two differ under some assignment of the conditions, or the folds of loops differ (joinF))",
    "level2": false,
-   "level2_reason": "UNKNOWN (openObligation: the machine stores (.ite (.cmp .eq (.const 0) (.buf 1)) (.leaf (.buf 2)) (.leaf (.buf 1))), the source (.ite (.cmp .eq (.buf 1) (.const 0)) (.leaf (.buf 2)) (.leaf (.buf 1))), and the two differ under some assignment of the conditions (joinOk))",
+   "level2_reason": "UNKNOWN (openObligation: the machine stores (.ite (.cmp .eq (.const 0) (.buf 1)) (.leaf (.buf 2)) (.leaf (.buf 1))), the source (.ite (.cmp .eq (.buf 1) (.const 0)) (.leaf (.buf 2)) (.leaf (.buf 1))), and the two differ under some assignment of the conditions, or the folds of loops differ (joinF))",
    "source": {
     "index": 6,
     "ok": false,
@@ -10530,9 +13809,9 @@
    },
    "kernel": "k_sel_eq0",
    "level1": false,
-   "level1_reason": "UNKNOWN (openObligation: the machine stores (.ite (.cmp .eq (.const 0) (.buf 1)) (.leaf (.buf 2)) (.leaf (.buf 1))), the source (.ite (.cmp .eq (.buf 1) (.const 0)) (.leaf (.buf 2)) (.leaf (.buf 1))), and the two differ under some assignment of the conditions (joinOk))",
+   "level1_reason": "UNKNOWN (openObligation: the machine stores (.ite (.cmp .eq (.const 0) (.buf 1)) (.leaf (.buf 2)) (.leaf (.buf 1))), the source (.ite (.cmp .eq (.buf 1) (.const 0)) (.leaf (.buf 2)) (.leaf (.buf 1))), and the two differ under some assignment of the conditions, or the folds of loops differ (joinF))",
    "level2": false,
-   "level2_reason": "UNKNOWN (openObligation: the machine stores (.ite (.cmp .eq (.const 0) (.buf 1)) (.leaf (.buf 2)) (.leaf (.buf 1))), the source (.ite (.cmp .eq (.buf 1) (.const 0)) (.leaf (.buf 2)) (.leaf (.buf 1))), and the two differ under some assignment of the conditions (joinOk))",
+   "level2_reason": "UNKNOWN (openObligation: the machine stores (.ite (.cmp .eq (.const 0) (.buf 1)) (.leaf (.buf 2)) (.leaf (.buf 1))), the source (.ite (.cmp .eq (.buf 1) (.const 0)) (.leaf (.buf 2)) (.leaf (.buf 1))), and the two differ under some assignment of the conditions, or the folds of loops differ (joinF))",
    "source": {
     "index": 6,
     "ok": false,
@@ -10784,10 +14063,10 @@
     "reason": "not run"
    },
    "kernel": "k_sel_ugt_c",
-   "level1": false,
-   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported control-flow class (cfTgtAnalyze; docs/support.md))",
+   "level1": true,
+   "level1_reason": null,
    "level2": false,
-   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported control-flow class (cfTgtAnalyze; docs/support.md))",
+   "level2_reason": "UNKNOWN (openObligation: profile checked-async: the control-flow class has no level-2 claim: the timing model of level 2 (RjLLVM.Timing.Async, asyncOkB) is about a straight-line instruction list (List TI), and the body of the class has s_cbranch_execz and EXEC masks (List CI); AsmClaimCF ... .checkedAsync is False (RjLLVM.Strict.AsmClaimCF.not_async). The profile checked-sync has a certificate for the class)",
    "source": {
     "index": 6,
     "ok": false,
@@ -10835,10 +14114,10 @@
     "reason": "not run"
    },
    "kernel": "k_sel_ugt_c",
-   "level1": false,
-   "level1_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported control-flow class (cfTgtAnalyze; docs/support.md))",
+   "level1": true,
+   "level1_reason": null,
    "level2": false,
-   "level2_reason": "UNKNOWN (unsupportedTarget: the kernel body is not of the supported control-flow class (cfTgtAnalyze; docs/support.md))",
+   "level2_reason": "UNKNOWN (openObligation: profile checked-async: the control-flow class has no level-2 claim: the timing model of level 2 (RjLLVM.Timing.Async, asyncOkB) is about a straight-line instruction list (List TI), and the body of the class has s_cbranch_execz and EXEC masks (List CI); AsmClaimCF ... .checkedAsync is False (RjLLVM.Strict.AsmClaimCF.not_async). The profile checked-sync has a certificate for the class)",
    "source": {
     "index": 6,
     "ok": false,
@@ -17883,11 +21162,11 @@
   }
  ],
  "summary": {
-  "accepted_seq": 253,
-  "accepted_tv3": 181,
+  "accepted_seq": 302,
+  "accepted_tv3": 230,
   "by_class": {
    "controlFlow": {
-    "level1": 4,
+    "level1": 8,
     "level2": 0,
     "n": 12
    },
@@ -17902,12 +21181,12 @@
     "n": 76
    },
    "straight": {
-    "level1": 181,
-    "level2": 172,
-    "n": 188
+    "level1": 230,
+    "level2": 220,
+    "n": 252
    }
   },
-  "contract_ok_kernels": 69,
+  "contract_ok_kernels": 85,
   "errors": 0,
   "join_failures": [
    [
@@ -17921,16 +21200,12 @@
     "UNKNOWN (openObligation: the machine computes (.ac .smax (.ac .smin (.ac .smax (.buf 1) (.const 4294967196)) (.const 100)) (.ac .smin (.buf 1) (.const 4294967196))), the source (.ac .smin (.ac .smax ("
    ]
   ],
-  "kernels": 88,
-  "level1": 257,
+  "kernels": 104,
+  "level1": 310,
   "level1_causes": [
    [
     "UNKNOWN (unsupportedTarget: the kernel body is not of the supported class (docs/support.md))",
-    9
-   ],
-   [
-    "UNKNOWN (unsupportedTarget: the kernel body is not of the supported control-flow class (cfTgtAnalyze; docs/support.md))",
-    5
+    24
    ],
    [
     "UNKNOWN (openObligation: the machine computes (.ac .smax (.ac .smin (.ac .smax (.buf 1) (.const 4294967196)) (.const 100",
@@ -17941,57 +21216,61 @@
     2
    ],
    [
+    "UNKNOWN (unsupportedTarget: the kernel body is not of the supported control-flow class (cfTgtAnalyze; docs/support.md))",
+    1
+   ],
+   [
     "UNKNOWN (openObligation: the machine stores (.leaf (.sub (.ac .smax (.buf 1) (.buf 2)) (.ac .smin (.buf 1) (.buf 2)))), ",
     1
    ]
   ],
-  "level2": 244,
+  "level2": 292,
   "levels_per_config": {
    "O0-gisel": {
-    "level1": 64,
-    "level2": 61,
-    "n": 88
+    "level1": 76,
+    "level2": 71,
+    "n": 104
    },
    "O0-sdag": {
-    "level1": 65,
-    "level2": 62,
-    "n": 88
+    "level1": 81,
+    "level2": 76,
+    "n": 104
    },
    "O3-gisel": {
-    "level1": 64,
-    "level2": 60,
-    "n": 88
+    "level1": 74,
+    "level2": 69,
+    "n": 104
    },
    "O3-sdag": {
-    "level1": 64,
-    "level2": 61,
-    "n": 88
+    "level1": 79,
+    "level2": 76,
+    "n": 104
    }
   },
   "per_config": {
    "O0-gisel": {
-    "n": 88,
-    "seq": 63,
-    "tv3": 45
+    "n": 104,
+    "seq": 73,
+    "tv3": 55
    },
    "O0-sdag": {
-    "n": 88,
-    "seq": 64,
-    "tv3": 46
+    "n": 104,
+    "seq": 78,
+    "tv3": 60
    },
    "O3-gisel": {
-    "n": 88,
-    "seq": 63,
-    "tv3": 45
+    "n": 104,
+    "seq": 73,
+    "tv3": 55
    },
    "O3-sdag": {
-    "n": 88,
-    "seq": 63,
-    "tv3": 45
+    "n": 104,
+    "seq": 78,
+    "tv3": 60
    }
   },
-  "records": 352,
-  "sourceX_ok_kernels": 66,
+  "records": 416,
+  "sourceX_ok_kernels": 82,
   "source_causes": [
    [
     "getelementptr",
@@ -18152,8 +21431,12 @@
     1
    ]
   ],
-  "source_ok_kernels": 47,
+  "source_ok_kernels": 63,
   "target_causes": [
+   [
+    "v_bfi_b32 (opcode)",
+    13
+   ],
    [
     "v_mul_hi_u32 (opcode)",
     9
@@ -18239,6 +21522,14 @@
     2
    ],
    [
+    "v_xnor_b32_e64 (opcode)",
+    1
+   ],
+   [
+    "v_xnor_b32_e32 (opcode)",
+    1
+   ],
+   [
     "s_movk_i32 (opcode)",
     1
    ],
@@ -18251,6 +21542,6 @@
     1
    ]
   ],
-  "target_ok": 259
+  "target_ok": 308
  }
 }
