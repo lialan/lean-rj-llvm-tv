@@ -426,4 +426,16 @@ theorem vTgtOk_of_analyze {ps : List Param} {body : Array (BitVec 32)} {sp : VSp
         simp only [stBytes, VExpr.byte, VExpr.eval, hval]
   · rw [hmem, stMem_frame _ hF hx]
 
+/-- **The target obligation from two Boolean checks**: the step facts of the decoded body
+(`vtgt_body`) and `footOk` of the analysis result (`decide +kernel`). -/
+theorem vTgtOk_of_check {ps : List Param} {body : Array (BitVec 32)} {bv : Nat → VBuf}
+    (hfacts : ∀ P, vTgtDecode body = some P → ∀ b, VBodyFacts b body 0 P)
+    (hc : ((vTgtAnalyze ps body).map fun sp => footOk ps bv sp.accs) = some true) :
+    ∃ sp, vTgtAnalyze ps body = some sp ∧ VTgtOk (ewText body) ps bv sp.stores := by
+  cases h : vTgtAnalyze ps body with
+  | none => rw [h] at hc; cases hc
+  | some sp =>
+    rw [h, Option.map_some, Option.some.injEq] at hc
+    exact ⟨sp, rfl, vTgtOk_of_analyze h hfacts hc⟩
+
 end RjLLVM.Gen.Vec.Target
