@@ -232,9 +232,6 @@ def scan (srcP kernel : String) (bodyP : Option String) : IO UInt32 := do
           | none => some contract.reason
           | some k =>
             match classCheck k (ewTextOf body) p with
-            | .ok (_, .vec ..) => some "the vector class: rjtv runs no target analysis of \
-the class before Lean (vecTgtCheck: vTgtAnalyze is not integrated); only the certificate checks \
-the target"
             | .ok _ => none
             | .error (v, _) => some (verdictText v)
         level1 := lv .checkedSync

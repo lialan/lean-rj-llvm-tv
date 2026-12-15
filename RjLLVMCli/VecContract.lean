@@ -2,6 +2,8 @@
 import Lean.Data.Json
 import RjLLVM.Gen.Vec.Source.Analyze
 import RjLLVM.Gen.Vec.TV
+import RjLLVM.Gen.Vec.Target.Analyze
+import RjLLVM.Gen.Vec.Target.Check
 import RjLLVMCli.Front
 import RjLLVMCli.Contract
 import RjLLVMCli.StrictText
@@ -138,6 +140,13 @@ def vAccLean (a : VAcc) : String :=
 
 def vStoreLean (s : VStore) : String :=
   s!"⟨{s.param}, {s.stride}, {s.off},\n            {vExprLean s.val}⟩"
+
+/-- A `VSpec` (the result of the target analysis `vTgtAnalyze`) as a Lean term. -/
+def vSpecLean (sp : VSpec) : String :=
+  let ps := ", ".intercalate (sp.params.map Param.toLean)
+  let accs := ", ".intercalate (sp.accs.map vAccLean)
+  let sts := ",\n          ".intercalate (sp.stores.map vStoreLean)
+  s!"\{ params := [{ps}],\n    accs := [{accs}],\n    stores := [\n          {sts}] }"
 
 /-- The result of the source analysis as a Lean term. -/
 def vSrcLean (r : VSrc) : String :=
