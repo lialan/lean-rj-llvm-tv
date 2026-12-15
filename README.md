@@ -178,7 +178,8 @@ Measured on a 32-core machine with 251 GB of memory, with the library already bu
 |---|---|---|---|
 | Level 2, new kernel (`rjtv prove`, generated proof; `relu_i32`, `xorsub_i32`, `bitop3_shared_i32`) | 11 to 16 s | 3 GB | per kernel |
 | Level 1, new kernel (`--profile checked-sync`) | 8 to 11 s | 3 GB | per kernel |
-| Level 1, new kernel with control flow (`ifelse_i32`) | 31 s | 4.5 GB | per kernel |
+| Level 1, new kernel with control flow (`ifelse_i32`, `select_i32`, `uniform_i32`, `sum4_i32`) | 9 to 12 s | 3 to 3.7 GB | per kernel |
+| Level 1, new kernel with a loop (`sum_n_i32`, `prod_n_i32`) | 22 to 28 s | 3.4 GB | per kernel |
 | Replay of a generated certificate (`replay --strict`) | 11 to 13 s | 3 GB | per replay |
 | Prove or replay of a registry certificate (`fill_i32`, `add3_i32`, `add3_i32_O0`) | 1.5 s | 2 GB | per run |
 | `rjdiff`, 16 concrete trials | seconds | below 1 GB | per kernel |
@@ -186,14 +187,18 @@ Measured on a 32-core machine with 251 GB of memory, with the library already bu
 
 The machine body takes about 4 s: one Boolean check decodes the body once and gives the
 analysis and every instruction fact (`tgt_check`, evaluation in the kernel). With control flow,
-the VALU compares and `v_cndmask_b32` still have one tactic proof each: in `ifelse_i32`, the
-facts take 17 s, most of it for its one `v_cmpx`. At level 2, the timing check `asyncOkB` takes
+the same holds for every item, the VALU compares and `v_cndmask_b32` included (`cfg_check`):
+the machine body takes 5 to 7 s. A kernel with a loop spends most of its time on the source
+side: the source analysis and the check of the contract against the source accesses run the
+walk of the loop (about 15 s together). At level 2, the timing check `asyncOkB` takes
 about 3 s. The LLVM side takes below 1 s, because its theorems are proved once in the library.
 `rjtv prove` checks the generated modules that do not import each other at the same time.
 
 Before the ELF freeze, a new kernel took about 4 min and 25 GB, and a library build needed
 63 GB. Before the Boolean check of the body facts, a new kernel took 42 s to 2 min and 6 GB.
-Now the peak of a new kernel is 3 GB (4.5 GB with control flow) and of a library build 25 GB.
+Before the Boolean check of the VALU compares and `v_cndmask_b32`, a new kernel with control
+flow took up to 40 s and 4.5 GB. Now the peak of a new kernel is 3 GB (3.7 GB with control flow)
+and of a library build 25 GB.
 
 ## Status
 
@@ -214,9 +219,9 @@ accepts the kernel: straight-line (`srcAnalyze`), then straight-line with obliga
   list exactly: a dropped, weakened or extra entry gives INVALID INPUT. The certificate also
   proves that some input meets it, so the contract is not empty.
 * **Control flow has level 1 only.** The timing model of level 2 is defined over straight-line
-  code, so level 2 gives UNKNOWN with that reason. A control-flow kernel takes 1.5 to 3 min at
-  level 1 (`ifelse_i32`: 143 s, 5.6 GB; `uniform_i32`: 180 s, `sum4_i32`: 90 s, `sum_n_i32`:
-  101 s, `prod_n_i32`: 133 s, each 5.8 GB, measured two at a time).
+  code, so level 2 gives UNKNOWN with that reason. A control-flow kernel takes 9 to 28 s at
+  level 1 and at most 3.7 GB (`ifelse_i32`: 10 s; `select_i32`: 9 s; `uniform_i32`: 12 s;
+  `sum4_i32`: 9 s; `sum_n_i32`: 22 s; `prod_n_i32`: 28 s; one at a time, on a shared machine).
 * **Registry fixtures** (`fill_i32`, `add3_i32`, `add3_i32_O0`) have hand-written certificates
   (`RjLLVM.Strict.AsmExamples.*`); all other kernels get a generated one (`RjTV.Gen.strict`).
 
