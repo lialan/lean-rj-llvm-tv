@@ -38,6 +38,7 @@ theorem ifelse_sync : StrictAsm ⟨ifelse_i32_src, ifelse_i32_def, ifelse_i32_dl
     (by kernel_rfl) rfl (by decide +kernel) (by decide +kernel) IfElseI32.tgt IfElseI32.facts
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
 
 set_option maxHeartbeats 0 in
 /-- **`select_i32`, profile `checked-sync`, assembly path.** -/
@@ -49,5 +50,6 @@ theorem select_sync : StrictAsm ⟨select_i32_src, select_i32_def, select_i32_dl
     (by kernel_rfl) rfl (by decide +kernel) (by decide +kernel) SelectI32.tgt SelectI32.facts
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
 
 end RjLLVM.Strict.ClassExamples

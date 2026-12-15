@@ -405,18 +405,18 @@ variable (ps : List Param) (bases : Nat → Nat) (out : Nat)
 /-- **A log entry the contract permits**: it is complete, and each of its bytes may be used by
 its operation: a write only to the output buffer, a read (of kind `read`) only from the kernarg
 segment or a read buffer. -/
-def EntryPermitted (k : LogKey) : Prop :=
+def EntryPermitted (k : LogKey) (readable : Nat → Bool := fun _ => true) : Prop :=
   k.outcome = .complete ∧ ∀ j < k.size,
     (k.op = .write ∧ WriteOk bases out (k.addr + j)) ∨
-      (k.op = .read ∧ k.kind = some .read ∧ ReadOk ps bases out (k.addr + j))
+      (k.op = .read ∧ k.kind = some .read ∧ ReadOk ps bases out (k.addr + j) readable)
 
 end Perm
 
 /-- The entries of a run whose accesses are all `Permitted` are `EntryPermitted`. -/
-theorem entryPermitted_of_mem {ps : List Param} {bases : Nat → Nat} {out pb : Nat}
+theorem entryPermitted_of_mem {ps : List Param} {bases : Nat → Nat} {out pb : Nat} {readable : Nat → Bool}
     {P : List TI} {x : WaveState cfg × Bytes}
-    (hP : ∀ a ∈ progAccesses P x, Permitted ps bases out a) {k : LogKey}
-    (hk : k ∈ progKeys pb P x) : EntryPermitted ps bases out k := by
+    (hP : ∀ a ∈ progAccesses P x, Permitted ps bases out a readable) {k : LogKey}
+    (hk : k ∈ progKeys pb P x) : EntryPermitted ps bases out k readable := by
   obtain ⟨m1, m2⟩ := keys_cover pb P x k hk
   refine ⟨m1, fun j hj => ?_⟩
   obtain ⟨a, ha, h1, h2, h3⟩ := m2 j hj
@@ -476,12 +476,14 @@ theorem ew_log_permitted_entry {r : TgtResult}
     (hc : EWLaunchContract sp.params bases) {bufs : Nat → Fin 32 → BitVec 32}
     {args : Nat → BitVec 32} {b : Nat} {st : Isa.cdna5.State cfg}
     (hE : AbiEntry (ewText body) sp.params bases bufs args b st) {inp : Inputs}
-    (hrel : NoExternalReleases inp) :
+    (hrel : NoExternalReleases inp)
+    (readable : Nat → Bool := fun _ => true)
+    (hallow : ∀ k ∈ r.loads, readable k = true := by intros; rfl) :
     ∀ v, Reach (mstep cfg Table.forms5 inp) noExit st (.halt v) →
       ∃ es : List Access,
         v.cu.mem.vm.log = st.cu.mem.vm.log ++ es.toArray ∧
         v.cu.mem.vm.faults = st.cu.mem.vm.faults ∧
-        ∀ e ∈ es, EntryPermitted sp.params bases sp.out (key e) := by
+        ∀ e ∈ es, EntryPermitted sp.params bases sp.out (key e) readable := by
   intro v hv
   obtain ⟨v', hv', ⟨⟨es, hlog, hkeys⟩, hf, -⟩⟩ :=
     ew_tgt_log_entry htgt hfacts hkr hloads hout hptr hc hE hrel
@@ -491,7 +493,7 @@ theorem ew_log_permitted_entry {r : TgtResult}
   refine ⟨es, hlog, hf, fun e he => ?_⟩
   have hk : key e ∈ progKeys st.cu.mem.vm.layout.pageBytes r.prog (bodyEntryE st inp) := by
     rw [← hkeys]; exact List.mem_map_of_mem he
-  exact entryPermitted_of_mem (ew_tgt_access_entry htgt hkr hloads hout hptr hc hE inp) hk
+  exact entryPermitted_of_mem (ew_tgt_access_entry htgt hkr hloads hout hptr hc hE inp readable hallow) hk
 
 /-- **The halt of a `TV3At` instance logs only permitted entries.** For a family of entry
 states that meet the entry assumption on the contract: for every input of the contract and
@@ -515,7 +517,8 @@ theorem TV3At.log_permitted {D : LeanNanoLlvm.AST.Definition}
   intro i hi inp hrel
   obtain ⟨v, hv, hu, -⟩ := (h.2 i hi).2.2 inp hrel
   exact ⟨v, hv, hu,
-    ew_log_permitted_entry htgt hfacts hkr hloads hout hptr hi (hE i hi) hrel v hv⟩
+    ew_log_permitted_entry htgt hfacts hkr hloads hout hptr hi (hE i hi) hrel
+      (fun _ => true) (by intros; rfl) v hv⟩
 
 end Entry
 

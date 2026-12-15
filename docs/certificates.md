@@ -159,9 +159,22 @@ structure StrictAsm (src : Source) (code : Array (BitVec 32)) (entry : String)
     (contract : ContractDesc) (profile : Profile) (model : ModelVersion) : Prop where
   model_current : model = ModelVersion.current
   claim : AsmClaim src code entry contract profile
+  log : ContractLog code contract
 ```
 
-### The kernel classes (claim version 4)
+Claim version 5 adds `ContractLog` for all three classes. For every input in
+`contract.domain` and every synchronous execution from `AbiEntry` to halt under
+`NoExternalReleases`, faults stay unchanged. Every new log entry must respect the
+descriptor. Writes stay inside the writable output. Reads stay inside the kernarg
+segment or a buffer with read permission, even if the loaded value is discarded.
+The constructors use `contract.permits` on the target analysis load list to prove
+this property. Regenerate version 4 certificates to obtain this guarantee.
+
+Both `StrictAsm.checkedSync_module` and `StrictAsm.checkedAsync_module` expose
+`C = contract.domain`. The domain combines the launch constraints for the parameter
+kinds with `OblsHold` for the descriptor's preconditions on all 32 work-items.
+
+### The kernel classes (since claim version 4)
 
 `AsmClaim` is the disjunction of the claims of three kernel classes. The checked module
 (`RjLLVM.CheckedModule.check`) gives the class of a kernel: the first analysis that accepts the
@@ -267,7 +280,7 @@ The indices:
 | `entry` | the kernel symbol. |
 | `contract` | `ContractDesc`: the kernel name and, for each parameter, its kind and access permission, read from the user's contract JSON, and `pre`, the definedness obligations of the class with obligations (the contract's field `pre`, next table; `[]` for the other classes). `Bound` (`BoundObl`, `BoundCF`) requires it to be the canonical descriptor of the source. The fixed part of the contract (gfx1250, mi455x, one wave32, 128-byte buffers, no overlap) is `EWLaunchContract`. |
 | `profile` | `.checkedSync` or `.checkedAsync` (next section). `.legacySync` exists in the type; `rjtv prove` does not issue it. |
-| `model` | `ModelVersion`: the version of the claim (`claim`, `RjLLVM.Strict.claimVersion`; 3 since `StrictAsm` has `ModuleEnv` and the full module `ewFullAt`, 4 since `AsmClaim` has the three kernel classes and `ContractDesc` the precondition `pre`), the timing table version, the ids of its assumptions, the environment assumptions, the Lean toolchain and the dependency pins. It must be `ModelVersion.current`, so a certificate of another model or of an older claim does not check. |
+| `model` | `ModelVersion`: the version of the claim (`claim`, `RjLLVM.Strict.claimVersion`; 3 since `StrictAsm` has `ModuleEnv` and the full module `ewFullAt`, 4 since `AsmClaim` has the three kernel classes and `ContractDesc` the precondition `pre`, 5 since `StrictAsm` checks target load permissions), the timing table version, the ids of its assumptions, the environment assumptions, the Lean toolchain and the dependency pins. It must be `ModelVersion.current`, so a certificate of another model or of an older claim does not check. |
 
 The constructors `StrictAsm.legacy_of_checks`, `sync_of_checks` and `async_of_checks` take the
 per-kernel checks (the source analysis, the body analysis and its per-instruction facts, the
@@ -462,8 +475,8 @@ The type of `cert` depends only on the inputs, the profile and the model of the 
 
 `result.json` has these fields:
 
-* `verdict`; `reason` (`kind` and `detail`) if the verdict is not `VERIFIED`; `level` only if
-  the verdict is `VERIFIED`; `format` (3);
+* `verdict` with `level` (`tv2`) for VERIFIED or `reason` (`kind` and `detail`) otherwise
+* `format` (3), `certificate_type` (`StrictAsm`) and `entry_assumption` (`AbiEntry`)
 * `command`, `kernel`, `profile`, `guarantee` (`SYNC_MODEL`, `ASYNC_MODEL`, only for VERIFIED),
   `claim`;
 * `theorem` (`RjTV.Cert.cert`), `theorem_type` (the full `StrictAsm` text),
@@ -530,7 +543,7 @@ Then `prove` writes the certificate and runs Lean:
 | Lean fails for another reason | UNKNOWN | `proofFailed` |
 | The output has `error` or `sorry` | UNKNOWN | `proofFailed` |
 | The axioms of `cert` are not reported, or one is not in `allowed_axioms` | UNKNOWN | `proofFailed` |
-| Otherwise | VERIFIED, level tv3, shown with the guarantee of the profile | |
+| Otherwise | VERIFIED, level tv2 for `StrictAsm`, with `AbiEntry` and the profile guarantee | |
 
 The allowed axioms are `propext`, `Classical.choice` and `Quot.sound` (`RjLLVM.allowedAxioms`).
 
@@ -555,9 +568,10 @@ certificate files (it works in `replay/`).
 
 `replay --strict` also:
 
+* checks the recorded `certificate_type` and `entry_assumption` for format 3
 * compares the recorded `environment` with the current one: the toolchain, `lean --version`,
   the revision of each dependency in `lake-manifest.json`, the lakefile pins and the model
-  (timing table, its assumptions, the environment assumptions, the model's toolchain and pins).
+  (claim version, timing table, its assumptions, environment assumptions, toolchain and pins).
   A difference is INVALID INPUT (`certificateMismatch`) with the list of differences. Without
   `--strict`, the differences are warnings;
 * requires the replayed verdict to be the recorded verdict; a different verdict is UNKNOWN
@@ -626,10 +640,10 @@ kernarg offset, no store, no `s_endpgm`, a wrong value register, swapped `v_add3
 each is UNKNOWN, never VERIFIED; the equivalent `asm_swap_ok` is VERIFIED
 (`RJTV_REGRESS_NO_PROOF=1` skips the two proofs).
 
-`scripts/matrix.sh` is the regression matrix (`docs/matrix.md`): for each of the six fixtures,
+`scripts/matrix.sh` is the regression matrix (`docs/matrix.md`): for each of the 20 fixtures,
 each profile and each of `input.ll` and `input.raw.ll`, `rjtv prove --asm kernel.s` and then
 `rjtv replay --strict`. A row passes only if prove is VERIFIED with the `StrictAsm` type of the
-profile and the strict replay gives the same verdict. Unsupported items, UNKNOWN and skipped rows
+profile, the scope is TV2 with `AbiEntry` and strict replay gives the same verdict. Unsupported items, UNKNOWN and skipped rows
 count as not passed. `RJTV_MATRIX_NO_PROOF=1` runs only the rows without a Lean run.
 
 ## `rjdiff`: concrete differential tests
@@ -645,7 +659,9 @@ lake exe rjdiff --source input.ll --target kernel.hsaco --kernel fill_i32 \
   [--source-fuel 100000] [--input build/diff/input.json]
 ```
 
-`rjdiff` does not import `RjLLVM`. It parses the source at run time
+`rjdiff` checks the contract preconditions against the source, then evaluates them for every
+work-item before comparison. Each recorded argument must occur exactly once. It parses the
+source at run time
 (`LeanNanoLlvm.AST.Parser.parseLlvmModule`) and runs the interpreter (`execStep`) for each
 work-item. It runs the target with `RjIsa.Launch.launch` and `Isa.cdna5.run`. The exit codes are
 the codes of `rjtv`. `DIR/result.json` has the verdict, the outcome of each trial and, for a

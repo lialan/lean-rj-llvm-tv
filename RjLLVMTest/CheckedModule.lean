@@ -142,6 +142,19 @@ def mutate (old new : String) : String := fill.replace old new
   "range(i32 0, 1024) i64 @llvm.amdgcn.workitem.id.x()") "fill_i32" "unsupported"
 #guard kindIs (mutate "range(i32 0, 1024) i32 @llvm.amdgcn.workitem.id.x()"
   "range(i32 0, 16) i32 @llvm.amdgcn.workitem.id.x()") "fill_i32" "unsupported"
+-- Whitespace before the argument list must preserve both the call and its attributes.
+def spaced := mutate "call i32 @llvm.amdgcn.workitem.id.x()" "call i32 @llvm.amdgcn.workitem.id.x ()"
+#guard kindIs spaced "fill_i32" "ok"
+#guard kindIs (spaced.replace "\"amdgpu-no-wwm\"" "\"amdgpu-no-workitem-id-x\"") "fill_i32" "undefined"
+#guard kindIs (spaced.replace "id.x ()" "id.x () #99") "fill_i32" "invalid"
+#guard kindIs ((spaced.replace "%i = tail" "%i=tail").replace "id.x ()" "id.x () #99")
+  "fill_i32" "invalid"
+#guard kindIs (spaced.replace "id.x ()" "id.x\t( ) nounwind ; call comment") "fill_i32" "ok"
+#guard kindIs (spaced.replace "id.x ()" "id.x () #99x") "fill_i32" "invalid"
+#guard kindIs (spaced.replace "id.x ()" "id.x ()\n  #0") "fill_i32" "unsupported"
+#guard kindIs (spaced.replace "id.x ()" "id.x ()\n  %j=call i32 @llvm.amdgcn.workitem.id.x () #99")
+  "fill_i32" "invalid"
+#guard kindIs (spaced.replace "%0 = zext nneg" "#99 %0 = zext") "fill_i32" "unsupported"
 -- Unsupported metadata on the store.
 #guard kindIs (mutate "store i32 %value, ptr addrspace(1) %p, align 4"
   "store i32 %value, ptr addrspace(1) %p, align 4, !nontemporal !2" ++ "!2 = !{i32 1}\n")
@@ -177,6 +190,9 @@ def smaxSrc (decl : String) : String :=
 #guard kindIs (smaxSrc "\ndeclare i64 @llvm.smax.i32(i32, i32)\n") "fill_i32" "unsupported"
 #guard kindIs (smaxSrc "\ndeclare i32 @llvm.smax.i32(i32, i32) nobuiltin\n") "fill_i32" "unsupported"
 #guard kindIs (smaxSrc "") "fill_i32" "invalid"
+-- This argument attribute is discarded by the parser.
+#guard kindIs ((smaxSrc "\ndeclare i32 @llvm.smax.i32(i32, i32)\n").replace
+  "i32 %value, i32 0" "i32 returned %value, i32 0") "fill_i32" "unsupported"
 -- A call of another function.
 #guard kindIs ((mutate "store i32 %value" "%m = tail call i32 @helper(i32 %value)\n  store i32 %m")
     ++ "\ndeclare i32 @helper(i32)\n") "fill_i32" "unsupported"

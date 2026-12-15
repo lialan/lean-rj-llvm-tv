@@ -154,7 +154,7 @@ def parseHeader (n : Nat) (l : String) : Option Header := do
   let headText := before l "@"
   let rest ← after? l "@"
   let name := takeWhile isNameChar rest
-  let tail := rest.drop name.length |>.toString
+  let tail := (rest.drop name.length).trimAsciiStart.toString
   let (ps, post) ← paren? tail
   let preToks := joinAlign ((toks headText).drop 1)
   -- The return type: the last token, or the last two for `ptr addrspace(N)`.
@@ -167,6 +167,7 @@ def parseHeader (n : Nat) (l : String) : Option Header := do
   let postToks := (joinAlign (toks post)).filter (· ≠ "{")
   let groups := postToks.filterMap fun t =>
     if t.startsWith "#" then (t.drop 1).toString.toNat? else none
+  guard (groups.length == (postToks.filter (·.startsWith "#")).length)
   let quotedAttrs := postToks.filter (·.startsWith "\"")
   let others := postToks.filter fun t => !t.startsWith "#" && !t.startsWith "\""
   pure { line := n, name, pre, retTy, params, post := others, groups, inlineQuoted := quotedAttrs }
@@ -182,8 +183,8 @@ structure Inst where
   /-- The tokens after the opcode that are flags or keywords (`nneg`, `inbounds`, `nsw`,
   `volatile`, `atomic`, fast-math flags, `tail`). -/
   flags : List String
-  /-- The callees (`@name(`) of the line. -/
-  callees : List String
+  /-- The direct callee of a call with a complete argument list. -/
+  callee? : Option String
   /-- The tokens after the argument list of a call: `#N` and inline call-site attributes. -/
   callAttrs : List String
   /-- The tokens between `call` and the callee, other than the return type: calling convention,
@@ -204,11 +205,13 @@ def parseInst (n : Nat) (l : String) : Inst :=
   let t := trim l
   let ps := pieces t
   let first := (ps.headD "")
-  let ft := toks first
-  let (opPos, ts) := match ft with
-    | _ :: "=" :: rest => (true, rest)
-    | rest => (false, rest)
-  let _ := opPos
+  -- An SSA assignment need not have spaces around '='. Ignore '=' inside quoted names.
+  let rhs := if first.startsWith "%" then
+    match splitTop (· == '=') first with
+    | _ :: rest@(_ :: _) => "=".intercalate rest
+    | _ => first
+    else first
+  let ts := toks rhs
   -- `tail call`: the opcode is the first token that is not a call marker.
   let markers := ts.takeWhile (fun w => w == "tail" || w == "musttail" || w == "notail")
   let ts' := ts.drop markers.length
@@ -219,31 +222,27 @@ def parseInst (n : Nat) (l : String) : Inst :=
   let md := (ps.drop 1).filterMap fun p =>
     if p.startsWith "!" then some (takeWhile (fun c => c != ' ' && c != '\t') (p.drop 1).toString)
     else none
-  let callees := match t.splitOn "@" with
-    | _ :: rest => rest.filterMap fun s =>
-        let nm := takeWhile isNameChar s
-        if (s.drop nm.length).toString.startsWith "(" then some nm else none
-    | [] => []
-  let (callAttrs, callPre) :=
-    if opcode == "call" then
-      match after? first "@" with
-      | some r =>
-        let nm := takeWhile isNameChar r
-        let tl := (r.drop nm.length).toString
-        let post := match paren? tl with
-          | some (_, post) => toks post
-          | none => []
-        let preT := (toks (before (after? first "call" |>.getD "") "@"))
-        -- the last token(s) before the callee are the return type
-        let preT := match preT.reverse with
-          | a :: "ptr" :: r => if a.startsWith "addrspace(" then r.reverse else
-              (a :: "ptr" :: r).reverse.dropLast
-          | _ :: r => r.reverse
-          | [] => []
-        (post, preT)
-      | none => ([], [])
-    else ([], [])
-  { line := n, text := t, opcode, flags, callees, callAttrs, callPre, metadata := md }
+  -- Read the name and the attributes from the same complete direct call.
+  let call? : Option (String × List String × List String) := do
+    guard (opcode == "call" && md.length == ps.length - 1)
+    let [pre, rest] := splitTop (· == '@') rhs | none
+    let name := takeWhile isNameChar rest
+    guard (!name.isEmpty)
+    let (args, post) ← paren? (rest.drop name.length).trimAsciiStart.toString
+    -- The parser discards some argument attributes (e.g. returned). Accept only
+    -- the unadorned type and operand of a supported intrinsic argument.
+    guard (trim args == "" || (pieces args).all fun arg =>
+      match toks arg with
+      | ["i32", _] | ["i1", _] | ["ptr", "addrspace(1)", _] | ["ptr", "addrspace(8)", _] => true
+      | _ => false)
+    -- Supported intrinsics return i32 or void.
+    let preT := (toks pre).drop (markers.length + 1)
+    guard (preT.getLast? == some "i32" || preT.getLast? == some "void")
+    return (name, toks post, preT.dropLast)
+  let (callee?, callAttrs, callPre) := match call? with
+    | some (name, attrs, pre) => (some name, attrs, pre)
+    | none => (none, [], [])
+  { line := n, text := t, opcode, flags, callee?, callAttrs, callPre, metadata := md }
 
 /-! ## The manifest -/
 
@@ -276,7 +275,7 @@ structure Manifest where
 
 /-- A block label line. -/
 def labelInst (n : Nat) (l : String) : Inst :=
-  { line := n, text := l, opcode := "label", flags := [], callees := [], callAttrs := [],
+  { line := n, text := l, opcode := "label", flags := [], callee? := none, callAttrs := [],
     callPre := [], metadata := [] }
 
 /-- The value of `key = "value"`. -/
@@ -304,6 +303,7 @@ def ofText (text : String) : Manifest := Id.run do
     let l := trim raw
     match cur with
     | some (h, body) =>
+      let l := trim ((splitTop (· == ';') l).headD "")
       if l == "}" then
         m := { m with defs := m.defs ++ [⟨h, body.toList⟩] }
         cur := none

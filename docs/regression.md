@@ -20,7 +20,7 @@ lake exe rjdiff --source input.ll --target kernel.hsaco --kernel K --contract C.
   [--trials N (16)] [--seed S (1)] [--fuel F (2000)] [--source-fuel F (100000)] [--input FILE]
 ```
 
-Inputs. For each trial, `rjdiff` makes an input that meets the contract:
+Inputs. `rjdiff` checks candidate inputs before running either interpreter.
 
 * each `global_buffer` is at a fixed address: from `0x1000000`, page-aligned (and aligned to
   `align`), 64 KiB between buffers. The addresses are away from the code object (`0x10000`) and
@@ -28,8 +28,15 @@ Inputs. For each trial, `rjdiff` makes an input that meets the contract:
 * trial 0: all buffer bytes and all scalars are 0. Trial 1: all buffer bytes are `0xff` and all
   scalars are all ones. Later trials: random bytes and scalars from `--seed` (splitmix64);
 * `--input FILE` runs one recorded input (the `input.json` of a counterexample). The input must
-  meet the contract (sizes, alignment, non-null, disjoint, away from the code object and the
-  kernarg segment), else the verdict is INVALID INPUT (`contractUnsat`).
+  supply exactly one value per argument and meet the contract (sizes, alignment, non-null,
+  disjoint, away from the code object and the kernarg segment). Otherwise the verdict is
+  INVALID INPUT (`contractUnsat`).
+
+The obligations in `pre` must match the source obligations in order. For a nonempty `pre`,
+`rjdiff` supports one workgroup of 32 work-items with at least 128 bytes per buffer. It checks
+every obligation on the initial scalar values and little-endian buffer words for all 32
+work-items. A failing generated trial is skipped. A failing recorded input gives INVALID INPUT
+(`contractUnsat`). Neither can produce a counterexample.
 
 Source. The work-items run one after another, in the order of their IDs, on one memory. Each one
 is a call of the kernel under the interpreter with the default oracle and
@@ -119,9 +126,9 @@ with `llvm-mc -mcpu=gfx1250 -show-encoding`.
 | `misaligned_input` | INVALID INPUT (`contractUnsat`), exit 3 | `--input` with `out` at `0x1000002` |
 | `rjtv_prove_{store_off4,last_lane,kernarg_off,no_store,swap_src}` | COUNTEREXAMPLE, exit 1 | `rjtv prove --target` on the mutant (the words of its kernel symbol): no hand-written certificate binds it, the generated path fails in the body analysis or the join, and `rjdiff` finds the counterexample |
 | `rjtv_prove_{no_endpgm,no_endpgm_loop,bad_opcode}` | UNKNOWN (`unsupportedTarget`), exit 2 | the words are outside the class (no `s_endpgm` at the end, or the prologue changed) and `rjdiff` finds no counterexample |
-| `rjtv_prove_swap_ok` | VERIFIED tv3, exit 0 | the equivalent mutant: the generated `StrictAsm` certificate of its words proves it (about 6 GB; `RJTV_REGRESS_NO_PROOF=1` skips it) |
+| `rjtv_prove_swap_ok` | VERIFIED tv2, exit 0 | the equivalent mutant: the generated `StrictAsm` certificate of its words proves it (about 6 GB; `RJTV_REGRESS_NO_PROOF=1` skips it) |
 | `rjtv_prove_asm_{store_off4,kernarg_off,no_store,no_endpgm,value_reg,swap_src}` | UNKNOWN, exit 2 | `rjtv prove --asm` on `kernel.s` with one line changed (a store offset, a kernarg offset, no store, no `s_endpgm`, the value from `s1`, `v_add3_u32 v1, v2, v2, v3`): the body analysis or the join fails; there is no code object for `rjdiff` |
-| `rjtv_prove_asm_swap_ok` | VERIFIED tv3, exit 0 | `v_add3_u32 v1, v1, v2, v3`: the generated certificate proves it (`RJTV_REGRESS_NO_PROOF=1` skips it) |
+| `rjtv_prove_asm_swap_ok` | VERIFIED tv2, exit 0 | `v_add3_u32 v1, v1, v2, v3`: the generated certificate proves it (`RJTV_REGRESS_NO_PROOF=1` skips it) |
 | `<mutant>_replay` | COUNTEREXAMPLE, exit 1 | the replay command of each counterexample gives the same difference (kind, target end, first differing byte, first stray write, input) |
 
 Every `rjdiff` case also fails if the output has the word VERIFIED.

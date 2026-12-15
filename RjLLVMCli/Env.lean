@@ -136,7 +136,7 @@ def envDiffs (recorded current : Json) : List String := Id.run do
       out := out ++ [s!"{k}: certificate {(field recorded k).compress}, current {(field current k).compress}"]
   let rm := field recorded "model"
   let cm := field current "model"
-  for k in ["timing_table", "timing_assumptions", "environment", "toolchain", "deps"] do
+  for k in ["claim_version", "timing_table", "timing_assumptions", "environment", "toolchain", "deps"] do
     let a := field rm k
     let b := field cm k
     if a.compress != b.compress then

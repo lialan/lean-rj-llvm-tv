@@ -706,9 +706,9 @@ local notation "cfg" => @WaveConfig.gfx1250R RjLLVM.ISA.fillRegs
 
 /-- **The log keys of one instruction are permitted** when its run-time requirement holds on
 `permLayout` (`keys_cover` of the one-instruction list). -/
-theorem ti_keys_permitted {ps : List Param} {bases : Nat → Nat} {out pb : Nat} {i : TI}
-    {t : WaveState cfg} (h : i.Pre {} (permLayout ps bases out) t) :
-    ∀ x ∈ i.keys pb t, EntryPermitted ps bases out x := by
+theorem ti_keys_permitted {ps : List Param} {bases : Nat → Nat} {out pb : Nat} {readable : Nat → Bool} {i : TI}
+    {t : WaveState cfg} (h : i.Pre {} (permLayout ps bases out readable) t) :
+    ∀ x ∈ i.keys pb t, EntryPermitted ps bases out x readable := by
   intro x hx
   refine entryPermitted_of_mem (P := [i]) (x := (t, fun _ => 0)) (pb := pb)
     (fun a ha => permitted_of_accessOk (accessOk_of_tpre [i] (t, fun _ => 0) ⟨h, trivial⟩ a ha))
@@ -735,12 +735,14 @@ theorem cf_log_permitted_entry {r : CTgtResult}
     (hc : EWLaunchContract sp.params bases) {bufs : Nat → Fin 32 → BitVec 32}
     {args : Nat → BitVec 32} {b : Nat} {st : Isa.cdna5.State cfg}
     (hE : AbiEntry (ewText body) sp.params bases bufs args b st) {inp : Inputs}
-    (hrel : NoExternalReleases inp) :
+    (hrel : NoExternalReleases inp)
+    (readable : Nat → Bool := fun _ => true)
+    (hallow : ∀ k ∈ r.loads, readable k = true := by intros; rfl) :
     ∀ v, Reach (mstep cfg Table.forms5 inp) noExit st (.halt v) →
       ∃ es : List Access,
         v.cu.mem.vm.log = st.cu.mem.vm.log ++ es.toArray ∧
         v.cu.mem.vm.faults = st.cu.mem.vm.faults ∧
-        ∀ e ∈ es, EntryPermitted sp.params bases sp.out (key e) := by
+        ∀ e ∈ es, EntryPermitted sp.params bases sp.out (key e) readable := by
   intro v hv
   -- the accesses on the machine layout
   have hacc : ∀ {k}, isPtrAt sp.params k = true → ∀ kind, (kind = .read ∨ kind = .write) →
@@ -756,7 +758,7 @@ theorem cf_log_permitted_entry {r : CTgtResult}
       x < bases k + 128 → ¬ WriteOk bases sp.out x := by
     intro k hk hko x h1 h2 ⟨h3, h4⟩
     rcases hc.sep k sp.out hk hptr hko with h | h <;> omega
-  have hloadP : AccessOk (permLayout sp.params bases sp.out)
+  have hloadP : AccessOk (permLayout sp.params bases sp.out readable)
       ⟨.read, RjLLVM.Fill.kernAddr (s0E st inp), r.kargRead⟩ := by
     rw [s0E_kernAddr hE inp]
     refine ⟨by show ewKargAddr + r.kargRead ≤ _; simp only [ewKargAddr]; omega,
@@ -766,7 +768,7 @@ theorem cf_log_permitted_entry {r : CTgtResult}
     rw [show (BitVec.ofNat 64 ewKargAddr).toNat = ewKargAddr from rfl]
     exact dataOk_read (hnoK _ (by omega) (by omega)) List.mem_cons_self
       ⟨by simp, by simp only; omega⟩
-  have hinP : ∀ k ∈ r.loads, AccessOk (permLayout sp.params bases sp.out)
+  have hinP : ∀ k ∈ r.loads, AccessOk (permLayout sp.params bases sp.out readable)
       ⟨.read, argPtr sp.params st.cu.mem.vm.mem.get (s0E st inp) k, 128⟩ := by
     intro k hkl
     obtain ⟨hk, hko⟩ := hloads k hkl
@@ -776,8 +778,8 @@ theorem cf_log_permitted_entry {r : CTgtResult}
     simp only [toNat_ofNat_of_fits hf]
     refine dataOk_read (hnoB k hk hko _ (by omega) (by simp only at hj ⊢; omega))
       (r := ⟨bases k, 128, roPerm⟩) (List.mem_cons_of_mem _ ?_) ⟨by simp, by simp only at hj ⊢; omega⟩
-    exact List.mem_filterMap.2 ⟨k, List.mem_range.2 (lt_of_isPtrAt hk), by simp [hk, hko]⟩
-  have houtP : AccessOk (permLayout sp.params bases sp.out)
+    exact List.mem_filterMap.2 ⟨k, List.mem_range.2 (lt_of_isPtrAt hk), by simp [hk, hko, hallow k hkl]⟩
+  have houtP : AccessOk (permLayout sp.params bases sp.out readable)
       ⟨.write, argPtr sp.params st.cu.mem.vm.mem.get (s0E st inp) r.out, 128⟩ := by
     rw [hout, s0E_argPtr hc hE inp hptr]
     have hf := hc.fits _ hptr
@@ -787,7 +789,7 @@ theorem cf_log_permitted_entry {r : CTgtResult}
   -- the run to the halt
   obtain ⟨v', ks, hv', ⟨⟨es, hlog, hkeys⟩, hf, -⟩, hks⟩ :=
     cf_kernel_ids_log hrel (fun _ => True) (fun _ => True) (fun _ => True)
-      (EntryPermitted sp.params bases sp.out) (fun _ _ h => ti_keys_permitted h)
+      (fun x => EntryPermitted sp.params bases sp.out x readable) (fun _ _ h => ti_keys_permitted h)
       (abiEntry_minv hE inp) hE.pc (abiEntry_body hE) (abiEntry_end hE)
       (by decide) (fun l hl => by rw [s0E_readCell]; exact hE.v0 l hl)
       (fun l hl => by rw [s0E_exec hE]; revert l; decide) htgt hfacts

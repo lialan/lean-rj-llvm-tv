@@ -386,23 +386,38 @@ ptr addrspace(1), ptr addrspace(8) and i32)")
     pidx := pidx + 1
   -- The body: flags, metadata, calls.
   let mut called : List String := []
+  -- Preserve positions and repeated calls. A continuation line must not hide attributes.
+  let mut sites : Array (Option (String × Bool × Bool)) := #[]
   for i in d.body do
+    if i.opcode == "label" && i.text.endsWith ":" && !i.text.startsWith "#" then continue
+    -- An attribute on the next line can share that line with another instruction.
+    -- Counting instructions alone would miss it (e.g. "#99 %j = zext ...").
+    unless i.text.startsWith "%" || ["call", "store", "br", "ret"].contains i.opcode do
+      throw (.unsupported s!"line {i.line}: expected one complete instruction per line")
     for f in i.flags do
       let (r, o) ← decide1 i.line s!"{i.opcode}" (.instFlag i.opcode) f
       recs := recs ++ [r]; obls := obls ++ o
     for md in i.metadata do
       let (r, o) ← decide1 i.line s!"{i.opcode}" .metadata md
       recs := recs ++ [r]; obls := obls ++ o
-    for c in i.callees do
+    if i.opcode == "call" then
+      let some c := i.callee? |
+        throw (.unsupported s!"line {i.line}: expected one complete direct call")
       unless c == widText || libTexts.contains c do
         throw (.unsupported s!"line {i.line}: the kernel calls @{c}; the class calls only \
 @{widText} and the intrinsics {", ".intercalate (libTexts.map ("@" ++ ·))}")
       unless called.contains c do called := called ++ [c]
-    if i.opcode == "call" then
-      let ga ← groupAttrs m (groupRefs i.callAttrs)
+      let groups := groupRefs i.callAttrs
       let inl := i.callAttrs.filter (!·.startsWith "#")
-      let (r, o) ← decideAll i.line "call site" .callSite (ga ++ inl ++ i.callPre)
+      unless groups.length + inl.length == i.callAttrs.length do
+        throw (.invalid s!"line {i.line}: malformed call-site attribute group")
+      let attrs := (← groupAttrs m groups) ++ inl ++ i.callPre
+      let (r, o) ← decideAll i.line "call site" .callSite attrs
       recs := recs ++ r; obls := obls ++ o
+      let noWrites := attrs.any fun a => a.startsWith "memory(" && !a.contains "write"
+      sites := sites.push (some (c, i.flags.contains "tail", noWrites))
+    else
+      sites := sites.push none
   -- 5. Declarations and other definitions.
   let mut decls : List DeclInfo := []
   for dc in m.decls do
@@ -471,6 +486,20 @@ intrinsic name")
 `{defn.prototype.callingConv}`, not amdgpu_kernel")
   unless defn.args.length == params.length do
     throw (.unsupported s!"@{kernel}: the parser and the manifest disagree on the parameters")
+  -- Check the call-site information retained by the parser against the raw attributes.
+  let mut parsed := #[]
+  for block in defn.blocks do
+    for (_, inst) in block.code do
+      match inst with
+      | .call _ _ (.identifier (.global_id (.name c))) args [] [] false site =>
+        unless site.callingConv == "" && args.all (·.2.2.isEmpty) do
+          throw (.unsupported s!"@{kernel}: unsupported calling convention or argument attributes")
+        parsed := parsed.push (some (c, site.isTail, site.noWrites))
+      | .call .. => throw (.unsupported s!"@{kernel}: unsupported call or call-site attributes")
+      | _ => parsed := parsed.push none
+    parsed := parsed.push none  -- The terminator.
+  unless parsed == sites do
+    throw (.unsupported s!"@{kernel}: the parser and the manifest disagree on the call sites")
   let dl := pm.dataLayout
   unless dlOk dl do
     throw (.unsupported "the DataLayout does not give the facts the proof needs (dlOk)")

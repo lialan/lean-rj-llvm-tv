@@ -96,7 +96,9 @@ def headerAttrs (header : String) : List Nat × List String :=
 /-- The `llvm.amdgcn.*` intrinsics that a line calls. -/
 def amdgcnCalls (line : String) : List String :=
   match line.splitOn "@llvm.amdgcn." with
-  | _ :: rest => rest.map fun s => takeWhile (fun c => c != '(') s
+  | _ :: rest => rest.filterMap fun s =>
+      let name := takeWhile isNameChar s
+      if (s.drop name.length).trimAsciiStart.startsWith "(" then some name else none
   | [] => []
 
 structure Define where

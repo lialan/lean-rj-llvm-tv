@@ -30,8 +30,7 @@ Acceptance:
 * `level1`, `level2`: every check that the generated certificate of profile `checked-sync`
   (level 1) or `checked-async` (level 2) decides passes, for the kernel class of `rjtv scan`
   (`class`: `straight`, `obligations`, `controlFlow`; level 2 is never claimed for
-  `controlFlow`): `rjtv prove --asm/--target` would issue VERIFIED (the Lean run checks the same
-  facts again).
+  `controlFlow`). This counts analysis results only. No certificates are built or replayed.
 
 Tools: LLVM_BIN (default $HOME/llvm-project/build/bin), LLD (default /opt/rocm/llvm/bin/ld.lld),
 RJTV (default .lake/build/bin/rjtv).
@@ -615,8 +614,10 @@ def markdown(summary, baseline=None):
          "of the plan alone and in small combinations), each compiled with the pinned LLVM in "
          "four configurations (`opt -O3`, then `llc -O3`/`-O0` with `-global-isel=0`/`1`): "
          f"{s['records']} code objects. `rjtv scan` runs the analyses on each.", "",
-         "* **TV3**: `rjtv contract`, the target analysis and the join accept: `rjtv prove` "
-         "can issue the TV3 certificate.",
+         "These counts measure analysis acceptance only. The scan does not issue or replay "
+         "certificates.", "",
+         "* **Plain join** (`accepted_tv3` in JSON): the contract, target analysis and plain "
+         "join accept.",
          "* **Sequence**: the extended source analysis (`srcAnalyzeX`, with its definedness "
          "obligations), the target analysis and the join accept: the instruction-sequence "
          "theorem `RjLLVM.Gen.SeqTV.ew_seq_tv` applies (for the inputs that meet the "
@@ -629,17 +630,17 @@ def markdown(summary, baseline=None):
         if baseline:
             line += f" {pct(baseline[key], baseline[total])} |"
         return line
-    L.append(row("Accepted, TV3", "accepted_tv3"))
+    L.append(row("Accepted, plain join", "accepted_tv3"))
     L.append(row("Accepted, sequence", "accepted_seq"))
     L.append(row("Kernels with an accepted contract", "contract_ok_kernels", "kernels"))
     L.append(row("Kernels the plain source analysis accepts", "source_ok_kernels", "kernels"))
     L.append(row("Kernels the extended source analysis accepts", "sourceX_ok_kernels", "kernels"))
     L.append(row("Code objects the target analysis accepts", "target_ok"))
-    L += ["", "| Configuration | Code objects | TV3 | Sequence |", "|---|---|---|---|"]
+    L += ["", "| Configuration | Code objects | Plain join | Sequence |", "|---|---|---|---|"]
     for k, v in s["per_config"].items():
         L.append(f"| `{k}` | {v['n']} | {pct(v['tv3'], v['n'])} | {pct(v['seq'], v['n'])} |")
     if "by_class" in s:
-        L += ["", "## Certificates by kernel class and level", "",
+        L += ["", "## Analysis acceptance by kernel class and profile", "",
               "`rjtv scan` (`class`, `level1`, `level2`): every check that the generated "
               "certificate of `checked-sync` (level 1) or `checked-async` (level 2) decides "
               "passes. Level 2 is not claimed for the control-flow class.", "",
@@ -714,7 +715,7 @@ def main():
                                                indent=1, sort_keys=True) + "\n")
     pathlib.Path(a.md).write_text(markdown(summary, base))
     print(f"coverage: {summary['kernels']} kernels, {summary['records']} code objects, "
-          f"errors {summary['errors']}; TV3 {pct(summary['accepted_tv3'], summary['records'])}, "
+          f"errors {summary['errors']}; plain join {pct(summary['accepted_tv3'], summary['records'])}, "
           f"sequence {pct(summary['accepted_seq'], summary['records'])}, "
           f"level 1 {pct(summary['level1'], summary['records'])}, "
           f"level 2 {pct(summary['level2'], summary['records'])}")

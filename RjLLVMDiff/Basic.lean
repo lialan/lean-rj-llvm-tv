@@ -100,6 +100,7 @@ structure ContractInfo where
   grid : List Nat
   workgroup : List Nat
   args : List ArgSpec
+  pre : List RjLLVM.Gen.Source.Obl
   deriving Repr
 
 private def getNat? (j : Json) (k : String) : Option Nat :=
@@ -142,7 +143,8 @@ def contractInfo (j : Json) : Except InvalidReason ContractInfo := do
       pure (ArgSpec.scalar name bits)
     | some k => throw (.malformed s!"{name}: argument kind {k} is not supported by rjdiff")
     | none => throw (.malformed s!"{name}: no kind")
-  return { kernel, grid, workgroup := wg, args := specs }
+  let pre ← (preOf j).mapError InvalidReason.malformed
+  return { kernel, grid, workgroup := wg, args := specs, pre }
 
 /-! ## Inputs -/
 
@@ -257,10 +259,32 @@ def genInput (c : ContractInfo) (seed t : Nat) : InputSpec := Id.run do
   let s0 : UInt64 := (seed * 0x100000001B3 + t * 0x9E3779B1 + 1).toUInt64
   return (gen.run s0).1
 
+/-- Evaluate the source obligations on the initial little-endian words, indexed by
+parameter position (including scalar parameters), just as in `OblsHold`. -/
+def preHolds (c : ContractInfo) (inp : InputSpec) : Bool :=
+  if c.pre.isEmpty then true else
+  let bufs (k : Nat) (l : Fin 32) : BitVec 32 := Id.run do
+    let some (.buffer name ..) := c.args[k]? | return 0
+    let some b := inp.buffers.find? (·.name == name) | return 0
+    let mut v := 0
+    for j in [:4] do
+      v := v ||| (b.bytes[4 * l.val + j]!.toNat <<< (8 * j))
+    return BitVec.ofNat 32 v
+  let args (k : Nat) : BitVec 32 := Id.run do
+    let some (.scalar name _) := c.args[k]? | return 0
+    let some s := inp.scalars.find? (·.name == name) | return 0
+    return BitVec.ofNat 32 s.value
+  (List.finRange 32).all fun l =>
+    c.pre.all fun o => o.holds (RjLLVM.Gen.laneEnv bufs args l)
+
 /-- Checks a recorded input against the contract: the same buffers and scalars, sizes, values
 in range, non-null aligned addresses, pairwise disjoint, away from the code object and the
 kernarg segment (the first 1 MiB after each base). -/
 def checkInput (c : ContractInfo) (i : InputSpec) : Except String Unit := do
+  -- Contract names are unique. With this count, finding every argument below
+  -- also excludes duplicates and extra memory segments in the target launch.
+  unless i.buffers.length + i.scalars.length == c.args.length do
+    throw "expected exactly one input per contract argument"
   for a in c.args do
     match a with
     | .buffer name size align _ =>

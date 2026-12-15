@@ -286,6 +286,11 @@ def run (o : Opts) : IO UInt32 := do
       | .error e => return ← invalid (.contractUnsat s!"the input does not meet the contract: {e}")
   let mut outcomes : List (Nat × TrialOutcome) := []
   for (t, inp) in inputs do
+    unless preHolds c inp do
+      let msg := "the input does not satisfy the contract pre in every work-item"
+      if inputP?.isSome then return ← invalid (.contractUnsat msg)
+      outcomes := outcomes ++ [(t, .skipped msg)]
+      continue
     match runTrial prog co c t inp fuel srcFuel with
     | .error v => return ← write v (outcomes ++ [(t, .skipped "stopped")]) none
     | .ok r =>

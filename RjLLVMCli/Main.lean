@@ -572,7 +572,7 @@ structure AsmIssue where
 
 def AsmIssue.toIssue (a : AsmIssue) : Issue :=
   { libModule := a.libModule, libTheorem := a.libTheorem, sourceConst := a.sourceConst,
-    targetConst := a.codeConst, generated := a.generated }
+    targetConst := a.codeConst, generated := a.generated, level := .tv2 }
 
 /-- **The text of `Cert.lean`** of the assembly path (format 3). The theorem `cert` has the
 type `ty` (`asmTheoremType`): the user's source text and instruction words, the entry, the
@@ -735,7 +735,7 @@ def deriveAsm (root dir : System.FilePath) (kernel : String) (f : AsmFiles) (p :
       extra := some (← IO.FS.realPath (dir / "build"))
   let certFile ← IO.FS.realPath (dir / "Cert.lean")
   let run ← runLean root certFile timeoutS extra
-  let (v, axs) := deriveVerdict [certTheorem] .tv3 certFile timeoutS run
+  let (v, axs) := deriveVerdict [certTheorem] iss.toIssue.level certFile timeoutS run
   return { d with verdict := v, axioms := axs, leanWallMs? := some (genMs + run.wallMs),
                   leanExitCode? := some run.exitCode }
 
@@ -799,6 +799,10 @@ def claimText (d : Derived) (p : Profile) : String :=
       "; ".intercalate (k.checked.obls.map (oblText k.paramNames)) ++ "."
   | none => base
 
+private def scopeFields (asm : Bool) : List (String × Json) :=
+  if asm then [("certificate_type", Json.str "StrictAsm"), ("entry_assumption", Json.str "AbiEntry")]
+  else [("certificate_type", Json.str "StrictTV3"), ("entry_assumption", Json.null)]
+
 def resultFields (r : ResultInfo) : List (String × Json) :=
   let input (p : String) (h : Option String) : Json :=
     Json.mkObj [("path", Json.str p), ("sha256", jsonOpt h)]
@@ -821,7 +825,7 @@ def resultFields (r : ResultInfo) : List (String × Json) :=
     ("tool", Json.str "rjtv"),
     ("command", Json.str r.command),
     ("kernel", Json.str r.kernel),
-    ("profile", Json.str r.profile.name),
+    ("profile", Json.str r.profile.name)] ++ scopeFields r.asm ++ [
     ("guarantee", match r.d.verdict with
       | .verified _ => Json.str r.profile.guarantee
       | _ => Json.null),
@@ -925,7 +929,9 @@ def profileNote (p : Profile) (v : Verdict) : String :=
 /-- The summary line, then the report (`RjLLVMCli.Report`). -/
 def finishReport (kernel : String) (p : Profile) (d : Derived) (extra : String := "") :
     IO UInt32 := do
-  let code ← finish kernel d.verdict s!"{profileNote p d.verdict}{extra}"
+  let scope := if d.verdict.level? == some .tv2 && d.code?.isSome then
+    " StrictAsm entry=AbiEntry" else ""
+  let code ← finish kernel d.verdict s!"{scope}{profileNote p d.verdict}{extra}"
   if let some iss := d.issue? then
     let ty := if d.code?.isSome then "StrictAsm (source, words" else "StrictTV3 (source, target"
     IO.println s!"  theorem: {certTheorem} : {ty}, entry, contract, \
@@ -1259,7 +1265,11 @@ run rjtv prove again"))
     return ← invalid (.certificateMismatch s!"the environment differs from the certificate's: \
 {"; ".intercalate diffs} (rjtv revalidate checks a certificate in another environment)")
   for dline in diffs do IO.println s!"  warning: environment: {dline}"
-  -- The type: the recorded type must be the StrictTV3 instance of the copies.
+  if strict && c.origin?.isSome then
+    for (key, value) in scopeFields true do
+      unless (rj.getObjVal? key).toOption == some value do
+        return ← invalid (.certificateMismatch s!"unexpected {key} for a StrictAsm certificate")
+  -- The recorded theorem type must match the copies.
   let expected := expectedType c profile
   let recType := (rj.getObjValAs? String "theorem_type").toOption
   unless recType == expected do
@@ -1351,7 +1361,7 @@ def revalidate (o : Opts) (root : System.FilePath) (timeoutS : Nat) : IO UInt32 
     ("kernel", Json.str c.kernel),
     ("certificate", Json.str certP),
     ("certificate_format", toJson c.format),
-    ("profile", Json.str profile.name),
+    ("profile", Json.str profile.name)] ++ scopeFields c.origin?.isSome ++ [
     ("profile_note", Json.str "the profile of the certificate; revalidate never upgrades a \
 certificate to another profile"),
     ("recorded", Json.str (recordedText rj)),

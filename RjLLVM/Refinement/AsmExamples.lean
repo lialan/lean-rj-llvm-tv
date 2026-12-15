@@ -59,6 +59,7 @@ theorem sync : StrictAsm ⟨fill_i32_src, fill_i32_def, fill_i32_dl, fill_i32_to
     (by kernel_rfl) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) tgt Target.Examples.FillI32.facts (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
 
 /-- **`fill_i32`, profile `checked-async`, assembly path.** -/
 theorem async : StrictAsm ⟨fill_i32_src, fill_i32_def, fill_i32_dl, fill_i32_top⟩
@@ -66,7 +67,8 @@ theorem async : StrictAsm ⟨fill_i32_src, fill_i32_def, fill_i32_dl, fill_i32_t
   StrictAsm.async_of_checks src_ok (by decide +kernel) rfl (by decide +kernel)
     (by kernel_rfl) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) tgt Target.Examples.FillI32.facts (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (k0 := 4)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (k0 := 4)
     (by decide +kernel)
 
 end FillI32
@@ -101,6 +103,7 @@ theorem sync : StrictAsm ⟨add3_i32_src, add3_i32_def, add3_i32_dl, add3_i32_to
     (by decide +kernel) (by decide +kernel) tgt Target.Examples.Add3I32.facts (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
+    (by decide +kernel)
 
 /-- **`add3_i32` (`-O3`), profile `checked-async`, assembly path.** -/
 theorem async : StrictAsm ⟨add3_i32_src, add3_i32_def, add3_i32_dl, add3_i32_top⟩
@@ -109,6 +112,7 @@ theorem async : StrictAsm ⟨add3_i32_src, add3_i32_def, add3_i32_dl, add3_i32_t
     (by kernel_rfl) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) tgt Target.Examples.Add3I32.facts (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
     (by decide +kernel) (k0 := 4) (by decide +kernel)
 
 end Add3I32
@@ -139,6 +143,7 @@ theorem sync : StrictAsm ⟨add3_i32_src, add3_i32_def, add3_i32_dl, add3_i32_to
     (by decide +kernel) (by decide +kernel) tgt Target.Examples.Add3I32O0.facts
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
 
 /-- **`add3_i32` (`-O0`), profile `checked-async`, assembly path.** -/
 theorem async : StrictAsm ⟨add3_i32_src, add3_i32_def, add3_i32_dl, add3_i32_top⟩
@@ -147,7 +152,8 @@ theorem async : StrictAsm ⟨add3_i32_src, add3_i32_def, add3_i32_dl, add3_i32_t
     (by kernel_rfl) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) tgt Target.Examples.Add3I32O0.facts
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) (k0 := 4) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (k0 := 4) (by decide +kernel)
 
 end Add3I32O0
 

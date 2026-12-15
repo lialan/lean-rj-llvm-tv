@@ -46,7 +46,13 @@ the buffers: the image of `ewSrcAt D dl sp init`, as `ewFull … F Lf` is the im
 `SourceFidelity (ewC sp) (ewSrcAt D dl sp init).beh (ewFullAt …)` for every `fns decls` with
 `envOk` and every `Lf` with `LayoutsWf`.
 
-## The kernel classes (claim version 4)
+## Target load permissions (claim version 5)
+
+`StrictAsm.log` proves permission for each entry appended to the machine log on every run
+to halt, including reads whose results are unused. The public module theorems identify the
+class contract with `ContractDesc.domain`, including the precondition of every lane.
+
+## The kernel classes (since claim version 4)
 
 `AsmClaim src code entry c p` is the claim of one of three kernel classes
 (`RjLLVM.Refinement.StrictClass`, module docstring):
@@ -149,17 +155,68 @@ def AsmClaim (src : Source) (code : Array (BitVec 32)) (entry : String) (c : Con
     (p : Profile) : Prop :=
   AsmClaimEW src code entry c p ∨ AsmClaimCF src code entry c p ∨ AsmClaimObl src code entry c p
 
+/-- The descriptor determines the launch constraints and all per-lane preconditions. -/
+def ContractDesc.domain (c : ContractDesc) (i : EWIn) : Prop :=
+  EWLaunchContract (c.args.map ArgDesc.kind) i.bases ∧ OblsHold c.pre i.bufs i.args
+
+private theorem domain_spec (name : String) (sp : EWSpec) (accs : List Access) :
+    (ContractDesc.ofSpec name sp.params accs).domain = ewC sp := by
+  funext i
+  simp [ContractDesc.domain, ContractDesc.ofSpec, OblsHold, ewC, Function.comp_def,
+    List.zipIdx_map_fst]
+
+private theorem domain_specX (name : String) (sp : EWSpec) (accs : List Access) (obls : List Obl) :
+    (ContractDesc.ofSpecX name sp.params accs obls).domain = oblC sp obls := by
+  funext i
+  simp [ContractDesc.domain, ContractDesc.ofSpecX, ContractDesc.ofSpec, oblC, ewC,
+    Function.comp_def, List.zipIdx_map_fst]
+
+def ContractDesc.allows (c : ContractDesc) (kind : AccKind) (k : Nat) : Bool :=
+  (c.args[k]?.bind (·.access)).any (·.allows kind)
+
+/-- The static checks include loads whose result does not reach the output. -/
+def ContractDesc.permits (c : ContractDesc) (ps : List Param) (out : Nat) (loads : List Nat) : Prop :=
+  c.args.map ArgDesc.kind = ps ∧ c.allows .write out = true ∧ loads.all (c.allows .read) = true
+
+instance (c : ContractDesc) (ps : List Param) (out : Nat) (loads : List Nat) :
+    Decidable (c.permits ps out loads) := by unfold ContractDesc.permits; infer_instance
+
+/-- Every halt reached from a matching entry appends only accesses authorized by this
+descriptor. This holds even for dead loads and for paths selected by EXEC masks. -/
+def ContractLog (code : Array (BitVec 32)) (c : ContractDesc) : Prop :=
+  ∃ out, c.allows .write out = true ∧
+    ∀ i, c.domain i → ∀ b st, AbiEntry code (c.args.map ArgDesc.kind) i.bases i.bufs i.args b st →
+    ∀ inp : Inputs, NoExternalReleases inp → ∀ v,
+      Reach (mstep cfg Table.forms5 inp) noExit st (.halt v) →
+      ∃ es : List RjIsa.Mem.Access,
+        v.cu.mem.vm.log = st.cu.mem.vm.log ++ es.toArray ∧
+        v.cu.mem.vm.faults = st.cu.mem.vm.faults ∧
+        ∀ e ∈ es, EntryPermitted (c.args.map ArgDesc.kind) i.bases out (key e) (c.allows .read)
+
 /-- **The certificate type of the assembly path** (module docstring). -/
 structure StrictAsm (src : Source) (code : Array (BitVec 32)) (entry : String)
     (contract : ContractDesc) (profile : Profile) (model : ModelVersion) : Prop where
   model_current : model = ModelVersion.current
   claim : AsmClaim src code entry contract profile
+  log : ContractLog code contract
 
 /-! ## Constructors -/
 
 variable {text : String} {D : Definition} {dl : DataLayout} {top : TopLevel} {name : String}
   {c : ContractDesc} {m : ModelVersion} {sp : EWSpec}
   {code body : Array (BitVec 32)} {r : TgtResult}
+
+private theorem contractLog_of_checks
+    (htgt : tgtAnalyze sp.params body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog)
+    (hkr : r.kargRead ≤ 4096) (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out)
+    (hout : r.out = sp.out) (hwf : sp.wf = true) (hperm : c.permits sp.params sp.out r.loads) :
+    ContractLog (ewText body) c := by
+  refine ⟨sp.out, hperm.2.1, ?_⟩
+  unfold ContractDesc.domain
+  rw [hperm.1]
+  intro i hi b st hE inp hrel
+  exact ew_log_permitted_entry (sp := sp) htgt hfacts hkr hloads hout
+    (Bool.and_eq_true_iff.mp hwf).1 hi.1 hE hrel (c.allows .read) (List.all_eq_true.mp hperm.2.2)
 
 /-- **A `legacySync` certificate of the assembly path** from the checks of `ew_tv3_entry`. -/
 theorem StrictAsm.legacy_of_checks (hsrc : srcAnalyze D dl = some sp)
@@ -168,12 +225,14 @@ theorem StrictAsm.legacy_of_checks (hsrc : srcAnalyze D dl = some sp)
     (hcs : 4 * code.size + 128 ≤ ewCodeEnd - ewCodeBase) (hks : kargSize sp.params ≤ 4096)
     (htgt : tgtAnalyze sp.params body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog)
     (hjoin : rnormE sp.expr = rnormE r.expr) (hout : r.out = sp.out) (hwf : sp.wf = true)
-    (hkr : r.kargRead ≤ 4096) (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true)
+    (hkr : r.kargRead ≤ 4096) (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out)
+    (hperm : c.permits sp.params sp.out r.loads)
     (hlen : sp.params.length ≤ 2 ^ 20) :
     StrictAsm ⟨text, D, dl, top⟩ code name c .legacySync m where
   model_current := hm
+  log := hcode.symm ▸ contractLog_of_checks (sp := sp) htgt hfacts hkr hloads hout hwf hperm
   claim := .inl ⟨sp, Bound.of_checks hsrc hc, body, hcode, entrySat_of_bounds hcs hks,
-    ew_tv3_entry hsrc (ew_kernel htgt hfacts) hjoin hout hwf hkr hloads hlen⟩
+    ew_tv3_entry hsrc (ew_kernel htgt hfacts) hjoin hout hwf hkr (fun k hk => (hloads k hk).1) hlen⟩
 
 /-- **A `checkedSync` certificate of the assembly path** from the checks of `ew_tv3_entry`, the
 contract permission of the loads, the source accesses, the module checks (`moduleOkB`,
@@ -186,9 +245,11 @@ theorem StrictAsm.sync_of_checks (hsrc : srcAnalyze D dl = some sp)
     (htgt : tgtAnalyze sp.params body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog)
     (hjoin : rnormE sp.expr = rnormE r.expr) (hout : r.out = sp.out) (hwf : sp.wf = true)
     (hkr : r.kargRead ≤ 4096) (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out)
+    (hperm : c.permits sp.params sp.out r.loads)
     (hlen : sp.params.length ≤ 2 ^ 20) :
     StrictAsm ⟨text, D, dl, top⟩ code name c .checkedSync m where
   model_current := hm
+  log := hcode.symm ▸ contractLog_of_checks (sp := sp) htgt hfacts hkr hloads hout hwf hperm
   claim := .inl ⟨sp, Bound.of_checks hsrc hc, ModuleEnv.of_checks hmod hdef, body, hcode,
     entrySat_of_bounds hcs hks,
     fun _ _ hE => AsmSyncEvidence.of_checks hsrc htgt hfacts hjoin hout hwf hkr hloads hlen
@@ -204,10 +265,12 @@ theorem StrictAsm.async_of_checks (hsrc : srcAnalyze D dl = some sp)
     (htgt : tgtAnalyze sp.params body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog)
     (hjoin : rnormE sp.expr = rnormE r.expr) (hout : r.out = sp.out) (hwf : sp.wf = true)
     (hkr : r.kargRead ≤ 4096) (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out)
+    (hperm : c.permits sp.params sp.out r.loads)
     (hlen : sp.params.length ≤ 2 ^ 20) {k0 : Nat}
     (hck : RjLLVM.Timing.Async.asyncOkB (ewText body) k0 r.prog = true) :
     StrictAsm ⟨text, D, dl, top⟩ code name c .checkedAsync m where
   model_current := hm
+  log := hcode.symm ▸ contractLog_of_checks (sp := sp) htgt hfacts hkr hloads hout hwf hperm
   claim := by
     refine .inl ⟨sp, Bound.of_checks hsrc hc, ModuleEnv.of_checks hmod hdef, body, hcode,
       entrySat_of_bounds hcs hks, fun eb init hE' => ?_⟩
@@ -236,9 +299,17 @@ theorem StrictAsm.cf_sync_of_checks {sp : CFSpec} {r : CTgtResult}
     (htgt : cfTgtAnalyze sp.params body = some r) (hfacts : ∀ b, CFacts b body 0 r.prog)
     (hjoin : joinF sp.val r.val = true) (hout : r.out = sp.out) (hwf : sp.wf = true)
     (hkr : r.kargRead ≤ 4096) (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out)
+    (hperm : c.permits sp.params sp.out r.loads)
     (hlen : sp.params.length ≤ 2 ^ 20) :
     StrictAsm ⟨text, D, dl, top⟩ code name c .checkedSync m where
   model_current := hm
+  log := by
+    refine ⟨sp.out, hperm.2.1, ?_⟩
+    unfold ContractDesc.domain
+    rw [hperm.1, hcode]
+    intro i hi b st hE inp hrel
+    exact cf_log_permitted_entry (sp := sp.toEW) htgt hfacts hkr hloads hout
+      (Bool.and_eq_true_iff.mp hwf).1 hi.1 hE hrel (c.allows .read) (List.all_eq_true.mp hperm.2.2)
   claim := .inr (.inl ⟨sp, BoundCF.of_checks hsrc hc, ModuleEnv.of_checks hmod hdef, body, hcode,
     entrySat_of_bounds hcs hks, fun _ _ hE =>
       ClassEvidence.of_cf_checks hsrc htgt hfacts hjoin hout hwf hkr hloads hlen
@@ -259,9 +330,11 @@ theorem StrictAsm.obl_sync_of_checks {obls : List Obl}
     (htgt : tgtAnalyze sp.params body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog)
     (hjoin : rnormE sp.expr = rnormE r.expr) (hout : r.out = sp.out) (hwf : sp.wf = true)
     (hkr : r.kargRead ≤ 4096) (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out)
+    (hperm : c.permits sp.params sp.out r.loads)
     (hlen : sp.params.length ≤ 2 ^ 20) (hsat : oblsSatB obls = true) :
     StrictAsm ⟨text, D, dl, top⟩ code name c .checkedSync m where
   model_current := hm
+  log := hcode.symm ▸ contractLog_of_checks (sp := sp) htgt hfacts hkr hloads hout hwf hperm
   claim := .inr (.inr ⟨sp, obls, BoundObl.of_checks hsrc hc, ModuleEnv.of_checks hmod hdef, body,
     hcode, entrySat_of_bounds hcs hks, fun _ _ hE =>
       oblEvidence_of_checks hsrc htgt hfacts hjoin hout hwf hkr hloads hlen hsat (hcode ▸ hE)⟩)
@@ -279,10 +352,12 @@ theorem StrictAsm.obl_async_of_checks {obls : List Obl}
     (htgt : tgtAnalyze sp.params body = some r) (hfacts : ∀ b, BodyFacts b body 0 r.prog)
     (hjoin : rnormE sp.expr = rnormE r.expr) (hout : r.out = sp.out) (hwf : sp.wf = true)
     (hkr : r.kargRead ≤ 4096) (hloads : ∀ k ∈ r.loads, isPtrAt sp.params k = true ∧ k ≠ sp.out)
+    (hperm : c.permits sp.params sp.out r.loads)
     (hlen : sp.params.length ≤ 2 ^ 20) (hsat : oblsSatB obls = true) {k0 : Nat}
     (hck : RjLLVM.Timing.Async.asyncOkB (ewText body) k0 r.prog = true) :
     StrictAsm ⟨text, D, dl, top⟩ code name c .checkedAsync m where
   model_current := hm
+  log := hcode.symm ▸ contractLog_of_checks (sp := sp) htgt hfacts hkr hloads hout hwf hperm
   claim := .inr (.inr ⟨sp, obls, BoundObl.of_checks hsrc hc, ModuleEnv.of_checks hmod hdef, body,
     hcode, entrySat_of_bounds hcs hks, fun _ _ hE =>
       ⟨oblEvidence_of_checks hsrc htgt hfacts hjoin hout hwf hkr hloads hlen hsat (hcode ▸ hE),
@@ -300,7 +375,7 @@ theorem StrictAsm.model_eq {src : Source} {p : Profile} (h : StrictAsm src code 
 the entry assumption (for the class with obligations, the contract is a part of it). -/
 theorem StrictAsm.entry_sat {src : Source} {p : Profile} (h : StrictAsm src code name c p m) :
     ∃ sp : EWSpec, EntrySat code sp := by
-  obtain ⟨-, hc | hc | hc⟩ := h
+  rcases h.claim with hc | hc | hc
   · cases p with
     | legacySync => obtain ⟨sp, -, -, -, hs, -⟩ := hc; exact ⟨sp, hs⟩
     | checkedSync => obtain ⟨sp, -, -, -, -, hs, -⟩ := hc; exact ⟨sp, hs⟩
@@ -334,7 +409,7 @@ theorem StrictAsm.checkedSync_module {src : Source}
     (h : StrictAsm src code name c .checkedSync m) :
     ∃ (sp : EWSpec) (C : EWIn → Prop) (mem : MemoryState) (fns : AssocMap FunctionId Definition)
       (decls : AssocMap FunctionId Declaration), ∃ ht : ModuleTables src name mem fns decls,
-      ∃ hout : isPtrAt sp.params sp.out = true, (∀ i, C i → ewC sp i) ∧ ∃ body,
+      ∃ hout : isPtrAt sp.params sp.out = true, C = c.domain ∧ (∀ i, C i → ewC sp i) ∧ ∃ body,
         code = ewText body ∧ EntrySat code sp ∧
         ∀ eb init, EntryOnC C code sp eb init → ∃ hsat : ∃ i, C i,
           Strict (contractOf C hsat)
@@ -342,24 +417,30 @@ theorem StrictAsm.checkedSync_module {src : Source}
             (ewTgtAt init) ∧
           ClassSync src.defn src.dl sp C init
             (ewFullAt fns decls src.defn src.dl sp init (moduleLayout mem ht.wf ht.inacc hout)) := by
-  obtain ⟨-, hc | hc | hc⟩ := h
+  rcases h.claim with hc | hc | hc
   · obtain ⟨sp, hb, ⟨mem, fns, decls, ht⟩, body, hcode, hsat, hall⟩ := hc
     have hout := out_ptr_of_analyze hb.spec
-    refine ⟨sp, ewC sp, mem, fns, decls, ht, hout, fun _ hi => hi, body, hcode, hsat,
+    obtain ⟨accs, -, heq⟩ := hb.contract
+    refine ⟨sp, ewC sp, mem, fns, decls, ht, hout, ?_, fun _ hi => hi, body, hcode, hsat,
       fun eb init hE => ?_⟩
+    · rw [heq]; exact (domain_spec name sp accs).symm
     have hs := (hall eb init hE).full fns decls ht.envOk _ (ht.layoutsWf hout)
     have hcs := ClassSync.of_asmSync hs
     exact ⟨hcs.contract_sat, hcs.full, hcs⟩
   · obtain ⟨sp, hb, ⟨mem, fns, decls, ht⟩, body, hcode, hsat, hall⟩ := hc
     have hout := RjLLVM.LLVM.Projection.cf_out_ptr hb.spec
-    refine ⟨sp.toEW, cfC sp, mem, fns, decls, ht, hout, fun _ hi => hi, body, hcode, hsat,
+    obtain ⟨accs, -, heq⟩ := hb.contract
+    refine ⟨sp.toEW, cfC sp, mem, fns, decls, ht, hout, ?_, fun _ hi => hi, body, hcode, hsat,
       fun eb init hE => ?_⟩
+    · rw [heq]; exact (domain_spec name sp.toEW accs).symm
     have hs := (hall eb init hE).full fns decls ht.envOk _ (ht.layoutsWf hout)
     exact ⟨hs.contract_sat, hs.full, hs⟩
   · obtain ⟨sp, obls, hb, ⟨mem, fns, decls, ht⟩, body, hcode, hsat, hall⟩ := hc
     have hout := out_ptr_of_analyzeX hb.spec
-    refine ⟨sp, oblC sp obls, mem, fns, decls, ht, hout, fun _ hi => hi.1, body, hcode, hsat,
+    obtain ⟨accs, -, heq⟩ := hb.contract
+    refine ⟨sp, oblC sp obls, mem, fns, decls, ht, hout, ?_, fun _ hi => hi.1, body, hcode, hsat,
       fun eb init hE => ?_⟩
+    · rw [heq]; exact (domain_specX name sp accs obls).symm
     have hs := (hall eb init hE).1.full fns decls ht.envOk _ (ht.layoutsWf hout)
     exact ⟨hs.contract_sat, hs.full, hs⟩
 
@@ -371,25 +452,29 @@ theorem StrictAsm.checkedAsync_module {src : Source}
     (h : StrictAsm src code name c .checkedAsync m) :
     ∃ (sp : EWSpec) (C : EWIn → Prop) (mem : MemoryState) (fns : AssocMap FunctionId Definition)
       (decls : AssocMap FunctionId Declaration), ∃ ht : ModuleTables src name mem fns decls,
-      ∃ hout : isPtrAt sp.params sp.out = true, (∀ i, C i → ewC sp i) ∧ ∃ body,
+      ∃ hout : isPtrAt sp.params sp.out = true, C = c.domain ∧ (∀ i, C i → ewC sp i) ∧ ∃ body,
         code = ewText body ∧ EntrySat code sp ∧
         ∀ eb init, EntryOnC C code sp eb init → ∃ P k0,
           ClassAsyncAt src.defn src.dl sp C (oblOW sp) body init
             (ewFullAt fns decls src.defn src.dl sp init (moduleLayout mem ht.wf ht.inacc hout))
             P k0 := by
-  obtain ⟨-, hc | hc | hc⟩ := h
+  rcases h.claim with hc | hc | hc
   · obtain ⟨sp, hb, ⟨mem, fns, decls, ht⟩, body, hcode, hsat, hall⟩ := hc
     have hout := out_ptr_of_analyze hb.spec
-    refine ⟨sp, ewC sp, mem, fns, decls, ht, hout, fun _ hi => hi, body, hcode, hsat,
+    obtain ⟨accs, -, heq⟩ := hb.contract
+    refine ⟨sp, ewC sp, mem, fns, decls, ht, hout, ?_, fun _ hi => hi, body, hcode, hsat,
       fun eb init hE => ?_⟩
+    · rw [heq]; exact (domain_spec name sp accs).symm
     obtain ⟨P, k0, ha⟩ := (hall eb init hE).2.full fns decls ht.envOk _ (ht.layoutsWf hout)
     exact ⟨P, k0, ClassAsyncAt.of_ew ((hall eb init hE).1.full fns decls ht.envOk _
       (ht.layoutsWf hout)) ha⟩
   · exact hc.elim
   · obtain ⟨sp, obls, hb, ⟨mem, fns, decls, ht⟩, body, hcode, hsat, hall⟩ := hc
     have hout := out_ptr_of_analyzeX hb.spec
-    exact ⟨sp, oblC sp obls, mem, fns, decls, ht, hout, fun _ hi => hi.1, body, hcode, hsat,
+    obtain ⟨accs, -, heq⟩ := hb.contract
+    refine ⟨sp, oblC sp obls, mem, fns, decls, ht, hout, ?_, fun _ hi => hi.1, body, hcode, hsat,
       fun eb init hE => (hall eb init hE).2.full fns decls ht.envOk _ (ht.layoutsWf hout)⟩
+    · rw [heq]; exact (domain_specX name sp accs obls).symm
 
 /-- **A `checkedAsync` certificate of the straight-line class against the full module of its
 source, end to end** (as `checkedSync_module`, with `EWCheckedAsyncAt`). -/

@@ -243,7 +243,7 @@ theorem ew_tgt_trace_entry {r : TgtResult}
   refine ⟨u, k0 + n, stepsN_append hk0' hn, hJu.wave, hJu.mem, by simpa using hpcu, ?_, ?_⟩
   · simpa using bodyFacts_get (hfacts (ewBodyBase (BitVec.ofNat 64 b))) j hj
   · intro a ha
-    exact ew_tgt_access_entry htgt hkr hloads hout hptr hc hE inp a
+    exact ew_tgt_access_entry htgt hkr hloads hout hptr hc hE inp (fun _ => true) (by intros; rfl) a
       (mem_progAccesses r.prog _ j hj a ha)
 
 end Entry

@@ -155,6 +155,55 @@ for k in fill_i32 add3_i32 add3_i32_O0; do
   fi
 done
 
+# A space before the argument list cannot hide the contradictory ABI hint.
+sed '/call i32 @llvm.amdgcn.workitem.id.x/s/id.x()/id.x ()/' "$fill/input.raw.ll" >"$tmp/space.ll"
+diff_case spaced_call 2 sourceUndefined "$tmp/space.ll" "$fill/kernel.hsaco" fill_i32 "$fc"
+prove_case spaced_call "$fill/kernel.s" "$tmp/space.ll" fill_i32 "$fc" 2
+
+# The dead add restricts the contract to value = 0. Only invalid trials disagree.
+sed 's/store i32 %value/%dead = add nuw i32 %value, -1\n  store i32 0/' "$fill/input.ll" >"$tmp/pre.ll"
+"$rjtv" contract --source "$tmp/pre.ll" --kernel fill_i32 >"$tmp/pre.json" || exit 1
+if diff_case pre_trials 2 "$nocex" "$tmp/pre.ll" "$fill/kernel.hsaco" fill_i32 "$tmp/pre.json" --trials 2; then
+  grep -q '1 compared, 1 skipped' "$tmp/pre_trials.log" || fail pre_trials "expected only value = 0"
+fi
+python3 -c 'import json; print(json.dumps({"buffers":[{"name":"out","address":"0x1000000",
+  "bytes":"ff"*128,"size":128}],"scalars":[{"name":"value","type":"i32","value":"0xffffffff"}]}))' >"$tmp/bad_pre.json"
+diff_case pre_input 3 contractUnsat "$tmp/pre.ll" "$fill/kernel.hsaco" fill_i32 "$tmp/pre.json" --input "$tmp/bad_pre.json"
+diff_case pre_missing 3 mismatch "$tmp/pre.ll" "$fill/kernel.hsaco" fill_i32 "$fc"
+prove_case pre_trials "$fill/kernel.hsaco" "$tmp/pre.ll" fill_i32 "$tmp/pre.json" 2
+
+# Only the last work-item overflows. Duplicate buffer names used to give the two
+# interpreters different initial bytes even for this unmodified fixture.
+nsw=fixtures/add_nsw_i32
+"$rjtv" contract --source "$nsw/input.ll" --kernel add_nsw_i32 >"$tmp/nsw.json" || exit 1
+python3 - "$tmp" <<'EOF' || exit 1
+import json, pathlib, sys
+
+def save(name):
+    (pathlib.Path(sys.argv[1]) / (name + ".json")).write_text(json.dumps(inp))
+
+bufs = [dict(name=n, address=hex(0x1000000 + i * 0x20000), size=128, bytes="00"*128)
+        for i, n in enumerate(["out", "a", "b"])]
+inp = dict(buffers=bufs, scalars=[dict(name="s", type="i32", value="0")])
+bufs[1]["bytes"] = "00"*124 + "ffffff7f"
+save("last_ok")
+one = dict(bufs[2], bytes="00"*124 + "01000000")
+bufs.append(one)
+save("duplicate")
+bufs[2:] = [one]
+save("last_overflow")
+EOF
+nsw_args=("$nsw/input.ll" "$nsw/kernel.hsaco" add_nsw_i32 "$tmp/nsw.json")
+diff_case last_ok 2 "$nocex" "${nsw_args[@]}" --input "$tmp/last_ok.json"
+diff_case last_overflow 3 contractUnsat "${nsw_args[@]}" --input "$tmp/last_overflow.json"
+diff_case duplicate 3 contractUnsat "${nsw_args[@]}" --input "$tmp/duplicate.json"
+
+# The value matches, but the machine still reads the unused fourth parameter.
+sed '/%pc =/d; /%vc =/d; /%y =/d; s/store i32 %y/store i32 %x/' "$add3/input.ll" >"$tmp/unused.ll"
+sed 's/v_add3_u32 v1, v2, v1, v3/v_add_nc_u32_e32 v1, v2, v1/' "$add3/kernel.s" >"$tmp/unused.s"
+"$rjtv" contract --source "$tmp/unused.ll" --kernel add3_i32 >"$tmp/unused.json" || exit 1
+prove_case unused_load "$tmp/unused.s" "$tmp/unused.ll" add3_i32 "$tmp/unused.json" 2
+
 # 2. The fill_i32 mutants.
 cex_cases=()
 fm() { # fm <mutant> <exit> <kind> [args...]

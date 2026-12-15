@@ -5,7 +5,7 @@ import RjLLVM.Refinement.TV3
 # Target access permissions of the elementwise kernels (plan §1 item 5, §2 A2; PR 04)
 
 The contract gives each buffer an access permission (`contracts/*.json`, `"access"`): the
-output buffer is `write`, every other pointer parameter is `read`; the kernarg segment is
+output buffer is writable, other pointer parameters may be readable or unused; the kernarg segment is
 read-only. A comparison of the final memories cannot show that the target respects these
 permissions: a store to an input buffer that writes back the old value leaves the final memory
 unchanged. This module checks every access the target makes, one by one.
@@ -27,7 +27,7 @@ instruction by instruction, lane by lane.
 ## The check
 
 `permLayout` is the contract as an ISA page layout with one-byte pages: the output window
-writable only, the kernarg segment and the windows of the other pointer parameters readable only.
+writable only, the kernarg segment and the windows of readable pointer parameters readable only.
 `run_sound` (the soundness of the target analysis) holds for every layout that allows the
 abstract state's accesses (`Bnd`). On `permLayout` it gives `TPre`: each instruction's accesses
 complete on `permLayout`. `byteOk_of_dataOk` reads this back as the contract permission
@@ -75,20 +75,20 @@ def WriteOk (x : Nat) : Prop := bases out ≤ x ∧ x < bases out + 128
 
 /-- Byte `x` may be read: a kernarg byte, or a byte of a pointer parameter other than the output
 (a `read` buffer). -/
-def ReadOk (x : Nat) : Prop :=
+def ReadOk (x : Nat) (readable : Nat → Bool) : Prop :=
   (ewKargAddr ≤ x ∧ x < ewKargAddr + 4096) ∨
-    ∃ k, isPtrAt ps k = true ∧ k ≠ out ∧ bases k ≤ x ∧ x < bases k + 128
+    ∃ k, isPtrAt ps k = true ∧ k ≠ out ∧ readable k = true ∧ bases k ≤ x ∧ x < bases k + 128
 
 /-- Byte `x` may be used by an access of kind `k`: reads and writes only. -/
-def ByteOk : AccessKind → Nat → Prop
-  | .read, x => ReadOk ps bases out x
+def ByteOk (readable : Nat → Bool) : AccessKind → Nat → Prop
+  | .read, x => ReadOk ps bases out x readable
   | .write, x => WriteOk bases out x
   | _, _ => False
 
 /-- **An access the contract permits**: it ends below `2^64`, and each of its bytes may be used
 by its kind. -/
-def Permitted (a : DataAccess) : Prop :=
-  a.addr.toNat + a.size ≤ 2 ^ 64 ∧ ∀ j < a.size, ByteOk ps bases out a.kind (a.addr.toNat + j)
+def Permitted (a : DataAccess) (readable : Nat → Bool := fun _ => true) : Prop :=
+  a.addr.toNat + a.size ≤ 2 ^ 64 ∧ ∀ j < a.size, ByteOk ps bases out readable a.kind (a.addr.toNat + j)
 
 /-- Read-only page permissions. -/
 def roPerm : Perm := { readable := true, writable := false, executable := false }
@@ -97,14 +97,14 @@ def roPerm : Perm := { readable := true, writable := false, executable := false 
 def woPerm : Perm := { readable := false, writable := true, executable := false }
 
 /-- The windows of the read buffers. -/
-def readRuns : List PageRun :=
+def readRuns (readable : Nat → Bool) : List PageRun :=
   (List.range ps.length).filterMap fun k =>
-    if isPtrAt ps k = true ∧ k ≠ out then some ⟨bases k, 128, roPerm⟩ else none
+    if isPtrAt ps k = true ∧ k ≠ out ∧ readable k = true then some ⟨bases k, 128, roPerm⟩ else none
 
 /-- **The contract as a page layout** (one-byte pages): the output window write-only, the
 kernarg segment and the read buffers read-only, no code page. -/
-def permLayout : Layout where
-  runs := ⟨bases out, 128, woPerm⟩ :: ⟨ewKargAddr, 4096, roPerm⟩ :: readRuns ps bases out
+def permLayout (readable : Nat → Bool) : Layout where
+  runs := ⟨bases out, 128, woPerm⟩ :: ⟨ewKargAddr, 4096, roPerm⟩ :: readRuns ps bases out readable
   pageBytes := 1
   codePages := []
 
@@ -112,21 +112,21 @@ end Perm
 
 section PermLemmas
 
-variable {ps : List Param} {bases : Nat → Nat} {out : Nat}
+variable {ps : List Param} {bases : Nat → Nat} {out : Nat} {readable : Nat → Bool}
 
-theorem mem_readRuns {r : PageRun} (h : r ∈ readRuns ps bases out) :
-    ∃ k, isPtrAt ps k = true ∧ k ≠ out ∧ r = ⟨bases k, 128, roPerm⟩ := by
+theorem mem_readRuns {r : PageRun} (h : r ∈ readRuns ps bases out readable) :
+    ∃ k, isPtrAt ps k = true ∧ k ≠ out ∧ readable k = true ∧ r = ⟨bases k, 128, roPerm⟩ := by
   obtain ⟨k, -, he⟩ := List.mem_filterMap.1 h
   split at he
   · rename_i hk
-    exact ⟨k, hk.1, hk.2, (Option.some.inj he).symm⟩
+    exact ⟨k, hk.1, hk.2.1, hk.2.2, (Option.some.inj he).symm⟩
   · cases he
 
-theorem permLayout_isCode (x : Nat) : (permLayout ps bases out).isCode x = false := rfl
+theorem permLayout_isCode (x : Nat) : (permLayout ps bases out readable).isCode x = false := rfl
 
 /-- **What `permLayout` allows is permitted.** -/
-theorem byteOk_of_dataOk {k : AccessKind} {x : Nat} (h : DataOk (permLayout ps bases out) k x) :
-    ByteOk ps bases out k x := by
+theorem byteOk_of_dataOk {k : AccessKind} {x : Nat} (h : DataOk (permLayout ps bases out readable) k x) :
+    ByteOk ps bases out readable k x := by
   obtain ⟨⟨r, hr, hal⟩, -⟩ := h
   have hm := List.mem_of_find?_eq_some hr
   have hp := List.find?_some hr
@@ -137,13 +137,13 @@ theorem byteOk_of_dataOk {k : AccessKind} {x : Nat} (h : DataOk (permLayout ps b
     exact hp
   · cases k <;> simp [Perm.allows, roPerm] at hal
     exact Or.inl hp
-  · obtain ⟨j, hj, hjo, rfl⟩ := mem_readRuns hm
+  · obtain ⟨j, hj, hjo, hread, rfl⟩ := mem_readRuns hm
     cases k <;> simp [Perm.allows, roPerm] at hal
-    exact Or.inr ⟨j, hj, hjo, hp⟩
+    exact Or.inr ⟨j, hj, hjo, hread, hp⟩
 
 /-- An output byte is writable on `permLayout`. -/
 theorem dataOk_write {x : Nat} (h : WriteOk bases out x) :
-    DataOk (permLayout ps bases out) .write x := by
+    DataOk (permLayout ps bases out readable) .write x := by
   refine ⟨⟨⟨bases out, 128, woPerm⟩, ?_, rfl⟩, rfl⟩
   simp only [Layout.runOf?, permLayout]
   rw [List.find?_cons_of_pos]
@@ -152,10 +152,10 @@ theorem dataOk_write {x : Nat} (h : WriteOk bases out x) :
 
 /-- A byte of a read-only window that is not an output byte is readable on `permLayout`. -/
 theorem dataOk_read {x : Nat} (hno : ¬ WriteOk bases out x) {r : PageRun}
-    (hr : r ∈ ⟨ewKargAddr, 4096, roPerm⟩ :: readRuns ps bases out)
+    (hr : r ∈ ⟨ewKargAddr, 4096, roPerm⟩ :: readRuns ps bases out readable)
     (hx : r.base ≤ x ∧ x < r.base + r.pages) :
-    DataOk (permLayout ps bases out) .read x := by
-  have hs : ((permLayout ps bases out).runOf? x).isSome := by
+    DataOk (permLayout ps bases out readable) .read x := by
+  have hs : ((permLayout ps bases out readable).runOf? x).isSome := by
     unfold Layout.runOf?
     rw [List.find?_isSome]
     refine ⟨r, List.mem_cons_of_mem _ hr, ?_⟩
@@ -170,7 +170,7 @@ theorem dataOk_read {x : Nat} (hno : ¬ WriteOk bases out x) {r : PageRun}
   rcases hm with rfl | rfl | hm
   · exact absurd hp hno
   · rfl
-  · obtain ⟨j, -, -, rfl⟩ := mem_readRuns hm
+  · obtain ⟨j, -, -, -, rfl⟩ := mem_readRuns hm
     rfl
 
 end PermLemmas
@@ -237,8 +237,8 @@ theorem accessOk_of_tpre {w : WaitCounters} {L : Layout} :
     · exact accessOk_of_tpre P _ hT a ha
 
 /-- An access that completes on `permLayout` is permitted. -/
-theorem permitted_of_accessOk {ps : List Param} {bases : Nat → Nat} {out : Nat}
-    {a : DataAccess} (h : AccessOk (permLayout ps bases out) a) : Permitted ps bases out a :=
+theorem permitted_of_accessOk {ps : List Param} {bases : Nat → Nat} {out : Nat} {readable : Nat → Bool}
+    {a : DataAccess} (h : AccessOk (permLayout ps bases out readable) a) : Permitted ps bases out a readable :=
   ⟨h.1, fun j hj => byteOk_of_dataOk (h.2 j hj)⟩
 
 /-! ## The elementwise kernels -/
@@ -264,9 +264,11 @@ theorem ew_tgt_access_entry {r : TgtResult}
     (hptr : isPtrAt sp.params sp.out = true) {bases : Nat → Nat}
     (hc : EWLaunchContract sp.params bases) {bufs : Nat → Fin 32 → BitVec 32}
     {args : Nat → BitVec 32} {b : Nat} {st : Isa.cdna5.State cfg}
-    (hE : AbiEntry (ewText body) sp.params bases bufs args b st) (inp : Inputs) :
+    (hE : AbiEntry (ewText body) sp.params bases bufs args b st) (inp : Inputs)
+    (readable : Nat → Bool := fun _ => true)
+    (hallow : ∀ k ∈ r.loads, readable k = true := by intros; rfl) :
     ∀ a ∈ progAccesses r.prog (bodyEntryE st inp),
-      Permitted sp.params bases sp.out a := by
+      Permitted sp.params bases sp.out a readable := by
   obtain ⟨-, A, hA, hAout, hkm, hld⟩ := tgtAnalyze_spec htgt
   let s := RjLLVM.Fill.prologueWave (s0E st inp)
   let M := st.cu.mem.vm.mem.get
@@ -293,16 +295,16 @@ theorem ew_tgt_access_entry {r : TgtResult}
       x < bases k + 128 → ¬ WriteOk bases sp.out x := by
     intro k hk hko x h1 h2 ⟨h3, h4⟩
     rcases hc.sep k sp.out hk hptr hko with h | h <;> omega
-  have hread : ∀ k, isPtrAt sp.params k = true → k ≠ sp.out →
-      AccessOk (permLayout sp.params bases sp.out) ⟨.read, BitVec.ofNat 64 (bases k), 128⟩ := by
-    intro k hk hko
+  have hread : ∀ k ∈ r.loads, isPtrAt sp.params k = true → k ≠ sp.out →
+      AccessOk (permLayout sp.params bases sp.out readable) ⟨.read, BitVec.ofNat 64 (bases k), 128⟩ := by
+    intro k hkl hk hko
     have hf := hc.fits k hk
     refine ⟨by simp only [toNat_ofNat_of_fits hf]; omega, fun j hj => ?_⟩
     simp only [toNat_ofNat_of_fits hf]
     refine dataOk_read (hnoB k hk hko _ (by omega) (by simp only at hj ⊢; omega))
       (r := ⟨bases k, 128, roPerm⟩) (List.mem_cons_of_mem _ ?_) ⟨by simp, by simp only at hj ⊢; omega⟩
-    exact List.mem_filterMap.2 ⟨k, List.mem_range.2 (lt_of_isPtrAt hk), by simp [hk, hko]⟩
-  have hB : Bnd sp.params (permLayout sp.params bases sp.out) M s A := by
+    exact List.mem_filterMap.2 ⟨k, List.mem_range.2 (lt_of_isPtrAt hk), by simp [hk, hko, hallow k hkl]⟩
+  have hB : Bnd sp.params (permLayout sp.params bases sp.out readable) M s A := by
     refine ⟨?_, fun p hp => ?_, fun p e he => ?_, ?_, ?_⟩
     · rw [hk, hkm]
       refine ⟨by show ewKargAddr + r.kargRead ≤ _; simp only [ewKargAddr]; omega,
@@ -315,7 +317,7 @@ theorem ew_tgt_access_entry {r : TgtResult}
     · rw [hld] at hp
       obtain ⟨hpp, hpo⟩ := hloads p hp
       rw [hP p hpp]
-      exact hread p hpp hpo
+      exact hread p hp hpp hpo
     · rw [hAout, Option.some.injEq, Prod.mk.injEq] at he
       obtain ⟨rfl, -⟩ := he
       rw [hout, hP _ hptr]
@@ -330,7 +332,7 @@ theorem ew_tgt_access_entry {r : TgtResult}
       rw [show RjLLVM.Fill.kernAddr s = RjLLVM.Fill.kernAddr (s0E st inp) from
         RjLLVM.Fill.kernAddr_prologueWave _]
       exact this
-  obtain ⟨hT, -⟩ := run_sound (L := permLayout sp.params bases sp.out) hex r.prog hA
+  obtain ⟨hT, -⟩ := run_sound (L := permLayout sp.params bases sp.out readable) hex r.prog hA
     (rel_init sp.params M hv) hB
   intro a ha
   exact permitted_of_accessOk (accessOk_of_tpre r.prog (s, M) hT a ha)

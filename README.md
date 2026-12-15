@@ -129,8 +129,9 @@ Earlier levels that are not offered any more:
   (`docs/investigations/amdgpu-no-workitem-id-x.md`). It is weaker than level 1 in every part
   and is only a little cheaper, so `rjtv prove` refuses it. `rjtv replay` and
   `rjtv revalidate` still accept it, for old certificates.
-* **TV1, TV2 and TV3** (one register region; a region with memory; the whole kernel from the
-  code object) name internal steps and the frozen ELF path ("How it works"), not results.
+* **TV1, TV2 and TV3** describe the code covered by a theorem. Both checked profiles
+  issue TV2 for the instruction sequence. TV3 includes launch from a code object and
+  belongs to the frozen ELF path ("How it works").
 
 ### Running each level
 
@@ -144,7 +145,7 @@ lake exe rjtv contract --source $F/input.ll --kernel $K > $K.json
 # Level 2 (default): verified with memory timing.
 lake exe rjtv prove --source $F/input.ll --asm $F/kernel.s --kernel $K \
   --contract $K.json --out build/$K
-# rjtv: VERIFIED tv3 kernel=xorsub_i32 profile=checked-async (ASYNC_MODEL) out=build/xorsub_i32
+# rjtv: VERIFIED tv2 kernel=xorsub_i32 StrictAsm entry=AbiEntry profile=checked-async (ASYNC_MODEL) out=build/xorsub_i32
 
 # The same from a code object: the words of the kernel symbol (trusted extraction).
 lake exe rjtv prove --source $F/input.ll --target $F/kernel.hsaco --kernel $K \
@@ -153,7 +154,7 @@ lake exe rjtv prove --source $F/input.ll --target $F/kernel.hsaco --kernel $K \
 # Level 1: only if level 2 gave UNKNOWN because of the timing check.
 lake exe rjtv prove --source $F/input.ll --asm $F/kernel.s --kernel $K \
   --contract $K.json --out build/$K-sync --profile checked-sync
-# rjtv: VERIFIED tv3 kernel=xorsub_i32 profile=checked-sync (SYNC_MODEL) out=build/xorsub_i32-sync
+# rjtv: VERIFIED tv2 kernel=xorsub_i32 StrictAsm entry=AbiEntry profile=checked-sync (SYNC_MODEL) out=build/xorsub_i32-sync
 
 # Differential test: concrete trials; COUNTEREXAMPLE with a replayable input, or UNKNOWN.
 lake exe rjdiff --source $F/input.ll --target $F/kernel.hsaco --kernel $K \
@@ -166,8 +167,9 @@ lake exe rjtv replay --strict --certificate build/$K --source $F/input.ll --asm 
 lake exe rjtv revalidate --certificate build/$K --source $F/input.ll --asm $F/kernel.s
 ```
 
-The word `tv3` in the result line is historical: the result covers the whole instruction
-sequence, from the kernel entry to `s_endpgm`.
+The result records `level=tv2`, `certificate_type=StrictAsm` and `entry_assumption=AbiEntry`.
+The proof starts at kernel entry and ends at `s_endpgm`. Using `--target` still relies on
+trusted extraction of the instruction words.
 
 ### Cost
 
@@ -205,7 +207,9 @@ and of a library build 25 GB.
 `rjtv prove` issues certificates for three kernel classes. The class is the first analysis that
 accepts the kernel: straight-line (`srcAnalyze`), then straight-line with obligations
 (`srcAnalyzeX`), then control flow (`cfSrcAnalyze`). All three are one theorem type,
-`StrictAsm`, with claim version 4 (`RjLLVM.Strict.AsmClaim`).
+`StrictAsm`, with claim version 5. The proof checks every access in the synchronous
+machine log against the contract, including loads whose values do not reach the output
+(`StrictAsm.log`). Regenerate older certificates to obtain this guarantee.
 
 | Class | Level 2 | Level 1 | Fixtures |
 |---|---|---|---|

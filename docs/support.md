@@ -9,8 +9,8 @@ outside the tables is `UNKNOWN`.
 | Level | Status |
 |---|---|
 | TV1 (function against region, register map) | ADD3 corpus, both code sequences, real `llc` output |
-| TV2 (region with memory) | `fill_i32` and `add3_i32` bodies (`fill_kernel_ids`, `add3_kernel_ids`, inside the TV3 proofs) |
-| TV3 (code object, launch to completion) | `fill_i32` (`RjLLVM.Certificates.Fill.fill_i32_translation_valid`), `add3_i32` at `llc -O3` (`RjLLVM.Certificates.Add3Kernel.add3_i32_translation_valid`) and `-O0` (`RjLLVM.Certificates.Add3KernelO0.add3_i32_O0_translation_valid`); every kernel of the elementwise class through a generated certificate (`RjLLVM.Gen.ew_tv3`, below) |
+| TV2 (region with memory) | `StrictAsm` from `AbiEntry` to halt for both checked profiles. Also the `fill_i32` and `add3_i32` bodies (`fill_kernel_ids`, `add3_kernel_ids`, inside the TV3 proofs) |
+| TV3 (frozen code-object path, launch to completion) | `fill_i32` (`RjLLVM.Certificates.Fill.fill_i32_translation_valid`), `add3_i32` at `llc -O3` (`RjLLVM.Certificates.Add3Kernel.add3_i32_translation_valid`) and `-O0` (`RjLLVM.Certificates.Add3KernelO0.add3_i32_O0_translation_valid`); the elementwise library theorem `RjLLVM.Gen.ew_tv3` |
 | `StrictAsm` (the certificate type of `rjtv prove`) | LLVM IR to the instruction words: every kernel of the elementwise class, from the machine state of the trusted entry assumption `RjLLVM.Gen.AbiEntry` to the halt, as one theorem of type `RjLLVM.Strict.StrictAsm` with a profile `checked-sync` or `checked-async` (`RjLLVM.Strict.AsmExamples.*` for `fill_i32`, `add3_i32` and `add3_i32_O0`, `RjTV.Gen.strict` for generated certificates; `docs/certificates.md`, `docs/matrix.md`). The claim is against the projected source and against the full module of the source (`ModuleEnv`, `ewFullAt`, `ewFullAt_fidelity`; `StrictAsm.checkedSync_module`, `checkedAsync_module`), with no source-fidelity hypothesis |
 | `StrictTV3` (frozen ELF path) | the TV3 results above through the code object (ELF parse, metadata note, launch) as theorems of type `RjLLVM.Strict.StrictTV3` (`RjLLVM.Strict.Examples.*`). Frozen: library `RjLLVMElf`, not built by default or by CI; `rjtv prove` does not use it |
 
@@ -90,8 +90,13 @@ The parser runs at elaboration time (`ll_def%`); the kernel does not re-check it
 
 ## Generated certificates: the elementwise class
 
-`rjtv prove` generates a TV3 certificate (`docs/certificates.md`) for a kernel when all three
+`rjtv prove` generates a TV2 `StrictAsm` certificate (`docs/certificates.md`) for a kernel when all three
 analyses accept it. Outside the class the verdict is UNKNOWN (or COUNTEREXAMPLE, from `rjdiff`).
+
+The source check expects one complete instruction per line. It compares the positions,
+names and retained attributes of direct calls with the parsed definition. A call can
+have whitespace before its argument list. Unsupported argument attributes or a
+disagreement between the two readings give UNKNOWN.
 
 **Source** (`RjLLVM.Gen.Source.srcAnalyze`):
 
@@ -320,7 +325,7 @@ both sides, not assumed: in `bufslsr_i32` lanes 28 to 31 read out of range. Not 
 descriptors (a `num_records` other than the buffer size, a nonzero stride, swizzle,
 `OOB_SELECT ≠ 0`), a V# that the kernel computes, and the cache and coherence bits.
 
-### Kernel classes of `rjtv prove` (claim version 4)
+### Kernel classes of `rjtv prove` (claim version 5)
 
 `RjLLVM.CheckedModule.check` (`rjtv contract`, `prove`, `gen`, `replay --strict`, `revalidate`,
 `scan`) gives the kernel class: the first analysis that accepts the definition.

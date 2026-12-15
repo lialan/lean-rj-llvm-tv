@@ -206,6 +206,12 @@ exec(sys.argv[2])
 json.dump(r, open(p, "w"), indent=2)
 EOF2
 }
+cp -r "$tmp/k" "$tmp/k_version"
+kedit "$tmp/k_version" 'r["environment"]["model"]["claim_version"] = 4'
+expect k_version 3 - - replay --strict --certificate "$tmp/k_version" "${cx[@]}"
+cp -r "$tmp/k" "$tmp/k_scope"
+kedit "$tmp/k_scope" 'r["entry_assumption"] = None'
+expect k_scope 3 - - replay --strict --certificate "$tmp/k_scope" "${cx[@]}"
 cp -r "$tmp/k" "$tmp/k3"
 kedit "$tmp/k3" 'r["theorem_type"] = r["theorem_type"].replace(".checkedSync", ".legacySync")'
 expect k_weak_type 3 certificateMismatch - replay --strict --certificate "$tmp/k3" "${cx[@]}"
@@ -225,6 +231,7 @@ expect k_dep_replay 1 - - replay --certificate "$tmp/k5" "${cx[@]}"
 expect k_dep_revalidate 1 - - revalidate --certificate "$tmp/k5" "${cx[@]}" --out "$tmp/k5r"
 if ! grep -q '"0000000000000000000000000000000000000000"' "$tmp/k5r/revalidation.json" \
     || ! grep -q '"e9aa4820db641ad15cf5f58d5e36f00cc9a5d348"' "$tmp/k5r/revalidation.json" \
+    || ! grep -q '"entry_assumption": "AbiEntry"' "$tmp/k5r/revalidation.json" \
     || ! grep -q '"profile": "checked-sync"' "$tmp/k5r/revalidation.json"; then
   echo "FAIL k_dep_revalidate: revalidation.json lacks an environment or the profile"
   fails=$((fails + 1))
@@ -474,7 +481,7 @@ EOF2
       { echo "FAIL i_checked_async: the report lacks the split of the async assumptions"; fails=$((fails + 1)); }
   }
   case_f_fill() {
-    # (f) prove on the real fill fixture: VERIFIED tv3. The case also checks that
+    # (f) prove on the real fill fixture: VERIFIED tv2. The case also checks that
     # contracts/fill32.json is the canonical contract of the registry (else: unsupportedSource).
     # The machine code is the code object: the words of its kernel symbol select the same entry.
     expect f_prove_fill 0 - "$tmp/f" prove \
@@ -485,8 +492,14 @@ EOF2
       echo "FAIL f_prove_fill: a default VERIFIED must be checked-async, ASYNC_MODEL"
       fails=$((fails + 1))
     fi
-    if ! grep -q '"level": "tv3"' "$tmp/f/result.json"; then
-      echo "FAIL f_prove_fill: result.json does not record level tv3"
+    if ! head -1 "$tmp/f_prove_fill.log" | grep -q 'VERIFIED tv2 .*StrictAsm entry=AbiEntry profile=' ||
+       ! grep -q '"certificate_type": "StrictAsm"' "$tmp/f/result.json" ||
+       ! grep -q '"entry_assumption": "AbiEntry"' "$tmp/f/result.json"; then
+      echo "FAIL f_prove_fill: missing assembly scope"
+      fails=$((fails + 1))
+    fi
+    if ! grep -q '"level": "tv2"' "$tmp/f/result.json"; then
+      echo "FAIL f_prove_fill: result.json does not record level tv2"
       fails=$((fails + 1))
     fi
 
@@ -505,23 +518,23 @@ EOF2
     fi
   }
   case_f_add3() {
-    # The same for add3_i32 and contracts/add3_32.json: VERIFIED tv3.
+    # The same for add3_i32 and contracts/add3_32.json: VERIFIED tv2.
     expect f_prove_add3 0 - "$tmp/f3" prove \
       --source "$add3/input.ll" --asm "$add3/kernel.s" --kernel add3_i32 \
       --contract contracts/add3_32.json --out "$tmp/f3"
-    if ! grep -q '"level": "tv3"' "$tmp/f3/result.json"; then
-      echo "FAIL f_prove_add3: result.json does not record level tv3"
+    if ! grep -q '"level": "tv2"' "$tmp/f3/result.json"; then
+      echo "FAIL f_prove_add3: result.json does not record level tv2"
       fails=$((fails + 1))
     fi
   }
   case_f_add3_O0() {
     # The same for add3_i32 compiled with -O0: the registry entry of the -O0 words
-    # (RjLLVM.Strict.AsmExamples.Add3I32O0), selected by the instruction words. VERIFIED tv3.
+    # (RjLLVM.Strict.AsmExamples.Add3I32O0), selected by the instruction words. VERIFIED tv2.
     expect f_prove_add3_O0 0 - "$tmp/f30" prove \
       --source "$add3o0/input.ll" --asm "$add3o0/kernel.s" --kernel add3_i32 \
       --contract contracts/add3_32.json --out "$tmp/f30"
-    if ! grep -q '"level": "tv3"' "$tmp/f30/result.json"; then
-      echo "FAIL f_prove_add3_O0: result.json does not record level tv3"
+    if ! grep -q '"level": "tv2"' "$tmp/f30/result.json"; then
+      echo "FAIL f_prove_add3_O0: result.json does not record level tv2"
       fails=$((fails + 1))
     fi
     if ! grep -q '"library_theorem": "RjLLVM.Strict.AsmExamples.Add3I32O0.async"' \

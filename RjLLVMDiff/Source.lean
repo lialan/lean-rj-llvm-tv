@@ -136,6 +136,14 @@ def loadSource (text : String) (c : ContractInfo) : Except LoadError SourceProg 
   let cm ← match RjLLVM.CheckedModule.check text c.kernel with
     | .ok cm => pure cm
     | .error r => throw (.rejected r)
+  unless c.pre = cm.obls do
+    throw (.mismatch "the contract pre does not match the source obligations")
+  if !c.pre.isEmpty then
+    unless c.grid == [32, 1, 1] && c.workgroup == [32, 1, 1] do
+      throw (.static "pre requires a single workgroup of 32 work-items")
+    for a in c.args do
+      if let .buffer name size .. := a then
+        if size < 128 then throw (.mismatch s!"buffer {name} has fewer than 32 i32 words")
   let pm ← match Parser.parseLlvmModule text with
     | .ok pm => pure pm
     | .error e => throw (.static s!"parse error: {e}")

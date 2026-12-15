@@ -13,7 +13,7 @@ import RjLLVM.Refinement.AsmExamples
 * The words are bound to the claim: words without the common prologue and `s_endpgm` have no
   proof, in any profile (`no_prologue_no_proof`).
 * The entry assumption is satisfiable for the registry words (`fill_entry_sat`).
-* The claim version is 3 (`claim_version`); a certificate type of claim version 2 (the assembly
+* The claim version is 5 (`claim_version`); a certificate type of claim version 2 (the assembly
   path with the hypothesis `fidelity`) has no proof (`no_old_claim`).
 * The module check of the registry source (`fill_module`), and the end-to-end corollaries
   against the module's own tables and layout (`fill_sync_module`, `add3_async_module`).
@@ -145,9 +145,16 @@ theorem no_prologue_no_proof {src : Source} {e : String} {c : ContractDesc} {p :
     | checkedSync => obtain ⟨sp, -, -, -, body, hcode, -⟩ := h; exact key body hcode
     | checkedAsync => obtain ⟨sp, -, -, -, body, hcode, -⟩ := h; exact key body hcode
 
-/-- The claim version of this checkout (`RjLLVM.Strict.claimVersion`): 4, the assembly path
-with three kernel classes (`AsmClaimEW`, `AsmClaimCF`, `AsmClaimObl`). -/
-theorem claim_version : ModelVersion.current.claim = 4 := rfl
+/-- The certificate checks the contract permissions of target loads. -/
+theorem claim_version : ModelVersion.current.claim = 5 := rfl
+
+/-- A certificate type of claim version 4 has no proof. -/
+theorem no_claim_4 {src : Source} {code : Array (BitVec 32)} {e : String} {c : ContractDesc}
+    {p : Profile} : ¬ StrictAsm src code e c p { ModelVersion.current with claim := 4 } := by
+  intro h
+  have := congrArg ModelVersion.claim h.model_current
+  revert this
+  decide +kernel
 
 /-- A certificate type of claim version 3 has no proof. -/
 theorem no_claim_3 {src : Source} {code : Array (BitVec 32)} {e : String} {c : ContractDesc}
@@ -179,7 +186,8 @@ theorem fill_sync_module :
       (decls : LeanNanoLlvm.AssocMap LeanNanoLlvm.AST.FunctionId LeanNanoLlvm.AST.Declaration),
       ∃ ht : ModuleTables ⟨fill_i32_src, fill_i32_def, fill_i32_dl, AsmExamples.fill_i32_top⟩
         "fill_i32" mem fns decls,
-      ∃ hout : isPtrAt sp.params sp.out = true, (∀ i, C i → RjLLVM.Refinement.TV3.ewC sp i) ∧
+      ∃ hout : isPtrAt sp.params sp.out = true, C = AsmExamples.FillI32.contract.domain ∧
+        (∀ i, C i → RjLLVM.Refinement.TV3.ewC sp i) ∧
         ∃ body, AsmExamples.FillI32.code = ewText body ∧ EntrySat AsmExamples.FillI32.code sp ∧
         ∀ eb init, EntryOnC C AsmExamples.FillI32.code sp eb init → ∃ hsat : ∃ i, C i,
           RjLLVM.Refinement.Strict (RjLLVM.Refinement.TV3.contractOf C hsat)
@@ -199,7 +207,8 @@ theorem add3_async_module :
       (decls : LeanNanoLlvm.AssocMap LeanNanoLlvm.AST.FunctionId LeanNanoLlvm.AST.Declaration),
       ∃ ht : ModuleTables ⟨add3_i32_src, add3_i32_def, add3_i32_dl, AsmExamples.add3_i32_top⟩
         "add3_i32" mem fns decls,
-      ∃ hout : isPtrAt sp.params sp.out = true, (∀ i, C i → RjLLVM.Refinement.TV3.ewC sp i) ∧
+      ∃ hout : isPtrAt sp.params sp.out = true, C = AsmExamples.add3Contract.domain ∧
+        (∀ i, C i → RjLLVM.Refinement.TV3.ewC sp i) ∧
         ∃ body, AsmExamples.Add3I32.code = ewText body ∧ EntrySat AsmExamples.Add3I32.code sp ∧
         ∀ eb init, EntryOnC C AsmExamples.Add3I32.code sp eb init → ∃ P k0,
           ClassAsyncAt add3_i32_def add3_i32_dl sp C (oblOW sp) body init

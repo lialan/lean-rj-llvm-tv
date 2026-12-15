@@ -295,7 +295,7 @@ theorem strict : StrictAsm ⟨src, defn, dl, top⟩ Code.code {kernel.quote}
     {ContractDesc.toLean c}
     {p.leanCtor} ModelVersion.current :=
   StrictAsm.{asmCtor p} src_ok (by decide +kernel) rfl{strictModule p} code_eq code_size
-    karg_size tgt' facts join out_eq wf karg_read loads len{extra}
+    karg_size tgt' facts join out_eq wf karg_read loads (by decide +kernel) len{extra}
 
 end {genPrefix}
 "
@@ -577,7 +577,7 @@ theorem strict : StrictAsm ⟨src, defn, dl, top⟩ Code.code {kernel.quote}
     {ContractDesc.toLean c}
     {p.leanCtor} ModelVersion.current :=
   StrictAsm.{ctor}{impl} src_ok {acc} rfl{strictModule p} code_eq code_size
-    karg_size tgt' facts join out_eq wf karg_read loads len{args}
+    karg_size tgt' facts join out_eq wf karg_read loads (by decide +kernel) len{args}
 
 end {genPrefix}
 "
@@ -637,6 +637,9 @@ prologue (RjLLVM.Fill.prologueCode) or do not end with s_endpgm (docs/support.md
       throw (.unknown (.openObligation s!"profile {p.name}: the machine loads from the output \
 parameter {out}; the access proof needs every loaded parameter to be a buffer other than the \
 output"), true)
+    if let some k := loads.find? (fun k => !(cm.perm k).allows .read) then
+      throw (.unknown (.openObligation s!"profile {p.name}: the machine loads from parameter \
+{k}, but the contract grants {(cm.perm k).name} access"), true)
     unless 4 * code.size + 128 ≤ codeWindow do
       throw (.unknown (.unsupportedTarget s!"the kernel has {code.size} words; the entry \
 assumption has room for {(codeWindow - 128) / 4}"), true)

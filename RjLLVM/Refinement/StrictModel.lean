@@ -100,8 +100,9 @@ the certificate type increments it, so a certificate of an older claim does not 
 * 4: `AsmClaim` has three kernel classes: the straight-line class (as in 3), the control-flow
   class (`cfSrcAnalyze`, `cfTgtAnalyze`, `joinF`; `RjLLVM.Strict.AsmClaimCF`) and the class
   with definedness obligations (`srcAnalyzeX`; the obligations are the precondition
-  `ContractDesc.pre`; `RjLLVM.Strict.AsmClaimObl`). -/
-def claimVersion : Nat := 4
+  `ContractDesc.pre`; `RjLLVM.Strict.AsmClaimObl`).
+* 5: `StrictAsm` checks every target buffer load against the contract descriptor. -/
+def claimVersion : Nat := 5
 
 /-- The model a certificate is about. -/
 structure ModelVersion where
