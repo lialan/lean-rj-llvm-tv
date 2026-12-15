@@ -93,6 +93,70 @@ class SliceTests(unittest.TestCase):
         self.assertIn("exit status 0", draft)
         self.assertIn("changed PROVED 2", draft)
 
+    def test_bfe64(self):
+        vector = """define i64 @f(i64 %x) {
+  %y = call i64 @llvm.amdgcn.sbfe.i64(i64 %x, i32 104, i32 8)
+  ret i64 %y
+}"""
+        scalar = """define amdgpu_kernel void @g(ptr addrspace(1) %out, i64 %x) {
+  %y = call i64 @llvm.amdgcn.ubfe.i64(i64 %x, i32 72, i32 8)
+  store i64 %y, ptr addrspace(1) %out, align 8
+  ret void
+}"""
+        ops = [
+            "v_ashr_i64 v[0:1], v[0:1], 40",
+            "v_bfe_i32 v0, v0, 0, 8",
+            "v_ashrrev_i32_e32 v1, 31, v0",
+        ]
+        kernel = [
+            "s_load_dwordx4 s[0:3], s[4:5], 0x0",
+            "s_bfe_u64 s[4:5], s[2:3], 0x80008",
+            "v_mov_b32_e32 v0, s4",
+            "v_mov_b32_e32 v1, s5",
+            "buffer_store_dwordx2 v[0:1], off, s[0:3], 0",
+            "s_endpgm",
+        ]
+        proofs = {
+            verifier.added(vector, ops)[-1]: "case1",
+            verifier.added(scalar, kernel)[-1]: "case2",
+        }
+        # Masking with 31 loses bit 5. Copying the low word twice
+        # corrupts the upper half of the stored value.
+        ops[0] = ops[0].replace(", 40", ", 8")
+        proofs[verifier.added(vector, ops)[-1]] = "case3"
+        kernel[3] = "v_mov_b32_e32 v1, s4"
+        proofs[verifier.added(scalar, kernel)[-1]] = "case4"
+        with self.assertRaisesRegex(ValueError, "missing store data"):
+            verifier.added(scalar, kernel[:3] + kernel[4:])
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(
+            StringIO()
+        ), patch.object(
+            verifier,
+            "prepare_model",
+            return_value=ROOT / ".lake/packages/lean-rj-arith",
+        ):
+            self.assertEqual(
+                verifier.verify(Path(tmp), proofs),
+                {"case1": "PROVED", "case2": "PROVED"},
+            )
+
+    def test_mir_range(self):
+        before = """---
+name: last_bit
+body: |
+    %1:_(s32) = G_CONSTANT i32 63
+    %2:_(s32) = G_CONSTANT i32 1
+    %3:_(s64) = G_UBFX %0, %1(s32), %2
+...
+"""
+        after = before.replace("i32 1", "i32 8")
+        self.assertEqual(list(verifier.mir_range_errors("", before)), [])
+        self.assertEqual(list(verifier.mir_range_errors(after, after)), [])
+        self.assertEqual(
+            list(verifier.mir_range_errors(before, after)),
+            ["last_bit: G_UBFX offset=63 width=8 out of range for s64"],
+        )
+
     def test_wrong_immediate(self):
         before = fixture("s_bfe_u32 s0, s0, 0x10000")
         proofs = {}

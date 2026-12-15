@@ -15,11 +15,226 @@ from urllib.parse import quote
 ROOT = "llvm/test/CodeGen/AMDGPU/"
 MODEL = "a40ec2eb98d63343abb9b0f87eddc4f7e7619e4a"
 REG = r"(?:s|v|ttmp)[0-9]+"
-IMPORTS = """import RjArith.Int.Bitop3
-import RjArith.Int.Bitfield
+IMPORTS = """import RjArith.Scalar.Integer
+import RjArith.Scalar.Shift
 import RjArith.Scalar.Field
+import RjArith.Int.Bitfield
+import RjArith.Int.Shift
+import RjArith.Int.Bitop3
 open RjArith.Int RjArith.Scalar
 set_option linter.unusedSimpArgs false
+set_option maxHeartbeats 2000000
+"""
+
+# Keep the verifier usable directly from stdin. Lean checks these supporting
+# lemmas against the pinned model together with the extracted goals.
+LEMMAS = """
+private theorem flipTop (x k : Nat) (h : x < 2^k * 2) :
+    x ^^^ 2^k = if x < 2^k then x + 2^k else x - 2^k := by
+  have d := Nat.xor_div_two_pow (a := x) (b := 2^k) (n := k)
+  have m := Nat.xor_mod_two_pow (a := x) (b := 2^k) (n := k)
+  simp at d m
+  rw [Nat.div_self (Nat.two_pow_pos k)] at d
+  have p := Nat.two_pow_pos k
+  split
+  · rw [Nat.div_eq_of_lt (by omega : x < 2^k)] at d
+    simp at d
+    have := Nat.mod_add_div (x ^^^ 2^k) (2^k)
+    rw [d, Nat.mul_one] at this
+    rw [Nat.mod_eq_of_lt (by omega : x < 2^k)] at m
+    omega
+  · have hx : x / 2^k = 1 := by
+      apply Nat.div_eq_of_lt_le <;> omega
+    rw [hx] at d
+    simp at d
+    have h1 := Nat.mod_add_div x (2^k)
+    rw [hx,Nat.mul_one] at h1
+    rw [Nat.mod_eq_of_lt d] at m
+    omega
+
+private theorem top16 (x : BitVec 32) :
+    let v := ((x &&& 65535#32 ^^^ 32768#32) - 32768#32)
+    let b := x >>> 15 &&& 1#32
+    (v >>> 15 = if b = 0 then 0 else 131071) ∧ (v >>> 31 = b) ∧ (b = 0 ∨ b = 1) := by
+  simp only [← BitVec.toNat_inj, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow,
+    BitVec.toNat_sub, BitVec.toNat_xor, BitVec.toNat_and, BitVec.toNat_ofNat]
+  simp
+  rw [show 65535 = 2^16-1 by rfl, Nat.and_two_pow_sub_one_eq_mod, show 32768 = 2^15 by rfl,
+    flipTop _ _ (by omega)]
+  split <;> split <;> simp <;> omega
+
+private theorem scalar15 (x : BitVec 32) :
+    (ashr (sextI32I16 x) 15).1 = (bfeI x 0x1000f).1 := by
+  simp only [ashr, sextI32I16, signExtendWord, shiftCount, bfeI, withScc, RjArith.Scalar.extract]
+  simp [BitVec.xor_assoc, BitVec.and_assoc]
+  have ⟨h,j,k⟩ := top16 x
+  rw [j,h]
+  rcases k with k|k <;> simp [k]
+
+private theorem vector15 (x : BitVec 32) :
+    shiftLane32 .arithmeticRight 15 (bitfieldLane .extractSigned x 0 16) =
+      bitfieldLane .extractSigned x 15 1 := by
+  simp only [shiftLane32, bitfieldLane]
+  simp [BitVec.xor_assoc, BitVec.and_assoc]
+  have ⟨h,j,k⟩ := top16 x
+  have sign : x >>> 31 = 0#32 ∨ x >>> 31 = 1#32 := by
+    simp [← BitVec.toNat_inj, Nat.shiftRight_eq_div_pow]; omega
+  rw [j, BitVec.ushiftRight_xor_distrib, h]
+  have clear (a : BitVec 32) : (a ^^^ 4294836224#32) &&& 1#32 = a &&& 1#32 := by
+    simp [BitVec.and_one_eq_setWidth_ofBool_getLsbD]
+  rcases k with k|k <;> rcases sign with r|r <;> simp [r,k,BitVec.ushiftRight_xor_distrib, BitVec.xor_assoc,clear]
+
+
+private theorem width8 (x : BitVec 32) :
+    ((x.setWidth 16).sshiftRight 8).signExtend 32 = (bfeI x 524296).1 := by
+  simp [bfeI, withScc, RjArith.Scalar.extract, BitVec.and_assoc]
+  rw [show 128#32 = BitVec.twoPow 32 7 by rfl, BitVec.and_twoPow]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  have lo : (255#32).getLsbD i = decide (i < 8) := by
+    exact (show ∀ j : Fin 32, (255#32).getLsbD j.val = decide (j.val < 8) by decide +kernel) ⟨i,hi⟩
+  have upper : (4294967040#32).getLsbD i = decide (8 ≤ i) := by
+    exact (show ∀ j : Fin 32, (4294967040#32).getLsbD j.val = decide (8 ≤ j.val) by decide +kernel) ⟨i,hi⟩
+  simp [BitVec.getLsbD_signExtend, BitVec.getLsbD_sshiftRight,BitVec.getLsbD_setWidth,
+    BitVec.msb_setWidth, hi, BitVec.twoPow, lo, upper, apply_ite BitVec.getLsbD]
+  grind
+
+private theorem width13 (x : BitVec 32) :
+    ((x.setWidth 16).sshiftRight 3).signExtend 32 = (bfeI x 851971).1 := by
+  simp [bfeI, withScc, RjArith.Scalar.extract, BitVec.and_assoc]
+  rw [show 4096#32 = BitVec.twoPow 32 12 by rfl, BitVec.and_twoPow]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  have lo : (8191#32).getLsbD i = decide (i < 13) := by
+    exact (show ∀ j : Fin 32, (8191#32).getLsbD j.val = decide (j.val < 13) by decide +kernel) ⟨i,hi⟩
+  have upper : (4294959104#32).getLsbD i = decide (13 ≤ i) := by
+    exact (show ∀ j : Fin 32, (4294959104#32).getLsbD j.val = decide (13 ≤ j.val) by decide +kernel) ⟨i,hi⟩
+  simp [BitVec.getLsbD_signExtend, BitVec.getLsbD_sshiftRight,BitVec.getLsbD_setWidth,
+    BitVec.msb_setWidth, hi, BitVec.twoPow, lo, upper, apply_ite BitVec.getLsbD]
+  grind
+
+private theorem width4 (x : BitVec 32) :
+    ((x.setWidth 8).sshiftRight 4).signExtend 32 = (bfeI x 262148).1 := by
+  simp [bfeI, withScc, RjArith.Scalar.extract, BitVec.and_assoc]
+  rw [show 8#32 = BitVec.twoPow 32 3 by rfl, BitVec.and_twoPow]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  have lo : (15#32).getLsbD i = decide (i < 4) := by
+    exact (show ∀ j : Fin 32, (15#32).getLsbD j.val = decide (j.val < 4) by decide +kernel) ⟨i,hi⟩
+  have upper : (4294967280#32).getLsbD i = decide (4 ≤ i) := by
+    exact (show ∀ j : Fin 32, (4294967280#32).getLsbD j.val = decide (4 ≤ j.val) by decide +kernel) ⟨i,hi⟩
+  simp [BitVec.getLsbD_signExtend, BitVec.getLsbD_sshiftRight,BitVec.getLsbD_setWidth,
+    BitVec.msb_setWidth, hi, BitVec.twoPow, lo, upper, apply_ite BitVec.getLsbD]
+  grind
+
+
+private theorem sbfeMask (x : BitVec 32) :
+    bitfieldLane .extractSigned (x &&& (128 ^^^ 0xffffffff)) 4 4 &&& 240 = 0 := by
+  have field (y : BitVec 32) (s : Bool) :
+      (y &&& 268435447#32 ^^^ (-(BitVec.ofBool s).setWidth 32) >>> 4 ^^^
+        -(BitVec.ofBool s).setWidth 32) &&& 15#32 = y &&& 7#32 := by
+    have bits : ∀ (i : Fin 32) (b s : Bool),
+        ((b && (268435447#32)[i.val]) !=
+          (((-(BitVec.ofBool s).setWidth 32) >>> 4)[i.val] !=
+           (-(BitVec.ofBool s).setWidth 32)[i.val]) && (15#32)[i.val]) =
+          (b && (7#32)[i.val]) := by decide +kernel
+    ext i hi
+    simp only [BitVec.getElem_and, BitVec.getElem_xor, Bool.xor_assoc]
+    exact bits ⟨i, hi⟩ y[i] s
+  have finish : ∀ a : BitVec 3, ((0#29 ++ a) ^^^ 8#32) - 8#32 &&& 240#32 = 0 := by decide +kernel
+  simp [bitfieldLane,BitVec.ushiftRight_and_distrib,BitVec.ushiftRight_xor_distrib]
+  rw [BitVec.and_one_eq_setWidth_ofBool_getLsbD, field]
+  have mask : ((x >>> 4) &&& 7#32) = 0#29 ++ (x >>> 4).setWidth 3 :=
+    BitVec.and_setWidth_allOnes 29 3 (x >>> 4)
+  rw [mask]
+  exact finish _
+
+private theorem joinWords (x : BitVec 64) :
+    x.extractLsb' 32 32 ++ x.setWidth 32 = x := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp [BitVec.getLsbD_append, BitVec.getLsbD_setWidth, BitVec.getLsbD_extractLsb']
+  grind
+
+private theorem arithmetic64 (n : BitVec 32) (x : BitVec 64) :
+    shiftLane64 .arithmeticRight n x = x.sshiftRight (n &&& 63).toNat := by
+  have small : (n &&& (63 : BitVec 32)).toNat < 2^64 := by omega
+  have sign : (x >>> 63 != 0) = x.msb := by
+    apply Bool.eq_iff_iff.mpr
+    simp [bne_iff_ne, Ne, BitVec.msb_eq_decide, ← BitVec.toNat_inj, Nat.shiftRight_eq_div_pow]
+  simp only [shiftLane64, sign]
+  simp only [BitVec.ushiftRight_eq', BitVec.toNat_setWidth, Nat.mod_eq_of_lt small]
+  cases h : x.msb
+  · simp [BitVec.sshiftRight_eq_of_msb_false h]
+  · simp only [ite_true, show (0xffffffffffffffff : BitVec 64) = BitVec.allOnes 64 by rfl, BitVec.xor_allOnes, BitVec.sshiftRight_eq_of_msb_true h]
+
+private theorem arithmetic32 (x : BitVec 32) :
+    shiftLane32 .arithmeticRight 31 x = x.sshiftRight 31 := by
+  have sign : (x >>> 31 != 0) = x.msb := by
+    apply Bool.eq_iff_iff.mpr
+    simp [bne_iff_ne, Ne, BitVec.msb_eq_decide, ← BitVec.toNat_inj, Nat.shiftRight_eq_div_pow]
+  simp only [shiftLane32, sign]
+  cases h : x.msb
+  · simp [BitVec.sshiftRight_eq_of_msb_false h]
+  · simp only [ite_true, show (0xffffffff : BitVec 32) = BitVec.allOnes 32 by rfl, BitVec.xor_allOnes, BitVec.sshiftRight_eq_of_msb_true h]
+    rfl
+
+private theorem eightSigned (x : BitVec 32) :
+    bitfieldLane .extractSigned x 0 8 = (x.setWidth 8).signExtend 32 := by
+  have mask : x &&& 255#32 = 0#24 ++ x.setWidth 8 :=
+    BitVec.and_setWidth_allOnes 24 8 x
+  have ext : ∀ y : BitVec 8, ((0#24 ++ y) ^^^ 128#32) - 128#32 = y.signExtend 32 :=
+    by decide +kernel
+  simp [bitfieldLane, BitVec.xor_assoc, mask, ext]
+
+private theorem eightUnsigned (x : BitVec 32) :
+    bitfieldLane .extractUnsigned x 0 8 = (x.setWidth 8).setWidth 32 := by
+  have mask : x &&& 255#32 = 0#24 ++ x.setWidth 8 :=
+    BitVec.and_setWidth_allOnes 24 8 x
+  simp [bitfieldLane, mask]
+  ext i hi
+  simp
+  grind
+
+private theorem oneSigned (x : BitVec 32) :
+    bitfieldLane .extractSigned x 0 1 = (x.setWidth 1).signExtend 32 := by
+  simp [bitfieldLane,BitVec.xor_assoc]
+  rw [BitVec.and_one_eq_setWidth_ofBool_getLsbD]
+  have h : x.setWidth 1 = BitVec.ofBool (x.getLsbD 0) := by
+    ext i hi
+    have : i = 0 := by omega
+    subst i
+    simp
+  rw [h]
+  cases x.getLsbD 0 <;> decide +kernel
+
+private theorem mod64 (x : Nat) : x &&& 63 = x % 64 :=
+  Nat.and_two_pow_sub_one_eq_mod x 6
+
+private theorem leadingShift (w : BitVec 32) (x : BitVec 64) :
+    shiftLane64 .left (0xffffffff + (64 - w)) (shiftLane64 .left 1 x) =
+      x <<< (64 - (w &&& 63).toNat) := by
+  have h : 1 + ((0xffffffff + (64 - w)) &&& (63 : BitVec 32)).toNat = 64 - (w &&& (63 : BitVec 32)).toNat := by
+    simp [mod64]
+    omega
+  have small : ((0xffffffff + (64 - w)) &&& (63 : BitVec 32)).toNat < 2^64 := by omega
+  simp only [shiftLane64, BitVec.shiftLeft_eq', BitVec.toNat_setWidth]
+  rw [Nat.mod_eq_of_lt small, ← BitVec.shiftLeft_add, ← h]
+  rfl
+
+private theorem finalCount (w : BitVec 32) :
+    ((64 - w) &&& (63 : BitVec 32)).toNat = if (w &&& (63 : BitVec 32)) = 0 then 0 else 64 - (w &&& (63 : BitVec 32)).toNat := by
+  simp [← BitVec.toNat_inj, mod64]
+  split <;> omega
+
+private theorem logical64 (n : BitVec 32) (x : BitVec 64) :
+    shiftLane64 .logicalRight n x = x >>> (n &&& 63).toNat := by
+  have small : (n &&& (63 : BitVec 32)).toNat < 2^64 := by omega
+  simp only [shiftLane64, BitVec.ushiftRight_eq', BitVec.toNat_setWidth, Nat.mod_eq_of_lt small]
+
+private theorem oneUnsigned (x : BitVec 32) :
+    bitfieldLane .extractUnsigned x 0 1 = (x.setWidth 1).setWidth 32 := by
+  simp [bitfieldLane, BitVec.and_one_eq_setWidth_ofBool_getLsbD]
+  ext i hi
+  simp
+  grind
 """
 
 
@@ -74,7 +289,7 @@ def parse(text):
         # Some hand-written checks immediately precede the definition.
         start = text.rfind("\n\n", 0, match.start())
         pre = text[start + 2 if start >= 0 else 0 : match.start()]
-        block = (pre if "-LABEL:" in pre else "") + match[0]
+        block = (pre if "-LABEL:" in pre and "}" not in pre else "") + match[0]
         for label in re.findall(r"^\s*;\s*[\w-]+-LABEL:[ \t]*(.*)$", block, re.M):
             require(
                 label.strip().removeprefix("{{^}}").removesuffix("{{.*$}}")
@@ -148,58 +363,134 @@ def expression(lines):
         require(dst in needed, "multiple independent results")
         needed.discard(dst)
         needed.update(src)
+    regs = execute(lines)
+    dst = lines[-1].partition(" ")[2].split(",")[0]
+    require(dst in regs, "expected single output word")
+    return dst, regs[dst]
+
+
+def execute(lines):
     regs = {}
     for line in lines:
-        op, _, rest = line.partition(" ")
-        args, sep, table = rest.partition(" bitop3:")
-        dst, *src = args.split(", ")
-        require(
-            re.fullmatch(r"[sv][0-9]+", dst) and op.startswith(dst[0] + "_"),
-            "unsupported destination in " + line,
-        )
-        xs = [regs.get(s, value(s)) for s in src]
-        require(bool(sep) == (op == "v_bitop3_b32"), "invalid BITOP3 operand")
-        binary = re.fullmatch(r"(?:v_(and|or|xor)_b32_e32|s_(and|or|xor)_b32)", op)
-        if binary:
-            a, b = xs
-            token = {"and": "&&&", "or": "|||", "xor": "^^^"}[binary[1] or binary[2]]
-            expr = f"{a} {token} {b}"
-        elif op in ("v_mov_b32_e32", "s_mov_b32", "v_not_b32_e32"):
-            (a,) = xs
-            expr = "~~~" + a if "not" in op else a
-        elif op in ("s_bfe_i32", "s_bfe_u32"):
-            a, b = xs
-            expr = f"({'bfeI' if op == 's_bfe_i32' else 'bfeU'} {a} {b}).1"
-        elif op in (
-            "v_bfe_i32",
-            "v_bfe_u32",
-            "v_bfi_b32",
-            "v_bitop3_b32",
-            "v_and_or_b32",
-            "v_or3_b32",
-            "v_xor3_b32",
-        ):
-            a, b, c = xs
-            if op == "v_bitop3_b32":
-                t = int(table, 0)
-                require(0 <= t < 256, "invalid truth table")
-                expr = f"truthTable {a} {b} {c} {hex(t)}"
-            elif op == "v_and_or_b32":
-                expr = f"({a} &&& {b}) ||| {c}"
-            elif op in ("v_or3_b32", "v_xor3_b32"):
-                expr = (" ||| " if op == "v_or3_b32" else " ^^^ ").join(xs)
-            else:
-                field = {
-                    "v_bfe_i32": "extractSigned",
-                    "v_bfe_u32": "extractUnsigned",
-                    "v_bfi_b32": "insert",
-                }[op]
-                expr = f"bitfieldLane .{field} {a} {b} {c}"
+        if " :: " in line:
+            # VOPD halves both read the original register file.
+            updates = {}
+            for half in line.split(" :: "):
+                match = re.fullmatch(r"v_dual_(mov|and)_b32 (v\d+), (.+)", half)
+                require(match and match[2] not in updates, "unsupported dual operation")
+                single = f"v_{match[1]}_b32_e32 {match[2]}, {match[3]}"
+                updates.update(instruction(single, regs))
+            require(len(updates) == 2, "expected two dual operations")
+            regs.update(updates)
         else:
-            raise ValueError("unsupported opcode " + op)
-        require(len(expr) < 4096, "expression too large")
-        regs[dst] = f"({expr})"
-    return dst, regs[dst]
+            regs.update(instruction(line, regs))
+    return regs
+
+
+def words(token):
+    m = re.fullmatch(r"([sv])\[(\d+):(\d+)\]", token)
+    require(m and int(m[3]) == int(m[2]) + 1, "expected register pair")
+    return m[1] + m[2], m[1] + m[3]
+
+
+def operand(src, regs):
+    if "[" in src:
+        lo, hi = words(src)
+        return f"(({regs.get(hi, hi)} : BitVec 32) ++ ({regs.get(lo, lo)} : BitVec 32))"
+    return regs.get(src, value(src))
+
+
+def instruction(line, regs):
+    op, _, rest = line.partition(" ")
+    args, sep, table = rest.partition(" bitop3:")
+    dst, *src = args.split(", ")
+    wide = "[" in dst
+    require(
+        op.startswith(dst[:1] + "_") and (wide or re.fullmatch(r"[sv]\d+", dst)),
+        "unsupported destination in " + line,
+    )
+    require(wide == bool(re.search(r"_[biu]64$", op)), "destination width mismatch")
+    if op in ("s_bfe_i64", "s_bfe_u64"):
+        require(len(src) == 2 and "[" in src[0], "expected i64 BFE register source")
+    if op in ("v_add_i32_e32", "v_sub_i32_e32"):
+        require(src.pop(0) == "vcc" if src else False, "expected VCC output")
+    xs = [operand(s, regs) for s in src]
+    require(bool(sep) == (op == "v_bitop3_b32"), "invalid BITOP3 operand")
+    shift = re.fullmatch(r"([sv])_(lshl|lshr|ashr)(rev)?_[bi](32|64)(?:_e32|_e64)?", op)
+    binary = re.fullmatch(r"(?:v_(and|or|xor)_b32_e(?:32|64)|s_(and|or|xor)_b32)", op)
+    if shift:
+        a, n = reversed(xs) if shift[3] else xs
+        if shift[1] == "s":
+            expr = f"({shift[2]} {a} {n}).1"
+        else:
+            kind = {"lshl": "left", "lshr": "logicalRight", "ashr": "arithmeticRight"}[
+                shift[2]
+            ]
+            expr = f"shiftLane{shift[4]} .{kind} {n} {a}"
+    elif op == "s_and_b64":
+        a, b = xs
+        require(
+            all("[" in x or re.fullmatch(r"[0-9]+", x) for x in src),
+            "unsupported wide operand",
+        )
+        expr = f"({a} : BitVec 64) &&& ({b} : BitVec 64)"
+    elif op == "s_bitset1_b32":
+        (n,) = xs
+        expr = f"bitset1 {regs.get(dst,dst)} {n}"
+    elif op == "s_sext_i32_i16":
+        (a,) = xs
+        expr = f"sextI32I16 {a}"
+    elif op == "s_movk_i32":
+        (n,) = src
+        require(re.fullmatch(r"0x[0-9a-f]{1,4}", n), "unsupported movk")
+        expr = hex((int(n, 16) ^ 32768) - 32768 & 0xFFFFFFFF)
+    elif re.fullmatch(r"v_(add|sub)_(?:nc_)?[iu]32_e(?:32|64)", op):
+        a, b = xs
+        expr = f"{a} {'+' if '_add_' in op else '-'} {b}"
+    elif binary:
+        a, b = xs
+        token = {"and": "&&&", "or": "|||", "xor": "^^^"}[binary[1] or binary[2]]
+        expr = f"{a} {token} {b}"
+    elif op in ("v_mov_b32_e32", "s_mov_b32", "v_not_b32_e32"):
+        (a,) = xs
+        expr = "~~~" + a if "not" in op else a
+    elif op in ("s_bfe_i32", "s_bfe_u32", "s_bfe_i64", "s_bfe_u64"):
+        a, b = xs
+        expr = f"({'bfeI' if '_i' in op else 'bfeU'} {a} {b}).1"
+    elif op in (
+        "v_bfe_i32",
+        "v_bfe_u32",
+        "v_bfi_b32",
+        "v_alignbit_b32",
+        "v_bitop3_b32",
+        "v_and_or_b32",
+        "v_or3_b32",
+        "v_xor3_b32",
+    ):
+        a, b, c = xs
+        if op == "v_bitop3_b32":
+            t = int(table, 0)
+            require(0 <= t < 256, "invalid truth table")
+            expr = f"truthTable {a} {b} {c} {hex(t)}"
+        elif op == "v_and_or_b32":
+            expr = f"({a} &&& {b}) ||| {c}"
+        elif op in ("v_or3_b32", "v_xor3_b32"):
+            expr = (" ||| " if op == "v_or3_b32" else " ^^^ ").join(xs)
+        else:
+            field = {
+                "v_bfe_i32": "extractSigned",
+                "v_bfe_u32": "extractUnsigned",
+                "v_bfi_b32": "insert",
+                "v_alignbit_b32": "alignBit",
+            }[op]
+            expr = f"bitfieldLane .{field} {a} {b} {c}"
+    else:
+        raise ValueError("unsupported opcode " + op)
+    require(len(expr) < 4096, "expression too large")
+    if wide:
+        lo, hi = words(dst)
+        return {lo: f"(({expr}).setWidth 32)", hi: f"(({expr}).extractLsb' 32 32)"}
+    return {dst: f"({expr})"}
 
 
 def merge_word(a, b):
@@ -288,22 +579,239 @@ def changed(a, b):
     return a, b, out, (32, lhs, rhs)
 
 
+def arithmetic(lines):
+    return [s for s in lines if not s.startswith(("s_waitcnt ", "s_setpc_b64 "))]
+
+
+def outputs(lines, bank, count):
+    regs = execute(lines)
+    dst = tuple(f"{bank}{i}" for i in range(count))
+    require(all(r in regs for r in dst), "missing output register")
+    return tuple(regs[r] for r in dst)
+
+
+def bfe(sign, bits, data, offset, width, scalar):
+    # The intrinsic masks both counts. Scalar BFE itself clips the field,
+    # so the construction of the packed descriptor matters.
+    if scalar:
+        mask = bits - 1
+        field = f"(({offset} &&& {mask}) ||| (({width} &&& {mask}) <<< 16))"
+        return (f"((bfe{'I' if sign=='s' else 'U'} {data} {field}).1)",)
+    if bits == 32:
+        field = "extractSigned" if sign == "s" else "extractUnsigned"
+        return (f"(bitfieldLane .{field} {data} {offset} {width})",)
+    direction = "arithmeticRight" if sign == "s" else "logicalRight"
+    shifted = f"(shiftLane64 .{direction} {offset} {data})"
+    if width.startswith("0x"):
+        n = int(width, 0) % 64
+        if n == 0:
+            return ("0", "0")
+        ext = "signExtend" if sign == "s" else "setWidth"
+        ref = f"(({shifted}.setWidth {n}).{ext} 64)"
+    else:
+        # Shift by 64, not 0, when the requested width wraps to zero.
+        n = f"(64 - ({width} &&& 63).toNat)"
+        ref = (
+            f"(({shifted} <<< {n}).sshiftRight {n})"
+            if sign == "s"
+            else f"(({shifted} <<< {n}) >>> {n})"
+        )
+    return (f"({ref}.setWidth 32)", f"({ref}.extractLsb' 32 32)")
+
+
+def ir_result(ir):
+    # A small, straight-line SSA subset. A pair of i32 words is kept in
+    # low-to-high order, including for bitwise operations on i64 inputs.
+    header = re.fullmatch(r"define (amdgpu_ps )?(.+?) @[^ (]+\((.*)\)[^{]*\{", ir[0])
+    require(header and ir[-1] == "}", "unsupported signature")
+    values = {}
+    counts = {"s": 0, "v": 0}
+    for arg in header[3].split(", "):
+        m = re.fullmatch(r"(i(?:16|32|64)) (inreg )?(%[\w.]+)", arg)
+        require(m and m[3] not in values, "unsupported argument")
+        bank = "s" if m[2] else "v"
+        count = 2 if m[1] == "i64" else 1
+        values[m[3]] = tuple(f"{bank}{counts[bank]+i}" for i in range(count))
+        counts[bank] += count
+    scalar = bool(header[1] and header[2] in ("i32", "i64") and not counts["v"])
+
+    def read(token):
+        if token in values:
+            return values[token]
+        return (value(token),)
+
+    def word(token):
+        (x,) = read(token)
+        return x
+
+    for line in ir[1:-2]:
+        dst, sep, rhs = line.partition(" = ")
+        require(
+            sep and re.fullmatch(r"%[\w.]+", dst) and dst not in values,
+            "unsupported IR statement",
+        )
+        binary = re.fullmatch(r"(and|or|xor|add) (i(?:16|32|64)) (\S+), (\S+)", rhs)
+        shift = re.fullmatch(r"(shl|ashr) i(8|16|32) (\S+), (\d+)", rhs)
+        cast = re.fullmatch(r"(trunc|sext) i(8|16|32) (\S+) to i(8|16|32)", rhs)
+        field = re.fullmatch(
+            r"call i(32|64) @llvm\.amdgcn\.([us])bfe\.i\1\(i\1 (\S+), i32 (\S+), i32 (\S+)\)",
+            rhs,
+        )
+        if binary:
+            op = {"and": "&&&", "or": "|||", "xor": "^^^", "add": "+"}[binary[1]]
+            lhs, other = read(binary[3]), read(binary[4])
+            require(
+                len(lhs) == len(other) and (op != "+" or binary[2] in ("i16", "i32")),
+                "unsupported arithmetic width",
+            )
+            result = tuple(f"({x} {op} {y})" for x, y in zip(lhs, other))
+        elif shift:
+            x, n = word(shift[3]), int(shift[4])
+            require(n < int(shift[2]), "out-of-range IR shift")
+            result = (
+                f"({x} <<< {n})" if shift[1] == "shl" else f"({x}.sshiftRight {n})",
+            )
+        elif cast:
+            op = "setWidth" if cast[1] == "trunc" else "signExtend"
+            result = (f"({word(cast[3])}.{op} {cast[4]})",)
+        elif field:
+            xs = read(field[3])
+            require(len(xs) == int(field[1]) // 32, "unsupported BFE input width")
+            data = xs[0] if len(xs) == 1 else f"({xs[1]} ++ {xs[0]})"
+            result = bfe(
+                field[2], int(field[1]), data, word(field[4]), word(field[5]), scalar
+            )
+            if len(xs) == 2 and scalar:
+                result = (
+                    f"({result[0]}.setWidth 32)",
+                    f"({result[0]}.extractLsb' 32 32)",
+                )
+        else:
+            raise ValueError("unsupported IR operation " + rhs.split()[0])
+        require(sum(map(len, result)) < 4096, "expression too large")
+        values[dst] = result
+    ret = re.fullmatch(r"ret " + re.escape(header[2]) + r" (%[\w.]+)", ir[-2])
+    require(ret and ret[1] in values, "unsupported return")
+    result = values[ret[1]]
+    require(
+        len(result) == (2 if header[2] == "i64" else 1),
+        "unexpected return width",
+    )
+    return "s" if scalar else "v", result
+
+
+def kernel_field64(ir, b):
+    # A pointer and one i64 argument are loaded into s[0:3] in order.
+    # Follow both words through the scalar result and the VGPR copies.
+    arg = re.fullmatch(
+        r"define amdgpu_kernel void @[^ (]+\(ptr addrspace\(1\) %\w+, i64 (%\w+)\).*",
+        ir[0],
+    )
+    call = re.fullmatch(
+        r"(%[\w.]+) = call i64 @llvm\.amdgcn\.([us])bfe\.i64\(i64 (%\w+), i32 (-?\d+), i32 (-?\d+)\)",
+        ir[1],
+    )
+    require(
+        arg
+        and call
+        and arg[1] == call[3]
+        and ir[2].startswith(f"store i64 {call[1]}, ")
+        and ir[3] == "ret void",
+        "unsupported i64 kernel BFE",
+    )
+    ops = arithmetic(b)
+    require(
+        len(ops) >= 4
+        and ops[0] == "s_load_dwordx4 s[0:3], s[4:5], 0x0"
+        and ops[-1] == "s_endpgm",
+        "unsupported i64 kernel load or exit",
+    )
+    store = re.fullmatch(r"buffer_store_dwordx2 (v\[\d+:\d+\]), .+", ops[-2])
+    require(store, "expected i64 store")
+    actual = execute(ops[1:-2])
+    dst = words(store[1])
+    require(all(r in actual for r in dst), "missing store data")
+    (ref,) = bfe(call[2], 64, "(s3 ++ s2)", value(call[4]), value(call[5]), True)
+    return (
+        ir,
+        b,
+        store[1],
+        (
+            32,
+            (f"({ref}.setWidth 32)", f"({ref}.extractLsb' 32 32)"),
+            tuple(actual[r] for r in dst),
+        ),
+    )
+
+
+def kernel_field(ir, b):
+    # Compare the value fed to the store. The load address and store itself
+    # are outside the arithmetic model.
+    require(len(ir) == 5, "unsupported kernel IR sequence")
+    if "call i64 " in ir[1]:
+        return kernel_field64(ir, b)
+    call, store, ret = ir[1:-1]
+    m = re.fullmatch(
+        r"(%[\w.]+) = call i32 @llvm\.amdgcn\.([us])bfe\.i32\(i32 (\S+), i32 (\S+), i32 (\S+)\)",
+        call,
+    )
+    require(
+        m and store.startswith(f"store i32 {m[1]}, ") and ret == "ret void",
+        "unsupported kernel BFE",
+    )
+    args = re.fullmatch(
+        r"define amdgpu_kernel void @[^ (]+\(ptr addrspace\(1\) %\w+((?:, i32 %\w+)*)\).*",
+        ir[0],
+    )
+    require(args, "unsupported kernel arguments")
+    regs = {arg: f"s{i}" for i, arg in enumerate(re.findall(r"%\w+", args[1]), 2)}
+    ops = []
+    for line in arithmetic(b):
+        if line.startswith("s_load_"):
+            require(
+                not ops or all(x.startswith("v_mov_b32_e32 ") for x in ops),
+                "interleaved loads",
+            )
+            if re.fullmatch(r"s_load_(?:dword|b32) s\d+, s\[4:5\], 0x[28]", line):
+                regs[next(iter(regs), "")] = line.split()[1][:-1]
+            else:
+                require(
+                    re.fullmatch(
+                        r"s_load_(?:dwordx[24]|b64|b128) s\[0:[13]\], s\[4:5\], 0x0",
+                        line,
+                    ),
+                    "unsupported kernel load",
+                )
+        elif line.startswith("s_clause "):
+            continue
+        elif line.startswith("buffer_store_dword "):
+            dst = line.split(", ")[0].split()[1]
+            break
+        elif line.startswith("global_store_b32 "):
+            dst = line.split(", ")[1]
+            break
+        else:
+            ops.append(line)
+    else:
+        raise ValueError("missing store")
+    x, off, width = (regs[t] if t in regs else value(t) for t in m.groups()[2:])
+    ref = bfe(m[2], 32, x, off, width, True)
+    actual = execute(ops)
+    require(dst in actual, "missing store data")
+    return ir, b, dst, (32, ref, (actual[dst],))
+
+
 def added(body, b):
     body = "\n".join(line.partition(";")[0] for line in body.splitlines())
-    calls = re.findall(
-        r"call i32 @llvm\.amdgcn\.([us])bfe\.i32\(i32 %[\w.]+, i32 (-?\d+), i32 (-?\d+)\)",
-        body,
-    )
-    if calls:
-        ((sign, off, width),) = calls
-        (op,) = [s for s in b if re.match(r"[sv]_bfe_[iu]32 ", s)]
-        dst, rhs = expression([op])
-        src = op.split(", ")[1]
-        require(re.fullmatch(REG, src), "expected input register")
-        ref = f"v_bfe_{'i' if sign == 's' else 'u'}32 v0, {src}, {off}, {width}"
-        ir = [s.strip() for s in body.splitlines() if "call i32 @llvm.amdgcn." in s]
-        require(len(ir) == 1, "ambiguous intrinsic")
-        return ir, [op], dst, (32, expression([ref])[1], rhs)
+    if re.search(r"call i(?:32|64) @llvm\.amdgcn\.[su]bfe\.", body):
+        ir = [line.strip() for line in body.splitlines() if line.strip()]
+        if ir[0].startswith("define amdgpu_kernel "):
+            return kernel_field(ir, b)
+        bank, ref = ir_result(ir)
+        ops = arithmetic(b)
+        actual = outputs(ops, bank, len(ref))
+        dst = bank + "0" if len(ref) == 1 else bank + "[0:1]"
+        return ir, ops, dst, (32, ref, actual)
     ir = [s.strip() for s in body.splitlines() if " = xor i16 " in s]
     require(len(ir) == 2, "unsupported added test")
     xor = r"(%[\w.]+) = xor i16 (%[\w.]+), (%[\w.]+)"
@@ -343,12 +851,62 @@ def added(body, b):
 
 def theorem(name, pair):
     width, lhs, rhs = pair
-    vs = sorted(set(re.findall(rf"\b{REG}\b", lhs + " " + rhs)))
+    if isinstance(lhs, str):
+        lhs, rhs = (lhs,), (rhs,)
+    require(len(lhs) == len(rhs) and lhs, "mismatched result words")
+    vs = sorted(set(re.findall(rf"\b{REG}\b", " ".join(lhs + rhs))))
     binder = f"({' '.join(vs)} : BitVec {width})" if vs else ""
-    proof = """  try simp only [bitfieldLane, bfeI, bfeU, withScc, RjArith.Scalar.extract,
+    goals = [f"({a} : BitVec {width}) = {b}" for a, b in zip(lhs, rhs)]
+    proofs = [word_proof(width, a, b) for a, b in zip(lhs, rhs)]
+    statement = " ∧\n    ".join(goals)
+    proof = (
+        proofs[0]
+        if len(proofs) == 1
+        else "  refine ⟨"
+        + ", ".join(["?_"] * len(proofs))
+        + "⟩\n"
+        + "\n".join("  · " + p.strip().replace("\n", "\n  ") for p in proofs)
+    )
+    return f"\ntheorem {name} {binder} :\n    {statement} := by\n{proof}\n#print axioms {name}\n"
+
+
+def word_proof(width, lhs, rhs):
+    vs = sorted(set(re.findall(rf"\b{REG}\b", lhs + " " + rhs)))
+    if not vs:
+        return "  decide +kernel"
+    if "shiftLane64" in lhs and "64 - " in lhs:
+        return """  simp only [joinWords, leadingShift, arithmetic64, logical64, finalCount]
+  all_goals split <;> simp_all"""
+    if "shiftLane64" in lhs and ".setWidth " in lhs and ".left " not in lhs:
+        return """  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  try simp only [oneSigned, oneUnsigned, eightSigned, eightUnsigned,
+    arithmetic32, arithmetic64, logical64]
+  simp [BitVec.getLsbD_signExtend, BitVec.getLsbD_setWidth, BitVec.getLsbD_extractLsb',
+    BitVec.msb_setWidth, BitVec.getLsbD_sshiftRight, BitVec.msb_eq_getLsbD_last, hi]
+  all_goals grind"""
+    if (
+        ".alignBit " in rhs
+        or "lshl " in lhs
+        and "++" in lhs
+        or "shiftLane64 .left " in lhs
+    ):
+        return """  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp [shiftLane64, shiftLane32, bitfieldLane, lshl, lshr, shiftCount, withScc,
+    BitVec.getLsbD_setWidth, BitVec.getLsbD_extractLsb', BitVec.getLsbD_append,
+    BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ushiftRight, hi]
+  all_goals grind"""
+    proof = """  try simp only [bitfieldLane, shiftLane32, shiftLane64, ashr, lshr, lshl, shiftCount, bitset1, sextI32I16, signExtendWord, bfeI, bfeU, withScc, RjArith.Scalar.extract,
     truthTable, truthTableWords, tableWords, Vector.getElem_ofFn]
   all_goals try simp [BitVec.and_or_distrib_right, BitVec.ushiftRight_or_distrib]
   all_goals first | ac_rfl | bv_decide"""
+    proof = """  first
+  | rfl
+  | solve | simp only [width8, width13, width4, scalar15, vector15,
+      sbfeMask]
+  | solve | simp [bitfieldLane,BitVec.and_assoc]
+  | """ + proof.strip().replace("\n", "\n  ")
     if "truthTable " in lhs + rhs and 0 < len(vs) <= 4:
         fallback = proof.strip().replace("\n", "\n  ")
         # Generalize data constants only. The BITOP3 table is an 8-bit operand.
@@ -369,12 +927,14 @@ def theorem(name, pair):
     simp [bitfieldLane, truthTable, truthTableWords, tableWords, mask]
     all_goals {cases} <;> decide
   | {fallback}"""
-    return f"\ntheorem {name} {binder} :\n    ({lhs} : BitVec {width}) =\n    {rhs} := by\n{proof}\n#print axioms {name}\n"
+    return proof
 
 
 def verify(out, proofs):
     source = out / "Check.lean"
-    source.write_text(IMPORTS + "".join(theorem(n, p) for p, n in proofs.items()))
+    source.write_text(
+        IMPORTS + LEMMAS + "".join(theorem(n, p) for p, n in proofs.items())
+    )
     if not proofs:
         return {}
     model = prepare_model(out)
@@ -385,7 +945,7 @@ def verify(out, proofs):
         passed = {}
         for pair, name in proofs.items():
             single = out / f"{name}.lean"
-            single.write_text(IMPORTS + theorem(name, pair))
+            single.write_text(IMPORTS + LEMMAS + theorem(name, pair))
             passed.update(check(model, single, out / f"{name}.log") or {})
     return passed
 
@@ -443,10 +1003,18 @@ def check(model, source, log_path):
 def cases(before, after):
     runs, blocks = parse(after)
     prev, old = parse(before) if before else (runs, {})
-    require(
-        [v[0] for v in prev.values()] == [v[0] for v in runs.values()],
-        "RUN configurations changed",
-    )
+    # Preserve every original llc invocation. Match added RUN lines to
+    # the IR instead of pairing unrelated architectures by line number.
+    remaining = list(prev.values())
+    configs = []
+    for line, (cmd, new) in runs.items():
+        base = None
+        for i, (old_cmd, prefixes) in enumerate(remaining):
+            if cmd == old_cmd:
+                base = remaining.pop(i)[1]
+                break
+        configs.append((line, new, base))
+    require(not remaining, "RUN configurations changed")
     for fn in sorted(old.keys() - blocks.keys()):
         yield fn, 0, "removed", None, "removed test"
     for fn, body in blocks.items():
@@ -455,16 +1023,50 @@ def cases(before, after):
         kind = "changed" if fn in old else "added"
         if fn not in old and not any(checks(body, p) for _, p in runs.values()):
             yield fn, 0, kind, None, "no assembly checks"
-        for (line, (_, new)), (_, base) in zip(runs.items(), prev.values()):
-            a, b = checks(old.get(fn, ""), base), checks(body, new)
+        for line, new, base in configs:
+            kind = "changed" if fn in old and base else "added"
+            a, b = checks(old.get(fn, ""), base or set()), checks(body, new)
             if a == b:
                 continue
             try:
-                result = changed(a, b) if fn in old else added(body, b)
+                if kind == "changed" and re.search(
+                    r"call i(?:32|64) @llvm\.amdgcn\.[su]bfe\.", body
+                ):
+                    kind = "lowering"
+                if kind != "changed":
+                    result = added(body, b)
+                else:
+                    result = changed(a, b)
             except ValueError as e:
                 yield fn, line, kind, None, str(e)
             else:
                 yield fn, line, kind, result, ""
+
+
+def mir_range_errors(before, after):
+    # Diagnose constant G_SBFX/G_UBFX inputs only. GenericOpcodes.td requires
+    # a nonempty field entirely inside the source, even on AMDGPU.
+    def blocks(text):
+        return dict(
+            re.findall(r"^name:\s*([\w.]+)\s*\n(.*?)^\.\.\.", text, re.M | re.S)
+        )
+
+    old = blocks(before)
+    for name, body in blocks(after).items():
+        if old.get(name) == body:
+            continue
+        constants = dict(
+            re.findall(r"^ +(%\d+):_\(s32\) = G_CONSTANT i32 (-?\d+)$", body, re.M)
+        )
+        for bits, op, off, width in re.findall(
+            r"^ +%\d+:_\(s(32|64)\) = (G_[SU]BFX) %\d+, (%\d+)\(s32\), (%\d+)$",
+            body,
+            re.M,
+        ):
+            if off in constants and width in constants:
+                x, n = int(constants[off]), int(constants[width])
+                if not 0 <= x < x + n <= int(bits):
+                    yield f"{name}: {op} offset={x} width={n} out of range for s{bits}"
 
 
 def result_summary(totals):
@@ -480,6 +1082,7 @@ def render_comment(template, base, head, totals, revision):
     for kind, description in [
         ("changed", "changed sequences"),
         ("added", "added cases"),
+        ("lowering", "revised lowerings"),
     ]:
         count = sum(n for (k, _), n in totals.items() if k == kind)
         if count:
@@ -501,6 +1104,8 @@ def render_comment(template, base, head, totals, revision):
     scope = ""
     if any(k == "changed" for k, _ in totals):
         scope = "We compared old and new result bits for all matching inputs."
+    if any(k == "lowering" for k, _ in totals):
+        scope += "\nFor revised bitfield lowerings, we compared the new instructions with the IR."
     if any(k == "added" for k, _ in totals):
         scope += (
             "\nFor added tests, we compared IR operations with expected instructions."
@@ -576,6 +1181,10 @@ def main():
             continue
         label = path[len(ROOT) :]
         try:
+            if path.endswith(".mir") and item["status"] in ("added", "modified"):
+                before = fetch(base, path) if item["status"] == "modified" else ""
+                errors = list(mir_range_errors(before, fetch(head, path)))
+                raise ValueError("; ".join(["MIR outside proof", *errors]))
             require(
                 path.endswith(".ll") and item["status"] in ("added", "modified"),
                 "unsupported file or change type",
