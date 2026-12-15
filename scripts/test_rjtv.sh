@@ -455,8 +455,8 @@ mut(vmax, "vm_store_off", "getelementptr [8 x i8], ptr addrspace(1) %out",
 mut(vcvt, "vc_sitofp", "uitofp <7 x i8>", "sitofp <7 x i8>")
 mut(vcvt, "vc_gep_stride", "getelementptr [8 x i8], ptr addrspace(1) %in",
     "getelementptr [4 x i8], ptr addrspace(1) %in")
-mut(vcvt, "vc_store_off", "getelementptr [32 x i8], ptr addrspace(1) %out",
-    "getelementptr [64 x i8], ptr addrspace(1) %out")
+mut(vcvt, "vc_store_off", "getelementptr <7 x float>, ptr addrspace(1) %out",
+    "getelementptr <15 x float>, ptr addrspace(1) %out")
 EOF
 vmut="vm_gep_stride:$vmaxk:vmax_v3i16 vm_smin:$vmaxk:vmax_v3i16 vm_operand:$vmaxk:vmax_v3i16
 vm_store_off:$vmaxk:vmax_v3i16 vc_gep_stride:$vcvtk:vcvt_v7i8 vc_store_off:$vcvtk:vcvt_v7i8"
