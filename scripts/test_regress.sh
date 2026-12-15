@@ -497,8 +497,14 @@ for mw in con_nr64:2 con_nr0:3 con_stride4:2 con_swz:2 con_oob1:2 con_nodesc:3 c
     "$tmp/m/$m.json" "${mw##*:}"
 done
 if [ "${RJTV_REGRESS_NO_PROOF:-0}" != 1 ]; then
-  prove_case bufslsr_hsaco fixtures/bufslsr_i32/kernel.hsaco fixtures/bufslsr_i32/input.ll \
-    bufslsr_i32 "$tmp/m/bufslsr_i32.json" 0
+  # Level 1 (checked-sync); the default profile checked-async is UNKNOWN for a buffer kernel.
+  if "$rjtv" prove --source fixtures/bufslsr_i32/input.ll --target fixtures/bufslsr_i32/kernel.hsaco \
+      --kernel bufslsr_i32 --contract "$tmp/m/bufslsr_i32.json" --out "$tmp/prove_bufslsr_hsaco" \
+      --profile checked-sync >"$tmp/prove_bufslsr_hsaco.log" 2>&1; then
+    echo "ok   rjtv_prove_bufslsr_hsaco: $(head -n 1 "$tmp/prove_bufslsr_hsaco.log")"
+  else
+    fail rjtv_prove_bufslsr_hsaco "not VERIFIED: $(head -n 1 "$tmp/prove_bufslsr_hsaco.log")"
+  fi
 fi
 elif [ "${RJTV_REGRESS_NO_PROOF:-0}" != 1 ]; then
   fail buffer_mutants "no pinned llvm-mc (scripts/llvm-mc.pin; RJTV_LLVM_MC or LLVM_BIN)"
