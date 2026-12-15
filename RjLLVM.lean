@@ -17,6 +17,7 @@ import RjLLVM.Gen.CFG.Source.Steps
 import RjLLVM.Gen.CFG.Source.Walk
 import RjLLVM.Gen.CFG.Target
 import RjLLVM.Gen.CFG.Target.Analyze
+import RjLLVM.Gen.CFG.Target.Check
 import RjLLVM.Gen.CFG.Target.Facts
 import RjLLVM.Gen.CFG.Target.Isa
 import RjLLVM.Gen.CFG.Target.IsaU

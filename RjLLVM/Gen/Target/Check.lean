@@ -22,7 +22,9 @@ for every instruction of the class (`vbin_form`, `specBody_inst`, `wait_form`, .
 here, and from Boolean checks on the decoded instruction.
 
 The tactic `tgt_facts` proves the first by `decide +kernel` and the second by `kernel_rfl`;
-`tgt_fact` does the same for one instruction (`tiB_sound`).
+`tgt_fact` does the same for one instruction (`tiB_sound`). `tgt_check` proves
+`tgtAnalyze ps body = some r` and the facts together (`tgt_facts_of_check`): one `decide +kernel`
+on both Booleans decodes each instruction once.
 
 Adding a kind: one case of `tiB` and of `semL1`/`semR1` (if it has premises that are equalities
 of functions), and one soundness lemma `*B_sound` used in `tiB_sound`.
@@ -199,17 +201,20 @@ theorem srcB_sound {o : Operand.Cdna5.Opnd} {k : SrcK} (h : srcB o k = true) : S
     · exact srcIs_const (readLane32P_const h)
   | _ => simp only [srcB, beq_iff_eq] at h; exact srcIs_reg h
 
-/-- A SALU source operand read as `k`: an SGPR (`ssrcOf?`), or a constant (`constB`). -/
+/-- A SALU source operand read as `k`: an SGPR (`ssrcOf?`), a constant (`constB`), or
+`exec_lo` (`execLoSrc`). -/
 def ssrcB (o : Operand.Cdna5.Opnd) : SrcK → Bool
   | .sgpr r => ssrcOf? o == some r
   | .const v => constB o v
-  | _ => false
+  | .execLo => execLoSrc o
+  | .vgpr _ => false
 
 theorem ssrcB_sound {o : Operand.Cdna5.Opnd} {k : SrcK} (h : ssrcB o k = true) : SSrc o k := by
   cases k with
   | sgpr r => simp only [ssrcB, beq_iff_eq] at h; exact sSrc_sgpr h
   | const v => exact sSrc_const (readScalar32P_const h)
-  | _ => cases h
+  | execLo => exact sSrc_execLo h
+  | vgpr => cases h
 
 /-! ## VALU: `v_mov_b32`, one-, two- and three-source operations
 
@@ -239,7 +244,8 @@ def ternM : Shape → Option RjArith.Mirror
 
 theorem specBody_inst {s : Spec} {d : Decode.Cdna5.DecodedInst}
     (h : Hand.Cdna5.Dpp.isModifierPath d = false) :
-    specBody s cfg (Step.Cdna5.instOfDecoded d) = runShape s.shape RjIsa.Exec.Cdna5.Dpp.Ctx.plain s.entry cfg d
+    specBody s cfg (Step.Cdna5.instOfDecoded d) =
+      runShape s.shape RjIsa.Exec.Cdna5.Dpp.Ctx.plain s.entry cfg d
       (Src.ofList (Step.Cdna5.instOfDecoded d).srcs) (Step.Cdna5.instOfDecoded d).dsts :=
   RjIsa.Verify.Cdna5Vint.specBody_off_modifier s cfg (Step.Cdna5.instOfDecoded d) h
 
@@ -382,7 +388,8 @@ def vternB (code : Array (BitVec 32)) (k cls : Nat) (mv : BitVec 64) (n D : Nat)
   | none => false
 
 theorem vternB_sound {code : Array (BitVec 32)} {k cls n D : Nat} {mv : BitVec 64} {a c e : SrcK}
-    {m : RjArith.Mirror} {F : BitVec 32 → BitVec 32 → BitVec 32 → BitVec 32} (hm : MirrorT m mv F)
+    {m : RjArith.Mirror} {F : BitVec 32 → BitVec 32 → BitVec 32 → BitVec 32}
+    (hm : MirrorT m mv F)
     (hf : Table.forms5 cls = (vintSpec? cls).map specForm)
     (hmir : (vintSpec? cls).bind (fun s => ternM s.shape) = some m)
     (h : vternB code k cls mv n D a c e = true) (b : BitVec 64) :
@@ -472,7 +479,8 @@ theorem bodyOf?_spec {c : Nat} {bd : WaveConfig → Cdna5.Inst → Body} (h : bo
   · cases h
 
 /-- The run of a class's body on the instruction `i` and the read locations `g`. -/
-def runOf (c : Nat) (i : Cdna5.Inst) (g : RjIsa.Operand.Loc → BitVec 64) : Option (Except Gap Result) :=
+def runOf (c : Nat) (i : Cdna5.Inst) (g : RjIsa.Operand.Loc → BitVec 64) :
+    Option (Except Gap Result) :=
   (bodyOf? c).map fun bd => (ExceptT.run (bd cfg i)).run g
 
 theorem bodyRun_of_runOf {d : Decode.Cdna5.DecodedInst} {r : Result}
@@ -802,7 +810,8 @@ def smovB (code : Array (BitVec 32)) (k D : Nat) : Bool :=
 /-- The reads of `s_mov_b64` (`movOps`). -/
 abbrev movReads (d : Decode.Cdna5.DecodedInst) :
     (Operand.Loc → BitVec 64) → List (BitVec 64) × List Operand.Write :=
-  fun g => (Glue.Cdna5.Scalar.readIns cfg (movOps d) RjIsa.Exec.Gen.Cdna5.Salu.sMovB64Sop1.ins).run g
+  fun g =>
+    (Glue.Cdna5.Scalar.readIns cfg (movOps d) RjIsa.Exec.Gen.Cdna5.Salu.sMovB64Sop1.ins).run g
 
 abbrev movReadsR (S : Nat) : (Operand.Loc → BitVec 64) → List (BitVec 64) × List Operand.Write :=
   fun g => ([pack (cellOf g (.sgpr (S + 1))) (cellOf g (.sgpr S)), 0], [])
@@ -815,7 +824,8 @@ abbrev movWrites (d : Decode.Cdna5.DecodedInst) :
 
 abbrev movWritesR (D : Nat) :
     (Operand.Loc → BitVec 64) → (String → BitVec 64) → List Operand.Write :=
-  fun _ v => [.word (.sgpr D) ((v "d").setWidth 32), .word (.sgpr (D + 1)) ((v "d" >>> 32).setWidth 32)]
+  fun _ v =>
+    [.word (.sgpr D) ((v "d").setWidth 32), .word (.sgpr (D + 1)) ((v "d" >>> 32).setWidth 32)]
 
 theorem smovB_sound {code : Array (BitVec 32)} {k D S : Nat} (h : smovB code k D = true)
     (hbody : RjLLVM.Fill.movBody cfg (Step.Cdna5.instOfDecoded (dOf 2 code k 1)) =
@@ -927,6 +937,16 @@ theorem facts_of_check {code : Array (BitVec 32)} {k : Nat} {P : List TI}
     obtain ⟨h1, h2⟩ := List.append_inj hs (semL1_length code k i)
     exact .cons (tiB_sound h.1 h1 b) (ih h.2 h2)
 
+/-- **The analysis and the facts of a body from two evaluations**: `tgtAnalyze ps body = some r`
+and the decoded checks of `r.prog` in one Boolean (one kernel evaluation decodes each window
+once for both), and the premises that are equalities of functions (`semL`, `semR`). -/
+theorem tgt_facts_of_check {ps : List Param} {code : Array (BitVec 32)} {r : TgtResult}
+    (h : (decide (tgtAnalyze ps code = some r) && factsB code 0 r.prog) = true)
+    (hs : semL code 0 r.prog = semR code 0 r.prog) :
+    tgtAnalyze ps code = some r ∧ ∀ b, BodyFacts b code 0 r.prog := by
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  exact ⟨h.1, facts_of_check h.2 hs⟩
+
 end Check
 
 /-! ## The tactics -/
@@ -948,6 +968,15 @@ differs from `P`'s) makes the tactic fail; nothing is assumed. -/
 macro "tgt_facts" : tactic => `(tactic| (
   intro b
   refine Check.facts_of_check ?h ?hs b
+  case h => decide +kernel
+  case hs => kernel_rfl))
+
+/-- **The analysis and the facts of a body**: `tgtAnalyze ps body = some r ∧ ∀ b, BodyFacts b body
+0 r.prog` (`Check.tgt_facts_of_check`): the analysis and the decoded checks by one
+`decide +kernel`, which decodes each instruction once for both, and the premises that are
+equalities of functions by one `kernel_rfl`. -/
+macro "tgt_check" : tactic => `(tactic| (
+  refine Check.tgt_facts_of_check ?h ?hs
   case h => decide +kernel
   case hs => kernel_rfl))
 

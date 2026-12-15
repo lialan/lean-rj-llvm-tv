@@ -1,17 +1,19 @@
 -- SPDX-License-Identifier: MIT
 import RjLLVM.Gen.CFG.Target.Prog
-import RjLLVM.Gen.Target.Check
+import RjLLVM.Gen.CFG.Target.Check
 
 set_option maxRecDepth 100000
 
 /-!
 # Control flow, target side: the facts of a body by tactic
 
-`cfg_facts` proves `∀ b, CFacts b body 0 P` for a concrete body and item list `P`: it splits
-`CFacts` (`CFacts.cons`, `CFacts.nil`) and proves the fact `CI.Ok b code k i` of each item by
-`cfg_fact`, which selects the tactic of the item's kind: `tgt_fact` for a straight-line
-instruction (`RjLLVM.Gen.Target.Facts`), the `cfg_fact_*` tactics of
-`RjLLVM.Gen.CFG.Target.Isa` for the others. Each item has its own heartbeat budget.
+`cfg_facts` proves `∀ b, CFacts b body 0 P` for a concrete body and item list `P`: one Boolean
+check of the items with a check (`RjLLVM.Gen.CFG.Target.Check.cfacts_of_check`), and the fact
+`CI.Ok b code k i` of each other item by `cfg_fact`. `cfg_fact` selects the tactic of the
+item's kind: `cfg_fact_check` (one Boolean check by evaluation, `Check.ciB_sound`) for the
+straight-line instructions, the SALU items and the branches, the `cfg_fact_*` tactics of
+`RjLLVM.Gen.CFG.Target.Isa` for the VALU compares and `v_cndmask_b32`. Each item has its own
+heartbeat budget.
 -/
 
 namespace RjLLVM.Gen.CFG.Target
@@ -127,6 +129,13 @@ def saopClsName : Lean.Name → Option (Nat × Lean.Name)
   | ``SAOp.maxU => some (209, ``mirrorS_s_max_u32)
   | _ => none
 
+/-- The fact of one item `CI.Ok b code k i` by `Check.ciB_sound`: the checks `Check.ciB` by
+`decide +kernel` and the premises that are equalities of functions by `kernel_rfl`. -/
+macro "cfg_fact_check" : tactic => `(tactic| (
+  refine Check.ciB_sound ?h ?hs _
+  case h => decide +kernel
+  case hs => kernel_rfl))
+
 open Lean Elab Tactic in
 /-- The fact of one item `CI.Ok b code k i`: the tactic of the kind of `i`, and for the SALU
 forms the tactic of the class of its operation (one decode per item: a failed decode is not
@@ -137,6 +146,14 @@ elab "cfg_fact" : tactic => do
   let i ← Meta.whnf t.getAppArgs[3]!
   let args := i.getAppArgs
   let head (e : Expr) : MetaM (Option Name) := return (← Meta.whnf e).getAppFn.constName?
+  -- the kinds with a Boolean check (`Check.ciB`): `cfg_fact_check`
+  let checked ← match i.getAppFn.constName? with
+    | some ``CI.vcmp | some ``CI.cnd => pure false
+    | some ``CI.xe => pure ((← head args[1]!) != some ``XK.cmpx)
+    | _ => pure true
+  if checked then
+    evalTactic (← `(tactic| cfg_fact_check))
+    return
   evalTactic (← `(tactic| dsimp only [CI.Ok, XK.W, SOp.K, SOp.c, SOp.F, SAOp.K, mcell,
     Option.isNone]))
   match i.getAppFn.constName? with
@@ -191,11 +208,17 @@ elab "cfg_fact" : tactic => do
 
 open Lean Elab Tactic in
 /-- **The facts of a body with control flow**: `∀ b, CFacts b body 0 P` for a concrete body and
-list `P`. Each item's fact is proved by `cfg_fact` with a heartbeat budget of 2000000 and a
-recursion limit of 100000; before it, the word index is reduced to a literal. -/
+list `P` (`Check.cfacts_of_check`): the checks of the items with a check (`Check.cfactsB`) by one
+`decide +kernel`, the premises that are equalities of functions by one `kernel_rfl`, and the fact
+of each other item (`Check.deferred`: the VALU compares, `v_cndmask_b32`) by `cfg_fact`, with a
+heartbeat budget of 2000000 and a recursion limit of 100000 per item; before it, the word index
+is reduced to a literal. -/
 elab "cfg_facts" : tactic => do
   evalTactic (← `(tactic| intro b))
-  evalTactic (← `(tactic| repeat' first | apply CFacts.cons | exact CFacts.nil))
+  evalTactic (← `(tactic| refine Check.cfacts_of_check ?h ?hs ?hr))
+  evalTactic (← `(tactic| case h => decide +kernel))
+  evalTactic (← `(tactic| case hs => kernel_rfl))
+  evalTactic (← `(tactic| repeat' first | exact True.intro | apply And.intro))
   let gs ← getGoals
   for g in gs do
     unless ← g.isAssigned do
@@ -203,14 +226,21 @@ elab "cfg_facts" : tactic => do
           (fun c => { c.setOptions (maxRecDepth.set (maxHeartbeats.set c.options 2000000) 100000)
             with maxRecDepth := 100000, maxHeartbeats := 2000000 * 1000 }) <|
         withCurrHeartbeats do
-          let t ← instantiateMVars (← g.getType)
-          let g ← if t.isAppOfArity ``CI.Ok 4 then
-              let k ← Meta.reduce t.getAppArgs[2]!
-              g.replaceTargetDefEq (mkAppN t.getAppFn #[t.getAppArgs[0]!, t.getAppArgs[1]!, k,
-                t.getAppArgs[3]!])
-            else pure g
           setGoals [g]
-          evalTactic (← `(tactic| cfg_fact))
+          -- `deferred i = true → CI.Ok b code k i`
+          evalTactic (← `(tactic| intro hd))
+          let g ← getMainGoal
+          let t ← instantiateMVars (← g.getType)
+          unless t.isAppOfArity ``CI.Ok 4 do throwError "cfg_facts: the goal is not `CI.Ok`"
+          let d ← Meta.whnf (mkApp (mkConst ``Check.deferred) t.getAppArgs[3]!)
+          if d.isConstOf ``Bool.false then
+            evalTactic (← `(tactic| cases hd))
+          else
+            let k ← Meta.reduce t.getAppArgs[2]!
+            let g ← g.replaceTargetDefEq (mkAppN t.getAppFn #[t.getAppArgs[0]!, t.getAppArgs[1]!,
+              k, t.getAppArgs[3]!])
+            setGoals [g]
+            evalTactic (← `(tactic| cfg_fact))
           unless (← getUnsolvedGoals).isEmpty do throwError "cfg_facts: a fact is not closed"
   setGoals []
 

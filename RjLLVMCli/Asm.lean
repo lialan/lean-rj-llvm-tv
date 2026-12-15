@@ -179,9 +179,9 @@ import RjLLVM.Gen.Target
 /-!
 # The machine body of `{kernel}`
 
-`result`: the analysis of the body words (`Code.body`). `tgt`: the analysis gives `result`.
-`facts`: one fact per instruction, from one Boolean check of the body (`tgt_facts`). `kernel`:
-the body theorem.
+`result`: the analysis of the body words (`Code.body`). `tgt_and_facts`: the analysis
+gives `result` (`tgt`) and one fact per instruction holds (`facts`), from one Boolean check of
+the body (`tgt_check`). `kernel`: the body theorem.
 -/
 
 namespace {genPrefix}
@@ -192,9 +192,14 @@ set_option maxRecDepth 100000
 
 def result : TgtResult := {TgtResult.toLean r}
 
-theorem tgt : tgtAnalyze Code.params Code.body = some result := by kernel_rfl
+theorem tgt_and_facts :
+    tgtAnalyze Code.params Code.body = some result ∧
+      ∀ b, BodyFacts b Code.body 0 result.prog := by
+  tgt_check
 
-theorem facts : ∀ b, BodyFacts b Code.body 0 result.prog := by tgt_facts
+theorem tgt : tgtAnalyze Code.params Code.body = some result := tgt_and_facts.1
+
+theorem facts : ∀ b, BodyFacts b Code.body 0 result.prog := tgt_and_facts.2
 
 theorem kernel : EWKernel Code.params Code.body result := ew_kernel tgt facts
 
@@ -427,7 +432,7 @@ import RjLLVM.Gen.CFG.Target.Facts
 
 `result`: the analysis of the body words (`Code.body`) as items (`CI`: instructions, EXEC
 writers, `s_cbranch_execz`, compares and `v_cndmask_b32`). `tgt`: the analysis gives `result`.
-`facts`: one fact per item (`cfg_facts`).
+`facts`: one fact per item (`cfg_facts`: one Boolean check of the items with a check).
 -/
 
 namespace {genPrefix}
