@@ -467,6 +467,14 @@ def cases(before, after):
                 yield fn, line, kind, result, ""
 
 
+def result_summary(totals):
+    output = "\n".join(
+        f"{kind} {status} {n}" for (kind, status), n in sorted(totals.items())
+    )
+    complete = bool(totals) and all(status == "PROVED" for _, status in totals)
+    return output, 0 if complete else 1
+
+
 def render_comment(template, base, head, totals, revision):
     lines = []
     for kind, description in [
@@ -497,7 +505,10 @@ def render_comment(template, base, head, totals, revision):
         scope += (
             "\nAdded cases compare a local IR operation with its expected instruction."
         )
+    output, exit_status = result_summary(totals)
     return template.read_text().format(
+        output=output,
+        exit_status=exit_status,
         summary=summary,
         model=MODEL,
         base=base,
@@ -607,12 +618,10 @@ def main():
                 reason = "Lean did not prove equality, see proofs.log"
             totals[kind, status] += 1
             print(status, kind, label, fn, line, lemma, reason, sep="\t", file=log)
-    for (kind, status), n in sorted(totals.items()):
-        print(kind, status, n)
+    output, exit_status = result_summary(totals)
+    print(output or "No comparable AMDGPU test sequences")
     comment(out, base, head, totals)
-    if not rows:
-        print("No comparable AMDGPU test sequences")
-    return 0 if rows and all(passed.get(r[4]) == "PROVED" for r in rows) else 1
+    return exit_status
 
 
 if __name__ == "__main__":

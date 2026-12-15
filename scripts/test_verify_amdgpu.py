@@ -69,6 +69,23 @@ class SliceTests(unittest.TestCase):
         self.assertIn("using native evaluation", draft)
         self.assertIn(f"--base {'a'*40} --head {'b'*40}", draft)
         self.assertIn(f"lean-rj-llvm-tv/{'c'*40}/scripts/verify_amdgpu.py", draft)
+        self.assertIn("only `.ll` files", draft)
+        self.assertIn("`.mir` files are outside the proof", draft)
+        self.assertNotIn("<details>", draft)
+        self.assertIn("exit status 1", draft)
+        self.assertIn("added NATIVE 1\nchanged PROVED 2", draft)
+
+    def test_complete_comment(self):
+        draft = verifier.render_comment(
+            ROOT / "docs/PR-comment-template.md",
+            "a" * 40,
+            "b" * 40,
+            Counter({("changed", "PROVED"): 2}),
+            "c" * 40,
+        )
+        self.assertIn("only `.ll` files", draft)
+        self.assertIn("exit status 0", draft)
+        self.assertIn("changed PROVED 2", draft)
 
     def test_wrong_immediate(self):
         before = fixture("s_bfe_u32 s0, s0, 0x10000")

@@ -1,13 +1,9 @@
-Lean verified the result bits for {summary} under the [rocjitsu arithmetic model](https://github.com/lialan/lean-rj-arith/tree/{model}).
-I checked [FileCheck expectations](https://github.com/llvm/llvm-project/compare/{base}...{head}) per RUN configuration. Flags, memory effects, scheduling and whole-function behavior are outside the proof.{gaps}
+I checked only `.ll` files under `llvm/test/CodeGen/AMDGPU/` in [this diff](https://github.com/llvm/llvm-project/compare/{base}...{head}). `.mir` files are outside the proof.
+Lean verified the result bits for {summary} in the FileCheck expectations, counted per RUN configuration.{gaps}
 
-<details>
-<summary>Reproduce with Bash, curl, Python 3.9+, Git and elan</summary>
+**How to reproduce**
 
-{scope}
-The [extractor](https://github.com/lialan/lean-rj-llvm-tv/blob/{revision}/scripts/verify_amdgpu.py) and operand mapping are trusted. This check does not run `llc`.
-Only proofs using standard Lean axioms count. The script exits with status 1 if any reported item is unproved or relies on native evaluation.
-See `slices.diff`, `Check.lean` and `results.tsv` in the printed directory.
+Run this in Bash with curl, Python 3.9+, Git and [elan](https://github.com/leanprover/elan) on your PATH. It downloads the pinned [verifier](https://github.com/lialan/lean-rj-llvm-tv/blob/{revision}/scripts/verify_amdgpu.py), LLVM test files and [arithmetic model](https://github.com/lialan/lean-rj-arith/tree/{model}). No LLVM build or GitHub token is needed.
 
 ```bash
 (
@@ -17,4 +13,15 @@ See `slices.diff`, `Check.lean` and `results.tsv` in the printed directory.
 )
 ```
 
-</details>
+**Expected output** (final lines, exit status {exit_status})
+
+```text
+{output}
+```
+
+In the directory printed after `Results`, see `results.tsv` for each case, `slices.diff` for the instructions and `Check.lean` for the proofs. Only `PROVED` counts. Native evaluation (`NATIVE`) and unchecked items (`UNKNOWN`), including skipped files, cause a nonzero exit.
+
+**Scope**
+
+{scope}
+The extractor and operand mapping are trusted. The script does not run `llc`. Flags, memory effects, scheduling and whole-function behavior are outside the proof.
