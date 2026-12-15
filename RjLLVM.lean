@@ -122,3 +122,5 @@ import RjLLVM.Gen.Vec.Target.AluExamples
 import RjLLVM.Gen.Vec.Target.Log
 import RjLLVM.Gen.Vec.Target.Proofs
 import RjLLVM.Gen.Vec.TgtCert
+import RjLLVM.Gen.Vec.JoinExamples
+import RjLLVM.Gen.Vec.Source.Kernel
