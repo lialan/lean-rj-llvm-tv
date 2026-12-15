@@ -25,6 +25,3 @@ Run the [pinned verifier](https://github.com/lialan/lean-rj-llvm-tv/blob/{revisi
 ```text
 {output}
 ```
-
-Only `PROVED` counts. `NATIVE` or `UNKNOWN` rows give exit status 1.
-See `results.tsv`, `slices.diff` and `Check.lean` in the directory printed after `Results`.

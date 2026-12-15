@@ -77,7 +77,7 @@ class SliceTests(unittest.TestCase):
         self.assertNotIn("**Scope**", draft)
         self.assertNotIn("<details>", draft)
         self.assertIn("exit status 1", draft)
-        self.assertIn("added NATIVE 1\nchanged PROVED 2", draft)
+        self.assertTrue(draft.rstrip().endswith("added NATIVE 1\nchanged PROVED 2\n```"))
 
     def test_complete_comment(self):
         draft = verifier.render_comment(
