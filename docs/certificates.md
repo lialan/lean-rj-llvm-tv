@@ -170,6 +170,13 @@ segment or a buffer with read permission, even if the loaded value is discarded.
 The constructors use `contract.permits` on the target analysis load list to prove
 this property. Regenerate version 4 certificates to obtain this guarantee.
 
+Claim version 6 adds the vector class: the certificate type `StrictAsmV` (the
+contract `VContractDesc` with `size_bytes`, `align` and `stride` of every buffer) with the
+claim `AsmClaimV` (`RjLLVM/Gen/Vec/TV.lean`; `docs/support.md`, "The vector class"). Its
+level-1 claim is about the full module, like `AsmClaim`: `VRefines` holds for every table
+that `envOk` accepts and every well-formed layout of the buffers. `envOk` now also covers
+the vector min/max intrinsics (`CheckedModule.vecMMNames`). The class has no level-2 claim.
+
 Both `StrictAsm.checkedSync_module` and `StrictAsm.checkedAsync_module` expose
 `C = contract.domain`. The domain combines the launch constraints for the parameter
 kinds with `OblsHold` for the descriptor's preconditions on all 32 work-items.

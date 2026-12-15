@@ -104,7 +104,9 @@ the certificate type increments it, so a certificate of an older claim does not 
 * 5: `StrictAsm` checks every target buffer load against the contract descriptor.
 * 6: the vector class: the certificate type `RjLLVM.Strict.StrictAsmV` with the claim
   `RjLLVM.Strict.AsmClaimV` and the contract descriptor `RjLLVM.Gen.Vec.VContractDesc` (buffer
-  sizes, alignments, strides). -/
+  sizes, alignments, strides); its claim is about the full module (`VRefines` for every table
+  with `envOk` and every layout with `VLayoutsWf`). `envOk` (`CheckedModule.libNames`) also
+  covers the vector min/max intrinsics, for every class. -/
 def claimVersion : Nat := 6
 
 /-- The model a certificate is about. -/

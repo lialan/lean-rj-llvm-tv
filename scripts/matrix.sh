@@ -6,7 +6,9 @@
 # shlor_i32, madd_i32; the kernel classes of docs/support.md: the control-flow fixtures ifelse_i32,
 # select_i32, uniform_i32 (a uniform branch on SCC), sum4_i32 (a loop with a constant trip count),
 # sum_n_i32 and prod_n_i32 (loops whose trip count is an argument) and the coverage fixtures add_nsw_i32, relu_i32, abs_i32, shlv_i32, minmax_i32,
-# ordisj_i32, not_i32, lshrc_i32, some of them with definedness obligations) and each profile that `rjtv prove` issues (checked-sync, checked-async) it runs `rjtv prove` on
+# ordisj_i32, not_i32, lshrc_i32, some of them with definedness obligations; the vector fixtures
+# vmax_v3i16 and vcvt_v7i8 of llvm/llvm-project#252830, whose kernels have other names and whose
+# contract is fixtures/NAME/contract.json) and each profile that `rjtv prove` issues (checked-sync, checked-async) it runs `rjtv prove` on
 # input.ll and the fixture's kernel.s (`--asm`: the certificate is a `StrictAsm` theorem about the
 # instruction words that the pinned llvm-mc gives) and then `rjtv replay --strict` on the
 # certificate; it does the same for input.raw.ll
@@ -17,6 +19,9 @@
 # because one generated certificate needs up to about 6 GB (its body facts; there is no ELF
 # parse on the assembly path; docs/support.md).
 #
+# The checked-async row of a vector fixture expects UNKNOWN (openObligation, "checked-sync only";
+# AsmClaimV … .checkedAsync is False). An input.raw.ll that is the same file as input.ll (no hint
+# removed) has no row: it would repeat the input.ll row.
 # A row passes only if prove gives VERIFIED and the strict replay gives the same verdict. Every
 # other verdict (UNKNOWN, unsupported, skipped) counts as not passed. The checked-async row of a
 # control-flow fixture (ifelse_i32, select_i32, uniform_i32, sum4_i32, sum_n_i32, prod_n_i32) is
@@ -64,10 +69,17 @@ timed() { # timed <time file> <log> <cmd...>: run, record wall seconds and peak 
 cases="$work/cases.tsv"
 : >"$cases"
 FIXTURES="fill_i32 add3_i32 add3_i32_O0 xorsub_i32 shlor_i32 madd_i32 ifelse_i32 select_i32
-  uniform_i32 sum4_i32 sum_n_i32 prod_n_i32 add_nsw_i32 relu_i32 abs_i32 shlv_i32 minmax_i32 ordisj_i32 not_i32 lshrc_i32"
+  uniform_i32 sum4_i32 sum_n_i32 prod_n_i32 add_nsw_i32 relu_i32 abs_i32 shlv_i32 minmax_i32 ordisj_i32 not_i32 lshrc_i32
+  vmax_v3i16 vcvt_v7i8"
 for fx in $FIXTURES; do
   kernel="${fx%_O0}"
   case "$kernel" in
+    vmax_v3i16) kernel=t_max_i16_v_test_imax_sge_v3i16 ;;
+    vcvt_v7i8) kernel=t_cvt_f32_ubyte_load_v7i8_to_v7f32 ;;
+  esac
+  case "$fx" in
+    vmax_v3i16 | vcvt_v7i8) con="fixtures/$fx/contract.json" ;;
+    *) case "$kernel" in
     fill_i32) con=contracts/fill32.json ;;
     add3_i32) con=contracts/add3_32.json ;;
     ifelse_i32 | select_i32 | uniform_i32 | sum4_i32 | sum_n_i32 | prod_n_i32)
@@ -77,9 +89,13 @@ for fx in $FIXTURES; do
       "$rjtv" contract --source "fixtures/$fx/input.ll" --kernel "$kernel" >"$con" 2>/dev/null ||
         echo "FAIL: rjtv contract $fx"
       ;;
+  esac ;;
   esac
   for input in input.ll input.raw.ll; do
     [ -f "fixtures/$fx/$input" ] || continue
+    if [ "$input" = input.raw.ll ] && cmp -s "fixtures/$fx/input.raw.ll" "fixtures/$fx/input.ll"; then
+      continue
+    fi
     for profile in checked-sync checked-async; do
       printf '%s\t%s\t%s\t%s\t%s\n' "$fx" "$kernel" "$con" "$input" "$profile" >>"$cases"
     done
@@ -94,7 +110,8 @@ run_case() { # run_case <fx> <kernel> <contract> <input> <profile>: one row of t
   local cfa=0
   case "$fx:$profile" in
     ifelse_i32:checked-async | select_i32:checked-async | uniform_i32:checked-async | \
-      sum4_i32:checked-async | sum_n_i32:checked-async | prod_n_i32:checked-async) cfa=1 ;;
+      sum4_i32:checked-async | sum_n_i32:checked-async | prod_n_i32:checked-async | \
+      vmax_v3i16:checked-async | vcvt_v7i8:checked-async) cfa=1 ;;
   esac
   if [ "$no_proof" = 1 ] && [ "$input" = input.ll ] && [ "$profile" != legacy-sync ] &&
     [ "$cfa" = 0 ]; then
@@ -140,6 +157,7 @@ if ! git diff --quiet HEAD -- "${paths[@]}"; then
 fi
 python3 - "$rows" "$out_md" "$out_json" "$no_proof" "$(git rev-parse HEAD 2>/dev/null)" "$changes" <<'EOF'
 CF = {"ifelse_i32", "select_i32", "uniform_i32", "sum4_i32", "sum_n_i32", "prod_n_i32"}
+VEC = {"vmax_v3i16", "vcvt_v7i8"}
 import json, sys, datetime
 rows_f, out_md, out_json, no_proof, head, changes = sys.argv[1:]
 V = {0: "VERIFIED", 1: "COUNTEREXAMPLE", 2: "UNKNOWN", 3: "INVALID INPUT"}
@@ -178,15 +196,21 @@ for line in open(rows_f):
     prof_ctor = {"legacy-sync": ".legacySync", "checked-sync": ".checkedSync",
                  "checked-async": ".checkedAsync"}[prof]
     thm = j.get("library_theorem") or "-"
+    vec = r["fixture"] in VEC
+    cty, ety = ("StrictAsmV", "VAbiEntry") if vec else ("StrictAsm", "AbiEntry")
     passed = pexit == 0 and rexit == 0 and matches and prof_ctor in ty and \
-        ty.startswith("StrictAsm ") and lvl == "tv2" and j.get("certificate_type") == "StrictAsm" and \
-        j.get("entry_assumption") == "AbiEntry" and j.get("profile") == prof
+        ty.startswith(cty + " ") and lvl == "tv2" and j.get("certificate_type") == cty and \
+        j.get("entry_assumption") == ety and j.get("profile") == prof
     cfa = r["fixture"] in CF and prof == "checked-async"
+    vfa = vec and prof == "checked-async"
     r["kernel_class"] = j.get("kernel_class")
     r["pre"] = len((j.get("contract") or {}).get("pre") or [])
     if inp == "input.ll" and cfa:
         # no level-2 claim for the control-flow class: UNKNOWN, never VERIFIED
         expected = pexit == 2 and reason == "openObligation" and "no level-2" in detail
+    elif inp == "input.ll" and vfa:
+        # no level-2 claim for the vector class: UNKNOWN, never VERIFIED
+        expected = pexit == 2 and reason == "openObligation" and "checked-sync only" in detail
     elif inp == "input.ll":
         expected = passed
     else:
@@ -198,7 +222,7 @@ for line in open(rows_f):
         p = t.split()
         return f"{int(p[1]) / 1048576:.1f}" if len(p) > 1 and p[1].isdigit() else "-"
     r.update(status="RUN", prove=prove, replay=replay, reason=reason, detail=detail,
-             theorem_type=(f"StrictAsm … {prof_ctor} … ({thm})" if ty else "-"),
+             theorem_type=(f"{cty} … {prof_ctor} … ({thm})" if ty else "-"),
              theorem_type_full=ty, library_theorem=thm,
              source_sha256=sha("source"), target_sha256=sha("target"),
              contract_sha256=sha("contract"), certificate_sha256=sha("certificate"),
@@ -208,14 +232,14 @@ for line in open(rows_f):
 FX = ["fill_i32", "add3_i32", "add3_i32_O0", "xorsub_i32", "shlor_i32", "madd_i32",
       "ifelse_i32", "select_i32", "uniform_i32", "sum4_i32", "sum_n_i32", "prod_n_i32",
       "add_nsw_i32", "relu_i32", "abs_i32", "shlv_i32", "minmax_i32",
-      "ordisj_i32", "not_i32", "lshrc_i32"]
+      "ordisj_i32", "not_i32", "lshrc_i32", "vmax_v3i16", "vcvt_v7i8"]
 PR = ["checked-sync", "checked-async", "legacy-sync"]
 rows.sort(key=lambda r: (FX.index(r["fixture"]), r["input"], PR.index(r["profile"])))
 npass = sum(r["passed"] for r in rows)
 nexp = sum(r["expected"] for r in rows)
 bad = [r for r in rows if not r["expected"]]
 ll = [r for r in rows if r["input"] == "input.ll" and r["status"] != "REFUSED"
-      and not (r["fixture"] in CF and r["profile"] == "checked-async")]
+      and not ((r["fixture"] in CF or r["fixture"] in VEC) and r["profile"] == "checked-async")]
 gate = "MET" if all(r["passed"] for r in ll) and not bad else "NOT MET"
 now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 md = []
@@ -231,9 +255,11 @@ md.append("A row passes only if `rjtv prove --profile P` gives VERIFIED with a t
           "A `legacy-sync` row checks that prove refuses that profile (INVALID INPUT). "
           "The checked-async row of a control-flow fixture (`ifelse_i32`, `select_i32`, "
           "`uniform_i32`, `sum4_i32`, `sum_n_i32`, `prod_n_i32`) expects "
-          "UNKNOWN (openObligation): the control-flow class has no level-2 claim. Class: the "
-          "kernel class of `result.json` (`straight`, `obligations` with the number of "
-          "obligations in the contract's `pre`, `controlFlow`). "
+          "UNKNOWN (openObligation): the control-flow class has no level-2 claim. The same holds "
+          "for the vector fixtures (`vmax_v3i16`, `vcvt_v7i8`; theorem type `StrictAsmV`, entry "
+          "`VAbiEntry`): checked-sync only. An `input.raw.ll` equal to `input.ll` has no row. "
+          "Class: the kernel class of `result.json` (`straight`, `obligations` with the number of "
+          "obligations in the contract's `pre`, `controlFlow`, `vector`). "
           "Hashes are the first 12 hex digits of the sha256. Time in seconds, peak memory in GiB "
           "(the largest process of the run).\n")
 md.append("| Fixture | Input | Profile | Class | prove | replay --strict | Theorem type | source | kernel.s | contract | Cert.lean | prove s / GiB | replay s / GiB | Passed |")

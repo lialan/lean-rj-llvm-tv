@@ -325,7 +325,7 @@ both sides, not assumed: in `bufslsr_i32` lanes 28 to 31 read out of range. Not 
 descriptors (a `num_records` other than the buffer size, a nonzero stride, swizzle,
 `OOB_SELECT ≠ 0`), a V# that the kernel computes, and the cache and coherence bits.
 
-### Kernel classes of `rjtv prove` (claim version 5)
+### Kernel classes of `rjtv prove` (claim version 6)
 
 `RjLLVM.CheckedModule.check` (`rjtv contract`, `prove`, `gen`, `replay --strict`, `revalidate`,
 `scan`) gives the kernel class: the first analysis that accepts the definition.
@@ -335,6 +335,7 @@ descriptors (a `num_records` other than the buffer size, a nonzero stride, swizz
 | `straight` | `srcAnalyze` | `AsmClaimEW` | `StrictAsm.sync_of_checks`, `async_of_checks` | yes | yes |
 | `obligations` | `srcAnalyzeX`, a nonempty list of obligations | `AsmClaimObl` | `StrictAsm.obl_sync_of_checks`, `obl_async_of_checks` | yes | yes |
 | `controlFlow` | `cfSrcAnalyze` | `AsmClaimCF` | `StrictAsm.cf_sync_of_checks` | yes | UNKNOWN |
+| `vector` | `Vec.Source.vSrcAnalyze` (tried after the three above) | `AsmClaimV` (`StrictAsmV`) | `StrictAsmV.sync_of_checks` | yes | UNKNOWN |
 
 * An instruction flag is accepted only in the class whose analysis handles it
   (`AttrPolicy.Obligation.flagClass`): `icmp samesign` in the control-flow class
@@ -359,6 +360,64 @@ descriptors (a `num_records` other than the buffer size, a nonzero stride, swizz
   "no level-2 claim") before any Lean run.
 * The ELF path (no `--asm`, no `--target`) has only the straight-line class: for the other
   classes the verdict is UNKNOWN ("use --asm or --target").
+
+#### The vector class
+
+The class of the two kernels of llvm/llvm-project#252830 (`fixtures/vmax_v3i16`, the PR kernel
+`t_max_i16_v_test_imax_sge_v3i16`; `fixtures/vcvt_v7i8`, the kernel
+`t_cvt_f32_ubyte_load_v7i8_to_v7f32` adapted to store to `out + 32 * tid`). Both are VERIFIED at
+`checked-sync` for the code of the PR head (`kernel.s`) and of the PR base (`kernel.base.s`).
+
+Supported (`RjLLVM/Gen/Vec/Source/Analyze.lean`, `vSrcAnalyze`):
+
+* pointer parameters in address space 1 and `i32` parameters, distinct names, no parameter
+  attribute that the class does not check (`align` and `dereferenceable` on a parameter are
+  rejected); the work-item ID `llvm.amdgcn.workitem.id.x`, `zext nneg` to `i64`;
+* `getelementptr [m x i8]` or `getelementptr <m x i8|i16|i32|float>` of a pointer parameter by
+  the zero-extended work-item ID (stride `m` or the allocation size of the vector type,
+  `stride * 31 < 2^63`);
+* loads of `<n x i8|i16|i32|float>` and exactly one store, to one pointer parameter (the written
+  buffer); the load and store `align` is checked against the canonical alignment of the buffer
+  (`alignOk`);
+* `llvm.{smax,smin,umax,umin}.v{2,3,4}i16` (`vmmName`; the declarations of the
+  `v{2,3,4}i{8,16,32}` forms are accepted and covered by `envOk`, an `i8` or `i32` call is
+  rejected), `uitofp` of `<n x i8>` to `<n x float>` with no fast-math flags (exact:
+  `Source.ofUnsignedBitVec_f32`, any width up to 24);
+* `initializes((lo, hi))` on a pointer parameter only if a store of every work-item with stride
+  0 covers the range and nothing is read through the parameter (`AttrPolicy`).
+
+The contract (`rjtv contract`, field `class = "vector"`) gives each buffer `access`,
+`size_bytes`, `align` and `stride` (`VSrc.contract`); `prove` gives UNKNOWN if the contract is not
+the canonical one. Before Lean, `rjtv` runs the checks that the certificate decides and gives a
+reason when one fails: `sizesOk`, `footOk` (no two work-items write the same byte; the racy PR
+kernel `fixtures/vcvt_v7i8_racy`, which stores to `%out` with no work-item index, is UNKNOWN
+"work-items write the same bytes"), `alignOk`, the target analysis `Vec.Target.vTgtAnalyze`, the
+step facts `vbodyB`, `accsOk`, the size bounds of the entry assumption and the join `vjoinB`.
+
+The claim (`RjLLVM/Gen/Vec/TV.lean`, `AsmClaimV`) is about the full module, as for the other
+classes: `ModuleEnv` (the module's tables pass `envOk`, which covers the work-item intrinsic and
+the vector min/max intrinsics), a family of layouts with `VLayoutsWf` exists, `VEntrySat`,
+`VContractLog`, and `VRefines`: for every input of the contract and every machine state of the
+entry assumption `VAbiEntry`, the run of the words halts, and for every order of the 32
+work-items, the full module's sequential run (`VSeqRunE`: every table that passes `envOk`, every
+well-formed layout of the buffers in the module memory; `Source.v_kernel_sourceE`) and the
+projected run (`VSeqRun`) end with the bytes of the written buffer that the machine holds; every
+other byte keeps its entry value.
+
+Not supported: more than one store, stores to two buffers, a scalar or vector value that is not
+a function of the loaded bytes and the arguments (control flow, `select`, `icmp`, shuffles,
+`extractelement`/`insertelement`), `sitofp`, fast-math flags, other intrinsics, the ELF path,
+`rjdiff` counterexamples (the class has no counterexample search).
+
+Level 2 (`checked-async`) is UNKNOWN for the class (`openObligation`, "checked-sync only";
+`AsmClaimV … .checkedAsync` is `False`): lean-rj-isa has no asynchronous model of the `u8`/`u16`
+global loads or of the `b16`/`b96`/`b128` global stores of these bodies, so the timing check of
+level 2 (`RjLLVM/Timing/VecCheck.lean`, table `timing-table-7`) has no theorem to give a claim.
+
+Tests: `scripts/test_rjtv.sh` section (v) (the contracts, the four proofs and their strict
+replays, the racy kernel, the profiles, the source mutants: GEP stride, `smin` for `smax`, a wrong
+operand, a store offset, `sitofp` for `uitofp`; none is VERIFIED), `RjLLVM/Gen/Vec/JoinExamples.lean`
+(the join on the PR bodies and on target mutants), `RjLLVM/Gen/Vec/Target/Examples.lean`.
 
 Fixtures of the class: `fill_i32`, `add3_i32`, `add3_i32_O0`, `xorsub_i32`, `shlor_i32`,
 `madd_i32` (`RjLLVM/Gen/Source/Examples.lean`, `RjLLVM/Gen/Target/Examples.lean`). At the
