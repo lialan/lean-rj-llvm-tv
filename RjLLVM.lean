@@ -113,3 +113,9 @@ import RjLLVM.Refinement.ClassExamples
 import RjLLVM.Refinement.AsmExamples
 import RjLLVM.Gen.SeqTV
 import RjLLVM.Gen.SeqExamples
+import RjLLVM.Timing.VecCheck
+import RjLLVM.Gen.Vec.EntrySat
+import RjLLVM.Gen.Vec.Target.F32
+import RjLLVM.Gen.Vec.Target.AluExamples
+import RjLLVM.Gen.Vec.Target.Log
+import RjLLVM.Gen.Vec.Target.Proofs
