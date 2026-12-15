@@ -500,10 +500,10 @@ def render_comment(template, base, head, totals, revision):
     excluded = "\nCoverage gaps include " + " and ".join(gaps) + "." if gaps else ""
     scope = ""
     if any(k == "changed" for k, _ in totals):
-        scope = "Changed cases compare the old and new result words for arbitrary matching inputs."
+        scope = "We compared old and new result bits for all matching inputs."
     if any(k == "added" for k, _ in totals):
         scope += (
-            "\nAdded cases compare a local IR operation with its expected instruction."
+            "\nFor added tests, we compared IR operations with expected instructions."
         )
     output, exit_status = result_summary(totals)
     return template.read_text().format(

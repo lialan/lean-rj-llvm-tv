@@ -70,7 +70,11 @@ class SliceTests(unittest.TestCase):
         self.assertIn(f"--base {'a'*40} --head {'b'*40}", draft)
         self.assertIn(f"lean-rj-llvm-tv/{'c'*40}/scripts/verify_amdgpu.py", draft)
         self.assertIn("only `.ll` files", draft)
-        self.assertIn("`.mir` files are outside the proof", draft)
+        intro = draft.split("**Here are the results**")[0]
+        self.assertIn("`.mir` files are outside the proof", intro)
+        self.assertIn("old and new", intro)
+        self.assertIn("IR operation", intro)
+        self.assertNotIn("**Scope**", draft)
         self.assertNotIn("<details>", draft)
         self.assertIn("exit status 1", draft)
         self.assertIn("added NATIVE 1\nchanged PROVED 2", draft)
