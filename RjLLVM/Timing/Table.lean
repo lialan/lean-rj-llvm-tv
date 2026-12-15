@@ -6,7 +6,8 @@ import RjIsa.Glue.Cdna5.ScalarCtrl
 # The per-opcode timing table (plan §4 C1.1)
 
 One `Row` for each gfx1250 class that the six fixtures' code objects contain (the prologue, the
-bodies, `s_endpgm` and the `s_code_end` padding), and `s_nop` (the no-op of the wait mutants).
+bodies, `s_endpgm` and the `s_code_end` padding), `s_nop` (the no-op of the wait mutants), the
+classes of the coverage extension, and the three prefetches of a body (`prefetchRow`).
 `docs/timing.md` has a readable copy of the table.
 
 A row gives, for one decoder class:
@@ -106,7 +107,8 @@ inductive MemK where
   | read
   /-- Writes memory (a store). -/
   | write
-  /-- A hint: no byte read or written (`global_prefetch_b8`). -/
+  /-- A hint: no byte read or written (`global_prefetch_b8`, `flat_prefetch_b8`,
+  `s_prefetch_data`). -/
   | hint
   deriving DecidableEq, Repr
 
@@ -184,8 +186,11 @@ def assumptions : List (String × String) :=
       keeps it at or below `Ctr.max`)."),
    ("A-STORE-VIS", "The bytes of a store are visible no later than its completion. Before the \
       completion a read of a byte the store writes can see the old or the new value."),
-   ("A-PREFETCH", "`global_prefetch_b8` writes no register and no memory byte, raises no fault \
-      and no wait is known to cover the read of its sources."),
+   ("A-PREFETCH", "A prefetch (`global_prefetch_b8`, `flat_prefetch_b8`, `s_prefetch_data`) \
+      writes no register and no memory byte, counts on no wait counter, raises no fault for any \
+      address (out of bounds or unmapped included), and changes no value that a later load \
+      returns. The time at which it reads its address registers does not matter: their values \
+      change nothing. lean-rj-isa runs each as an ALU-path instruction with an empty body."),
    ("A-END", "The observation point is dispatch completion: after `s_endpgm` the wave halts \
       only when every counted request has completed (the rocjitsu ENDING drain)."),
    ("A-NOTEXEC", "`s_code_end` after the `s_endpgm` is padding: no straight-line run reaches \
@@ -224,6 +229,36 @@ def evXcnt : Ev :=
   [.llvm "llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp" "307",
    .llvm "llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp" "986-997",
    .llvm "llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp" "2608-2609", .assume "A-CAPTURE"]
+
+/-- A prefetch (class `cls`, generated body at `lines` of
+`RjIsa/Exec/Families/Cdna5/Gen/Sctrl.lean`): in lean-rj-isa an ALU-path instruction (`PlainAlu`,
+no issue metadata, `isMemClass` false) whose body is `done []`. So the step writes no register
+and no byte, issues no request and counts on no counter. That the hardware prefetch is the same
+no-op for every address is the assumption A-PREFETCH. -/
+def prefetchRow (cls : Nat) (name enc reads lines : String) : Row where
+  cls := cls
+  mnemonic := name
+  enc := enc
+  encEv := [.rj "RjIsa/Exec/Families/Cdna5/Gen/Sctrl.lean" lines,
+    .rj "RjIsa/Exec/Families/Cdna5/Gen/Sctrl.lean" "113-132"]
+  reads := reads
+  writes := "none"
+  regsEv := [.rj "RjIsa/Exec/Families/Cdna5/Gen/Sctrl.lean" lines, .assume "A-PREFETCH"]
+  capture := .none
+  captureEv := evAlu ++ [.assume "A-PREFETCH"]
+  counter := none
+  counterEv := evAlu ++ [.assume "A-PREFETCH"]
+  writeback := .none
+  writebackEv := [.rj "RjIsa/Exec/Families/Cdna5/Gen/Sctrl.lean" lines]
+  mem := .hint
+  memEv := [.rj "RjIsa/Exec/Families/Cdna5/Gen/Sctrl.lean" lines,
+    .rj "RjIsa/Logic/Export/Cdna5/Inflight.lean" "6-25", .assume "A-PREFETCH"]
+  order := .na
+  orderEv := evNoOrder
+  wait := none
+  waitEv := evNoWait
+  ends := false
+  endEv := evNoEnd
 
 /-- A scalar load. -/
 def sloadRow (cls cnt inc : Nat) (name metaLines : String) : Row where
@@ -345,19 +380,12 @@ def table : List Row :=
       order := .na, orderEv := evNoOrder, wait := none, waitEv := evNoWait
       ends := false, endEv := evNoEnd },
     { valuRow 291 "v_nop" "VOP1" "none" "22" with reads := "none", writes := "none" },
-    { cls := 1602, mnemonic := "global_prefetch_b8", enc := "VGLOBAL (3 dwords)",
-      encEv := [.rj "RjIsa/Exec/Families/Cdna5/Gen/Sctrl.lean" "107-110"]
-      reads := "vADDR, s[SADDR:SADDR+1], EXEC", writes := "none"
-      regsEv := [.rj "RjIsa/Exec/Families/Cdna5/Gen/Sctrl.lean" "107-110"]
-      capture := .unknown, captureEv := [.assume "A-PREFETCH"]
-      counter := none
-      counterEv := [.rj "RjIsa/Mem/Cdna5/Gen/Meta.lean" "389-", .rj "RjIsa/Machine/Cdna5/Isa.lean" "44-48",
-        .llvm "llvm/lib/Target/AMDGPU/SIInsertWaitcnts.cpp" "3828-3842"]
-      writeback := .none, writebackEv := [.rj "RjIsa/Exec/Families/Cdna5/Gen/Sctrl.lean" "107-110"]
-      mem := .hint
-      memEv := [.rj "RjIsa/Logic/Export/Cdna5/Inflight.lean" "6-25", .assume "A-PREFETCH"]
-      order := .any, orderEv := [.assume "A-ASYNC"]
-      wait := none, waitEv := evNoWait, ends := false, endEv := evNoEnd },
+    prefetchRow 1602 "global_prefetch_b8" "VGLOBAL (3 dwords)"
+      "vADDR, s[SADDR:SADDR+1] or vADDR[0:1], EXEC (the values change nothing)" "107-110",
+    prefetchRow 1507 "flat_prefetch_b8" "VFLAT (3 dwords)"
+      "vADDR, s[SADDR:SADDR+1] or vADDR[0:1], EXEC (the values change nothing)" "97-100",
+    prefetchRow 288 "s_prefetch_data" "SMEM (2 dwords)"
+      "s[SBASE:SBASE+1], SOFFSET or M0 (the values change nothing)" "82-85",
     sloadRow 263 1 1 "s_load_b32" "390",
     sloadRow 264 2 2 "s_load_b64" "391",
     sloadRow 268 3 2 "s_load_b96" "395",

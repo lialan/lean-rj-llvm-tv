@@ -47,11 +47,12 @@ structure DlFacts (dl : DataLayout) : Prop where
   idx1 : dl.getIndexSizeInBits 1 = 64
   ptr1 : dl.getPointerSizeInBits 1 = 64
   null1 : dl.getNullPtrValue 1 = 0
+  alloc8 : dl.typeAllocSize (.int 8) = 1
 
 theorem DlFacts.of {dl : DataLayout} (h : dlOk dl = true) : DlFacts dl := by
   simp only [dlOk, Bool.and_eq_true, beq_iff_eq] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩ := h
-  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩ := h
+  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩
 
 /-! ## The work-item intrinsic -/
 
@@ -476,6 +477,250 @@ theorem can32 (flags : GEPFlags) (l : Nat) (hl : l < 32) :
   unfold canonicalizeGEPIndex
   simp only at h
   simp [h]
+
+/-! ## The byte offset `getelementptr` and the prefetch call -/
+
+/-- Pointer parameter `k` at base `B` plus the byte offset `a` (an address that only a prefetch
+reads: in or out of the buffer). -/
+def offP (k : Nat) (B a : BitVec 64) : Pointer :=
+  { prov := .concrete (k + 1), addrWidth := 64, addr := B + a }
+
+/-- A byte offset without flags: the address wraps, the provenance stays. -/
+theorem ptrStep0 (mem : MemoryState) (p : Provenance) (A c : BitVec 64) :
+    (computePtrAddStep mem {} ⟨p, 64, A⟩ c (.value 0)).1 = .value ⟨p, 64, A + c⟩ := by
+  unfold computePtrAddStep
+  have hshr : A.toNat >>> 64 = 0 := Nat.shiftRight_eq_zero _ _ A.isLt
+  by_cases hc : c = 0
+  · subst hc; simp
+  · have : (c == 0) = false := by simpa using hc
+    simp only [GEPFlags.hasNUSW] at *
+    simp [hshr]
+    rw [ite_eq_right (by exact hc)]
+    have : BitVec.ofNat 64 ((A.toNat + c.toNat) % 18446744073709551616) = A + c := by
+      apply BitVec.eq_of_toNat_eq; simp [BitVec.toNat_add]
+    rw [this]
+
+/-- **The byte offset `getelementptr i8, p, i64 c`** (no flags): the address of `p` plus `c`,
+with `p`'s provenance, whatever the object bounds. -/
+theorem gepc_val (dl : DataLayout) (hidx : dl.getIndexSizeInBits 1 = 64)
+    (h8 : dl.typeAllocSize (.int 8) = 1) (mem : MemoryState) (p : Provenance) (A c : BitVec 64) :
+    evalGEPValuesPure dl mem {} (.int 8) (.ptr 1) (.ptr 1 (.value ⟨p, 64, A⟩)) [.bv 64 (.value c)] =
+      .ok (.ptr 1 (.value ⟨p, 64, A + c⟩)) := by
+  unfold evalGEPValuesPure
+  simp only [LlvmType.scalarType, evalGEPValuesPure.stepIdxs, h8, List.headD_cons]
+  show Except.ok (RegisterValue.ptr 1 (computeScaledPtrAdd mem {} (PoisonOr.value (⟨p, 64, A⟩ : Pointer))
+      (canonicalizeGEPIndex (dl.getIndexSizeInBits 1) {} (RegisterValue.bv 64 (PoisonOr.value c))) 1
+      (PoisonOr.value 0#(dl.getIndexSizeInBits 1))).fst) = _
+  generalize dl.getIndexSizeInBits 1 = W at hidx ⊢
+  subst hidx
+  simp only [computeScaledPtrAdd, canonicalizeGEPIndex]
+  simp only [dite_true]
+  exact congrArg (fun q => Except.ok (RegisterValue.ptr 1 q)) (ptrStep0 mem p A c)
+
+/-- **A byte offset `getelementptr`** `%dst = getelementptr i8, ptr addrspace(1) %p, i64 c`. -/
+theorem exec_gepc {st : MachineState} {fr : CallFrame} {rest : Code} {dst p : RawId} {c : Int}
+    (o : OracleState)
+    (hf : st.frames = [fr]) (hc : fr.remainingCode = (SInstr.gepc dst p c).enc :: rest)
+    {vp r : RegisterValue}
+    (hp : fr.registers.get? (.local_id p) = some vp)
+    (hg : evalGEPValuesPure st.dataLayout st.memory {} (.int 8) (.ptr 1) vp
+      [.bv 64 (.value (BitVec.ofInt 64 c))] = .ok r) :
+    execStep o (.running st) = (none, finishRegInstr st fr [] rest (.id dst) r st.memory, o) := by
+  simp only [execStep, hf, hc, SInstr.enc, execInstr, execExp, hp, execExpList, hg]
+
+theorem ncf_gepc {st : MachineState} {fr : CallFrame} {rest : Code} {dst p : RawId} {c : Int}
+    (hf : st.frames = [fr]) (hc : fr.remainingCode = (SInstr.gepc dst p c).enc :: rest)
+    (hphi : fr.defn.phisChoiceFree = true) : (Config.running st).nextChoiceFree = true := by
+  simp [Config.nextChoiceFree, hf, hc, SInstr.enc, hphi, Instruction.choiceFreeSyn,
+    Exp.choiceFree, Exp.choiceFreeList, freezeChoiceFree]
+
+/-- The names of `pfArity`. -/
+theorem pfArity_name {f : RawId} {n : Nat} (h : pfArity f = some n) :
+    f = .name "llvm.prefetch.p1" ∨ f = .name "llvm.amdgcn.global.prefetch" ∨
+      f = .name "llvm.amdgcn.s.prefetch.data.p1" := by
+  cases f with
+  | name s =>
+    simp only [pfArity] at h
+    split at h
+    · rename_i hs; exact Or.inl (by rw [eq_of_strEq hs])
+    split at h
+    · rename_i hs; exact Or.inr (Or.inl (by rw [eq_of_strEq hs]))
+    split at h
+    · rename_i hs; exact Or.inr (Or.inr (by rw [eq_of_strEq hs]))
+    cases h
+  | anonymous _ => cases h
+
+/-- `gepc_val` from pointer parameter `j` at base `B`. -/
+theorem gepc_base {dl : DataLayout} (hidx : dl.getIndexSizeInBits 1 = 64)
+    (h8 : dl.typeAllocSize (.int 8) = 1) (mem : MemoryState) (j l : Nat) (B : BitVec 64) (c : Int) :
+    evalGEPValuesPure dl mem {} (.int 8) (.ptr 1) (.ptr 1 (.value (basePtr j B)))
+      [.bv 64 (.value (BitVec.ofInt 64 c))] =
+      .ok (.ptr 1 (.value (offP j B ((if false then BitVec.ofNat 64 (4 * l) else 0) +
+        BitVec.ofInt 64 c)))) := by
+  simp only [basePtr, offP]
+  rw [gepc_val dl hidx h8]
+  simp
+
+/-- `gepc_val` from the slot of word `l` of pointer parameter `j`. -/
+theorem gepc_slotP {dl : DataLayout} (hidx : dl.getIndexSizeInBits 1 = 64)
+    (h8 : dl.typeAllocSize (.int 8) = 1) (mem : MemoryState) (j l : Nat) (B : BitVec 64) (c : Int) :
+    evalGEPValuesPure dl mem {} (.int 8) (.ptr 1) (.ptr 1 (.value (slotP j B l)))
+      [.bv 64 (.value (BitVec.ofInt 64 c))] =
+      .ok (.ptr 1 (.value (offP j B ((if true then BitVec.ofNat 64 (4 * l) else 0) +
+        BitVec.ofInt 64 c)))) := by
+  simp only [slotP, offP]
+  rw [gepc_val dl hidx h8]
+  simp [BitVec.add_assoc]
+
+/-- `gepc_val` from an offset pointer. -/
+theorem gepc_offP {dl : DataLayout} (hidx : dl.getIndexSizeInBits 1 = 64)
+    (h8 : dl.typeAllocSize (.int 8) = 1) (mem : MemoryState) (j : Nat) (B a c0 : BitVec 64)
+    (c : Int) :
+    evalGEPValuesPure dl mem {} (.int 8) (.ptr 1) (.ptr 1 (.value (offP j B (a + c0))))
+      [.bv 64 (.value (BitVec.ofInt 64 c))] =
+      .ok (.ptr 1 (.value (offP j B (a + (c0 + BitVec.ofInt 64 c))))) := by
+  simp only [offP]
+  rw [gepc_val dl hidx h8]
+  simp [BitVec.add_assoc]
+
+/-- `evalPrefetch` of a pointer and `i32` values: no effect. -/
+theorem evalPrefetch_bv (name : String) (q : Pointer) (vs : List (BitVec 32)) (o : OracleState) :
+    evalPrefetch name .void (.ptr 1 (.value q) :: vs.map (fun x => .bv 32 (.value x))) o =
+      .ok (.void, o) := by
+  unfold evalPrefetch
+  simp only
+  rw [ite_eq_left]
+  induction vs with
+  | nil => rfl
+  | cons v vs ih => simp [ih]
+
+/-- The intrinsic step of a prefetch: no effect, for every pointer `q`. -/
+theorem pf_intrS (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState) (fmf : FastMathFlags)
+    (o : OracleState) (allow : Bool) (attrs : List (List ValueAttr)) (s : String)
+    (hs : s = "llvm.prefetch.p1" ∨ s = "llvm.amdgcn.global.prefetch" ∨
+      s = "llvm.amdgcn.s.prefetch.data.p1") (q : Pointer) (vs : List (BitVec 32)) :
+    evalNonAllocIntrinsicExec? dl cfg mem s .void fmf
+      (.ptr 1 (.value q) :: vs.map (fun x => .bv 32 (.value x))) o allow attrs =
+      some (.ok (.void, mem, o)) := by
+  rcases hs with h | h | h <;>
+  · have h1 : evalVecMemRead? dl cfg mem s .void
+        (.ptr 1 (.value q) :: vs.map (fun x => .bv 32 (.value x))) o attrs = none := by
+      subst h; unfold evalVecMemRead?; rfl
+    have h2 : evalVecMemWrite? dl cfg mem s
+        (.ptr 1 (.value q) :: vs.map (fun x => .bv 32 (.value x))) attrs = none := by
+      subst h; unfold evalVecMemWrite?; rfl
+    have h3 : evalNonAllocLibcall? dl mem s
+        (.ptr 1 (.value q) :: vs.map (fun x => .bv 32 (.value x))) = none := by
+      subst h; unfold evalNonAllocLibcall?; rfl
+    have h4 : evalPureIntrinsicExec? cfg s .void fmf
+        (.ptr 1 (.value q) :: vs.map (fun x => .bv 32 (.value x))) o = some (.ok (.void, o)) := by
+      subst h; unfold evalPureIntrinsicExec?
+      simp (config := { decide := true }) only [ite_false, ite_true, evalPrefetch_bv]
+    subst h; unfold evalNonAllocIntrinsicExec?
+    simp (config := { decide := true }) only [h1, h2, h3, h4, ite_false, ite_self]
+    cases allow <;> rfl
+
+theorem pf_intr (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState) (fmf : FastMathFlags)
+    (o : OracleState) (allow : Bool) (attrs : List (List ValueAttr)) {f : RawId} {n : Nat}
+    (hf : pfArity f = some n) (q : Pointer) (vs : List (BitVec 32)) :
+    evalNonAllocIntrinsicExec? dl cfg mem (RawId.toString f) .void fmf
+      (.ptr 1 (.value q) :: vs.map (fun x => .bv 32 (.value x))) o allow attrs =
+      some (.ok (.void, mem, o)) := by
+  apply pf_intrS
+  rcases pfArity_name hf with rfl | rfl | rfl
+  · exact Or.inl rfl
+  · exact Or.inr (Or.inl rfl)
+  · exact Or.inr (Or.inr rfl)
+
+/-- The `i32` operands of a call evaluate to their leaf values, with no memory change. -/
+theorem callArgs_opnds (dl : DataLayout) (cfg : SemanticsConfig)
+    (regs : AssocMap Identifier RegisterValue) (mem : MemoryState) (o : OracleState)
+    (ev : Opnd → BitVec 32) :
+    ∀ (xs : List Opnd), (∀ x ∈ xs, evalPureLeafExp? dl cfg regs mem (.int 32) x.exp =
+      some (.ok (.bv 32 (.value (ev x))))) →
+    execCallArgs dl cfg regs mem (xs.map Opnd.arg) o =
+      .ok (xs.map (fun x => .bv 32 (.value (ev x))), mem, o)
+  | [], _ => rfl
+  | x :: xs, h => by
+    have ih := callArgs_opnds dl cfg regs mem o ev xs (fun y hy => h y (List.mem_cons_of_mem _ hy))
+    simp only [List.map_cons, execCallArgs, Opnd.arg, opnd_exec o (h x List.mem_cons_self), ih]
+    rfl
+
+theorem pf_facts {f : RawId} {n : Nat} (hf : pfArity f = some n) (st : MachineState)
+    (m : MemoryState) (vs : List RegisterValue) :
+    isAllocLibcall (RawId.toString f) = false ∧ specLoadOracleCall? st m (RawId.toString f) vs = none ∧
+      strEq (RawId.toString f) "llvm.assume" = false := by
+  rcases pfArity_name hf with rfl | rfl | rfl <;>
+    exact ⟨by decide, by unfold specLoadOracleCall?; rfl, by decide⟩
+
+/-- **A prefetch call** `call void @f(ptr addrspace(1) %q, i32 ...)` of a `pfArity` intrinsic:
+the frame goes to the next instruction; registers and memory do not change, for every address
+in `%q` (in or out of the buffers), in any function tables where the call is the semantics'
+intrinsic (`hal`). -/
+theorem exec_pfL {st : MachineState} {fr : CallFrame} {rest : Code} {iid : InstructionId}
+    {f : RawId} {fmf : FastMathFlags} {q : RawId} {xs : List Opnd} {nr : Bool}
+    {site : CallSiteInfo} {n : Nat} (o : OracleState)
+    (hf : st.frames = [fr]) (hc : fr.remainingCode = (SInstr.pf iid f fmf q xs nr site).enc :: rest)
+    (hfa : fr.frameAllocas = []) (hal : st.allowLibcallsFor f = true) (hn : pfArity f = some n)
+    {Q : Pointer} (hq : fr.registers.get? (.local_id q) = some (.ptr 1 (.value Q)))
+    (ev : Opnd → BitVec 32)
+    (hx : ∀ x ∈ xs, ∀ dl cfg mem, evalPureLeafExp? dl cfg fr.registers mem (.int 32) x.exp =
+      some (.ok (.bv 32 (.value (ev x))))) :
+    execStep o (.running st) = (none, .running (st.withFramesAndMemory
+      [fr.advance rest fr.registers fr.frameAllocas] st.memory), o) := by
+  obtain ⟨hia, hsl, has⟩ := pf_facts hn st st.memory
+    (.ptr 1 (.value Q) :: xs.map (fun x => .bv 32 (.value (ev x))))
+  have hint : ∀ attrs, evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st fr) st.memory
+      (RawId.toString f) .void fmf (.ptr 1 (.value Q) :: xs.map (fun x => .bv 32 (.value (ev x))))
+      o true attrs = some (.ok (.void, st.memory, o)) := fun attrs => by
+    have := pf_intr st.dataLayout (frameDenormalCfg st fr) st.memory fmf o true attrs hn Q (xs.map ev)
+    rwa [List.map_map] at this
+  have hargs := callArgs_opnds st.dataLayout st.config fr.registers st.memory o ev xs
+    (fun x hx' => hx x hx' _ _ _)
+  have hat : ∀ m v, applyValueAttrsPure st.dataLayout m (.ptr 1) v (byvalDeferredAttrs []) =
+      .ok v := fun _ _ => rfl
+  have hp : ∀ m, execExp st.dataLayout st.config fr.registers m (.ptr 1)
+      (.identifier (.local_id q)) o = .ok (.ptr 1 (.value Q), m, o) := by
+    intro m; unfold execExp; simp [hq]
+  rcases site with ⟨isTail, cc, fnTy, nw⟩
+  cases isTail <;>
+  simp only [execStep, hf, hc, SInstr.enc, execInstr, tailHidden, hfa, MemoryState.hide,
+    MemoryState.unhide, execCallArgs, hp, hat, hargs, execCallee, hal, hia,
+    Bool.and_false, Bool.false_eq_true, ite_false, hsl, List.map_cons, hint, ite_self, has,
+    execAssumeBundles, finishCallResult] <;> rfl
+
+theorem pf_names {f : RawId} {n : Nat} (hf : pfArity f = some n) :
+    isAllocLibcall (RawId.toString f) = false ∧
+      strHasPrefix (RawId.toString f) "llvm.speculative.load" = false := by
+  rcases pfArity_name hf with rfl | rfl | rfl <;> exact ⟨by decide, by decide⟩
+
+theorem ncf_pf {st : MachineState} {fr : CallFrame} {rest : Code} {iid : InstructionId}
+    {f : RawId} {fmf : FastMathFlags} {q : RawId} {xs : List Opnd} {nr : Bool}
+    {site : CallSiteInfo} {n : Nat} (hn : pfArity f = some n)
+    (hf : st.frames = [fr]) (hc : fr.remainingCode = (SInstr.pf iid f fmf q xs nr site).enc :: rest)
+    (hphi : fr.defn.phisChoiceFree = true) : (Config.running st).nextChoiceFree = true := by
+  obtain ⟨h1, h2⟩ := pf_names hn
+  have hxs : ∀ ys : List Opnd, callArgsChoiceFree (ys.map Opnd.arg) = true := by
+    intro ys; induction ys with
+    | nil => rfl
+    | cons y ys ih => cases y <;> simp_all [callArgsChoiceFree, Opnd.arg, Opnd.exp, Exp.choiceFree]
+  simp [Config.nextChoiceFree, hf, hc, SInstr.enc, hphi, Instruction.choiceFreeSyn,
+    callArgsChoiceFree, bundlesChoiceFree, freezeChoiceFree, h1, h2, Exp.choiceFree, hxs]
+
+/-- `exec_pfL` with empty function tables. -/
+theorem exec_pf {st : MachineState} {fr : CallFrame} {rest : Code} {iid : InstructionId}
+    {f : RawId} {fmf : FastMathFlags} {q : RawId} {xs : List Opnd} {nr : Bool}
+    {site : CallSiteInfo} {n : Nat} (o : OracleState)
+    (hf : st.frames = [fr]) (hc : fr.remainingCode = (SInstr.pf iid f fmf q xs nr site).enc :: rest)
+    (hfa : fr.frameAllocas = []) (hfn : st.functions = ∅) (hdc : st.declarations = ∅)
+    (hn : pfArity f = some n)
+    {Q : Pointer} (hq : fr.registers.get? (.local_id q) = some (.ptr 1 (.value Q)))
+    (ev : Opnd → BitVec 32)
+    (hx : ∀ x ∈ xs, ∀ dl cfg mem, evalPureLeafExp? dl cfg fr.registers mem (.int 32) x.exp =
+      some (.ok (.bv 32 (.value (ev x))))) :
+    execStep o (.running st) = (none, .running (st.withFramesAndMemory
+      [fr.advance rest fr.registers fr.frameAllocas] st.memory), o) :=
+  exec_pfL o hf hc hfa (by simp [MachineState.allowLibcallsFor, hfn, hdc]) hn hq ev hx
 
 /-! ## `zext`/`sext` of the work-item id -/
 

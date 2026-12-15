@@ -151,6 +151,27 @@ I32_OPS = [
                 "  %r = call i32 @llvm.umax.i32(i32 %t, i32 %s)"),
     ("div_add", "%t = udiv i32 %x, 3\n  %r = add i32 %t, %y"),
     ("sel_add", "%c = icmp slt i32 %x, 0\n  %t = add i32 %x, %y\n  %r = select i1 %c, i32 %t, i32 %y"),
+    # prefetches in the body (llvm.prefetch, llvm.amdgcn.global/flat.prefetch, s.prefetch.data)
+    ("pf_add", "%pf = getelementptr i8, ptr addrspace(1) %pa, i64 256\n"
+               "  call void @llvm.prefetch.p1(ptr addrspace(1) %pf, i32 0, i32 3, i32 1)\n"
+               "  %r = add i32 %x, %y"),
+    ("pf_in_add", "call void @llvm.prefetch.p1(ptr addrspace(1) %pb, i32 0, i32 3, i32 1)\n"
+                  "  %r = add i32 %x, %y"),
+    ("pf_wr_add", "call void @llvm.prefetch.p1(ptr addrspace(1) %out, i32 1, i32 3, i32 1)\n"
+                  "  %r = add i32 %x, %y"),
+    ("gpf_add", "%pf = getelementptr i8, ptr addrspace(1) %pb, i64 512\n"
+                "  call void @llvm.amdgcn.global.prefetch(ptr addrspace(1) %pf, i32 0)\n"
+                "  %r = add i32 %x, %y"),
+    ("spf_add", "call void @llvm.amdgcn.s.prefetch.data.p1(ptr addrspace(1) %b, i32 0)\n"
+                "  %r = add i32 %x, %y"),
+    ("spf_len_mul", "call void @llvm.amdgcn.s.prefetch.data.p1(ptr addrspace(1) %a, i32 128)\n"
+                    "  %r = mul i32 %x, %s"),
+    ("pf_relu", "%pf = getelementptr i8, ptr addrspace(1) %pa, i64 -64\n"
+                "  call void @llvm.prefetch.p1(ptr addrspace(1) %pf, i32 0, i32 0, i32 1)\n"
+                "  %r = call i32 @llvm.smax.i32(i32 %x, i32 0)"),
+    ("fpf_add", "%fp = addrspacecast ptr addrspace(1) %pb to ptr\n"
+                "  call void @llvm.amdgcn.flat.prefetch(ptr %fp, i32 0)\n"
+                "  %r = add i32 %x, %y"),
 ]
 
 # Memory forms: (name, element type of a/b, of out, body lines with %x, %y of the element type;
@@ -181,6 +202,14 @@ def kernel_text(name, body, ta="i32", tout="i32"):
             decls.append(f"declare i32 @llvm.{f}.i32(i32, i32)")
     if "@llvm.abs.i32" in body:
         decls.append("declare i32 @llvm.abs.i32(i32, i1)")
+    if "@llvm.prefetch.p1" in body:
+        decls.append("declare void @llvm.prefetch.p1(ptr addrspace(1), i32, i32, i32)")
+    if "@llvm.amdgcn.global.prefetch" in body:
+        decls.append("declare void @llvm.amdgcn.global.prefetch(ptr addrspace(1), i32)")
+    if "@llvm.amdgcn.flat.prefetch" in body:
+        decls.append("declare void @llvm.amdgcn.flat.prefetch(ptr, i32)")
+    if "@llvm.amdgcn.s.prefetch.data.p1" in body:
+        decls.append("declare void @llvm.amdgcn.s.prefetch.data.p1(ptr addrspace(1), i32)")
     return f'''target datalayout = "{DL}"
 target triple = "amdgcn-amd-amdhsa"
 

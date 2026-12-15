@@ -107,6 +107,28 @@ MUTANTS = {
         "ashr_for_lshr": [(0x1638, "v_lshrrev_b32_e32 v1, 5, v1",
                            bytes([0x85, 0x02, 0x02, 0x34]), "v_ashrrev_i32_e32 v1, 5, v1")],
     },
+    "pf_add_i32": {
+        # Wait mutants next to the body prefetch global_prefetch_b8 v1, s[6:7] offset:256.
+        # s_nop 0 in place of s_wait_loadcnt 0: v_add and the store read the loads' results early
+        "t_pf_no_loadwait": [(0x1660, "s_wait_loadcnt 0x0", NOP, "s_nop 0")],
+        # s_wait_loadcnt 0 moved after v_add_nc_u32 (the store keeps the wait before it)
+        "t_pf_late_loadwait": [(0x1660, "s_wait_loadcnt 0x0", bytes([0x03, 0x05, 0x04, 0x4A]),
+                                "v_add_nc_u32_e32 v2, v3, v2"),
+                               (0x1664, "v_add_nc_u32_e32 v2, v3, v2", WAIT_LOADCNT0,
+                                "s_wait_loadcnt 0x0")],
+        # s_nop 0 in place of s_wait_kmcnt 0: the prefetch and the loads read s[2:7] early
+        "t_pf_no_kmwait": [(0x1634, "s_wait_kmcnt 0x0", NOP, "s_nop 0")],
+        # positive control: s_wait_kmcnt 0 moved after the prefetch (in place of s_clause): only
+        # the prefetch reads s[6:7] before the wait, and its operands change nothing (A-PREFETCH)
+        "t_pf_kmwait_after": [(0x1634, "s_wait_kmcnt 0x0", NOP, "s_nop 0"),
+                              (0x1644, "s_clause 0x1", WAIT_KMCNT0, "s_wait_kmcnt 0x0")],
+    },
+    "spf_add_i32": {
+        # s_nop 0 in place of s_wait_kmcnt 0 before s_prefetch_data s[2:3] and the loads
+        "t_spf_no_kmwait": [(0x1630, "s_wait_kmcnt 0x0", NOP, "s_nop 0")],
+        # s_nop 0 in place of s_wait_loadcnt 0 before v_add and the store
+        "t_spf_no_loadwait": [(0x1658, "s_wait_loadcnt 0x0", NOP, "s_nop 0")],
+    },
     "add3_i32_O0": {
         # s_nop 0 in place of s_wait_xcnt 0: s_load_b64 s[2:3] overwrites the address of three
         # outstanding loads

@@ -155,8 +155,9 @@ def cfFuel (D : Definition) : Nat := D.blocks.length + 256
 
 /-- The register a straight-line shape defines. -/
 def sdst : SInstr → Option RawId
-  | .wid d .. | .ext d .. | .gep d .. | .load d .. | .bin d .. | .mm d .. | .abs d .. => some d
-  | .store .. => none
+  | .wid d .. | .ext d .. | .gep d .. | .load d .. | .bin d .. | .mm d .. | .abs d ..
+  | .gepc d .. => some d
+  | .store .. | .pf .. => none
 
 /-- The register is not an `i1` register. -/
 def freshIn (Δ : Conds) : Option RawId → Bool

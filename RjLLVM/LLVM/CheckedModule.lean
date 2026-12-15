@@ -86,9 +86,11 @@ def libOk (fns : AssocMap FunctionId Definition) (decls : AssocMap FunctionId De
   (fns.get? f).isNone && !(((decls.get? f).map (·.isNoBuiltin)).getD false)
 
 /-- The intrinsics of the source analysis other than the work-item ID: `llvm.smin/smax/umin/umax.i32`
-(`SInstr.mm`) and `llvm.abs.i32` (`SInstr.abs`). -/
+(`SInstr.mm`), `llvm.abs.i32` (`SInstr.abs`) and the prefetches of `pfArity` (`SInstr.pf`). -/
 def libNames : List FunctionId :=
-  [.name MM.smin.name, .name MM.smax.name, .name MM.umin.name, .name MM.umax.name, absName]
+  [.name MM.smin.name, .name MM.smax.name, .name MM.umin.name, .name MM.umax.name, absName,
+   .name "llvm.prefetch.p1", .name "llvm.amdgcn.global.prefetch",
+   .name "llvm.amdgcn.s.prefetch.data.p1"]
 
 /-- The function tables of the full module: the intrinsics of `libNames` are the semantics'
 intrinsics (`libOk`); no definition of the work-item intrinsic, and a declaration of it that
@@ -104,23 +106,37 @@ def envOk (fns : AssocMap FunctionId Definition) (decls : AssocMap FunctionId De
 
 /-- The names of `libNames`, as text. -/
 def libTexts : List String :=
-  [MM.smin.name, MM.smax.name, MM.umin.name, MM.umax.name, "llvm.abs.i32"]
+  [MM.smin.name, MM.smax.name, MM.umin.name, MM.umax.name, "llvm.abs.i32", "llvm.prefetch.p1",
+   "llvm.amdgcn.global.prefetch", "llvm.amdgcn.s.prefetch.data.p1"]
 
-/-- The parameter types of the intrinsic `name` of `libTexts`, as written and parsed. -/
-def libSig (name : String) : Option (List String × List LlvmType) :=
-  if name == "llvm.abs.i32" then some (["i32", "i1"], [.int 32, .int 1])
-  else if libTexts.contains name then some (["i32", "i32"], [.int 32, .int 32])
+/-- The prefetch intrinsics of `libTexts` (`pfArity`). -/
+def isPfText (name : String) : Bool :=
+  name == "llvm.prefetch.p1" || name == "llvm.amdgcn.global.prefetch" ||
+    name == "llvm.amdgcn.s.prefetch.data.p1"
+
+/-- The return type and the parameter types of the intrinsic `name` of `libTexts`, as written
+and parsed. -/
+def libSig (name : String) : Option (String × List String × LlvmRetType × List LlvmType) :=
+  if name == "llvm.abs.i32" then some ("i32", ["i32", "i1"], .ret (.int 32), [.int 32, .int 1])
+  else if name == "llvm.prefetch.p1" then
+    some ("void", ["ptr addrspace(1)", "i32", "i32", "i32"], .void, [.ptr 1, .int 32, .int 32, .int 32])
+  else if isPfText name then
+    some ("void", ["ptr addrspace(1)", "i32"], .void, [.ptr 1, .int 32])
+  else if libTexts.contains name then
+    some ("i32", ["i32", "i32"], .ret (.int 32), [.int 32, .int 32])
   else none
 
 /-- The parsed declaration of the intrinsic `name` of `libTexts`: the intrinsic's type
-(`i32 (i32, i32)` or `i32 (i32, i1)`), the default calling convention, not `nobuiltin` (so
-`libOk` holds when the module does not define the name), no return or parameter attributes (the
-parser drops `immarg`). -/
+(`i32 (i32, i32)`, `i32 (i32, i1)`, or `void (ptr addrspace(1), i32, ...)` for a prefetch), the
+default calling convention, not `nobuiltin` (so `libOk` holds when the module does not define the
+name), no return attribute. No parameter attribute, but for a prefetch (the parser drops
+`immarg`): the semantics runs a prefetch as no effect for every operand value (`evalPrefetch`),
+and a call does not use the parameter attributes of the declaration. -/
 def libDeclOk (name : String) (d : Declaration) : Bool :=
   match libSig name with
-  | some (_, tys) =>
-    d.type == .function (.ret (.int 32)) tys false && !d.isNoBuiltin && d.callingConv == "" &&
-      d.retAttrs.isEmpty && d.argAttrs.all (·.isEmpty)
+  | some (_, _, rt, tys) =>
+    d.type == .function rt tys false && !d.isNoBuiltin && d.callingConv == "" &&
+      d.retAttrs.isEmpty && (isPfText name || d.argAttrs.all (·.isEmpty))
   | none => false
 
 /-! ## The checked module -/
@@ -391,12 +407,12 @@ ptr addrspace(1) and i32)")
         let di : DeclInfo := ⟨dc.name, dc.line, dc.retTy, dc.params.map (·.ty), dc.pre, fa,
           { name := widName, type := .int 32 }⟩
         decls := decls ++ [di]
-    else if let some (tys, _) := libSig dc.name then
+    else if let some (rt, tys, _) := libSig dc.name then
       -- An intrinsic of the source analysis, used or not (`envOk` covers every name of
       -- `libNames`).
-      unless dc.retTy == "i32" && dc.params.map (·.ty) == tys do
+      unless dc.retTy == rt && dc.params.map (·.ty) == tys do
         throw (.unsupported s!"line {dc.line}: the declaration of @{dc.name} is not \
-`i32 ({", ".intercalate tys})`")
+`{rt} ({", ".intercalate tys})`")
       let (r, o) ← decideAll dc.line s!"@{dc.name}" (.libRet dc.name) dc.pre
       recs := recs ++ r; obls := obls ++ o
       let mut pk := 0
@@ -477,7 +493,7 @@ control-flow class cfSrcAnalyze; docs/support.md)")
       unless libDeclOk di.name pd do
         throw (.unsupported s!"line {di.line}: the parsed declaration of @{di.name} is not one \
 the proof covers (libDeclOk: the intrinsic's type, the default calling convention, no nobuiltin, \
-no return or parameter attribute)")
+no return attribute, no parameter attribute but on a prefetch)")
     pure { di with decl := pd }
   for c in called do
     unless declsP.any (·.name == c) do

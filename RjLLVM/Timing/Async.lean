@@ -48,8 +48,9 @@ The machine is halted (`WState.Halted`) when `s_endpgm` has issued and no reques
 The prologue of an elementwise kernel (`s_setreg_imm32_b32`, `s_mov_b64` of a constant,
 `v_nop`, `global_prefetch_b8`) runs before the body in the synchronous model. In the abstract
 model it is the prefix of `E` before `k0`: these instructions have no wait and only uncounted
-requests without an XCNT flag (the prefetch, **A-PREFETCH**: no register, no byte, no fault),
-`prefixOkB`. The projection keeps the prefix's requests outstanding and not captured
+requests without an XCNT flag, `prefixOkB`. A prefetch (of the prologue or of the body) issues no
+request: it is the body instruction `TI.nop` (**A-PREFETCH**: no register, no byte, no counter,
+no fault). The projection keeps the prefix's requests outstanding and not captured
 (`prefixOut`).
 
 ## Projection and safety
@@ -201,7 +202,7 @@ def issueAll : List Eff → Nat → List Pend → List Pend
 def prefixOut (A : WProg) : List Pend := issueAll (A.E.take A.k0) 0 []
 
 /-- The prefix of `A` as a Boolean: it is in `E`, it has no wait and no `s_endpgm`, and its
-requests are uncounted without an XCNT flag (the prologue's `global_prefetch_b8`). -/
+requests are uncounted without an XCNT flag. -/
 def prefixOkB (A : WProg) : Bool :=
   decide (A.k0 ≤ A.E.length) &&
     (A.E.take A.k0).all fun e => e.wait == none && !e.isEnd && (!e.req || (e.ctr == none && !e.xc))
