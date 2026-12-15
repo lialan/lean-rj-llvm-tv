@@ -418,9 +418,9 @@ fi
 # t_max_i16_v_test_imax_sge_v3i16 (fixtures/vmax_v3i16), the adapted cvt kernel that stores to
 # out + 32 * tid (fixtures/vcvt_v7i8) and the PR cvt kernel that stores to %out without a
 # work-item index (fixtures/vcvt_v7i8_racy: every work-item writes the same 28 bytes; never
-# VERIFIED). The target analysis of the class (Track B) is not in this checkout: every proof of
-# the class is UNKNOWN for now, so the proof cases assert "not VERIFIED" and the exact verdict
-# only where it does not depend on the target (the source checks, the contract, the profile).
+# VERIFIED). The fixtures are VERIFIED at checked-sync (head and base code); a mutant is never
+# VERIFIED, with the exact verdict where it is stable (the source checks, the contract, the
+# profile, the target checks before Lean).
 vmaxk=t_max_i16_v_test_imax_sge_v3i16
 vcvtk=t_cvt_f32_ubyte_load_v7i8_to_v7f32
 for c in vmax_v3i16:$vmaxk vcvt_v7i8:$vcvtk; do
@@ -743,15 +743,16 @@ if [ "${RJTV_TEST_NO_PROOF:-0}" != 1 ]; then
   # (v) The vector class with Lean: the fixtures, the PR-base code (kernel.base.s) and the source
   # mutants of (v) with their own canonical contracts and the unchanged kernel.s. Never VERIFIED
   # for a mutant (exit 1 or 2; INVALID INPUT is a failure of the test: the inputs are well formed);
-  # a fixture is VERIFIED or UNKNOWN (UNKNOWN until the target analysis of the class exists).
-  case_v_nv() { # case_v_nv <name> <want: nv | any> <rjtv prove args...>
+  # a fixture is VERIFIED.
+  case_v_nv() { # case_v_nv <name> <want: nv | v> <rjtv prove args...>
     local name="$1" want="$2"
     shift 2
     "$rjtv" prove "$@" >"$tmp/$name.log" 2>&1
     local got=$?
     local msg
     msg="$(head -n 1 "$tmp/$name.log")"
-    if [ "$got" = 3 ] || { [ "$want" = nv ] && [ "$got" = 0 ]; } || [ "$got" -gt 3 ]; then
+    if [ "$got" = 3 ] || { [ "$want" = nv ] && [ "$got" = 0 ]; } || [ "$got" -gt 3 ] ||
+        { [ "$want" = v ] && [ "$got" != 0 ]; }; then
       echo "FAIL $name: exit $got: $msg"; fails=$((fails + 1)); return
     fi
     echo "ok   $name (exit $got): $msg"
@@ -759,8 +760,10 @@ if [ "${RJTV_TEST_NO_PROOF:-0}" != 1 ]; then
   # A fixture: the certificate type is StrictAsmV; replay --strict gives the recorded verdict.
   case_v_fixture() { # case_v_fixture <fixture> <kernel> <kernel.s file>
     local n="v_prove_${1}_$3" out="$tmp/vp_${1}_$3"
-    case_v_nv "$n" any --source "fixtures/$1/input.ll" --asm "fixtures/$1/$3" --kernel "$2" \
+    case_v_nv "$n" v --source "fixtures/$1/input.ll" --asm "fixtures/$1/$3" --kernel "$2" \
       --contract "fixtures/$1/contract.json" --out "$out" --profile checked-sync
+    head -n 1 "$tmp/$n.log" | grep -q 'VERIFIED tv2 .*StrictAsmV entry=VAbiEntry profile=checked-sync' ||
+      { echo "FAIL $n: the summary line does not name StrictAsmV"; fails=$((fails + 1)); }
     grep -q '"certificate_type": "StrictAsmV"' "$out/result.json" &&
       grep -q '"theorem_type": "StrictAsmV ' "$out/result.json" ||
       { echo "FAIL $n: result.json does not name StrictAsmV"; fails=$((fails + 1)); }

@@ -811,7 +811,7 @@ def isVecType (ty? : Option String) : Bool :=
 
 private def scopeFields (asm : Bool) (vec : Bool := false) : List (String × Json) :=
   if asm then [("certificate_type", Json.str (if vec then "StrictAsmV" else "StrictAsm")),
-    ("entry_assumption", Json.str "AbiEntry")]
+    ("entry_assumption", Json.str (if vec then "VAbiEntry" else "AbiEntry"))]
   else [("certificate_type", Json.str "StrictTV3"), ("entry_assumption", Json.null)]
 
 def resultFields (r : ResultInfo) : List (String × Json) :=
@@ -942,7 +942,8 @@ def profileNote (p : Profile) (v : Verdict) : String :=
 def finishReport (kernel : String) (p : Profile) (d : Derived) (extra : String := "") :
     IO UInt32 := do
   let scope := if d.verdict.level? == some .tv2 && d.code?.isSome then
-    " StrictAsm entry=AbiEntry" else ""
+    (if isVecType d.theoremType? then " StrictAsmV entry=VAbiEntry" else " StrictAsm entry=AbiEntry")
+    else ""
   let code ← finish kernel d.verdict s!"{scope}{profileNote p d.verdict}{extra}"
   if let some iss := d.issue? then
     let asmTy := if isVecType d.theoremType? then "StrictAsmV" else "StrictAsm"
