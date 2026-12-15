@@ -546,12 +546,15 @@ theorem StrictAsmV.sync_of_checks {text : String} {D : Definition} {dl : DataLay
     (hdef : moduleDef top dl name = some D)
     (hout : r.spec.stores.all (·.param == r.out) = true) (hop : isPtrAt r.spec.params r.out = true)
     (hks : RjLLVM.Gen.Vec.Source.VKernelSource D dl r c.buf)
+    (hksE : RjLLVM.Gen.Vec.Source.VKernelSourceE D dl r c.buf)
+    (hlay : ∃ Lf, RjLLVM.Gen.Vec.Source.VLayoutsWf r.spec.params r.out c.buf Lf)
     (ht : RjLLVM.Gen.Vec.VTgtCert code c tgt)
     (hjoin : RjLLVM.Gen.Vec.vjoinB r.spec.stores tgt = true) :
     StrictAsmV ⟨text, D, dl, top⟩ code name c .checkedSync m where
   model_current := hm
   claim := by
     have hps : c.params = r.spec.params := hc ▸ RjLLVM.Gen.Vec.ofSpec_params _ _ _
-    exact AsmClaimV.of_parts hsrc hc hsz hmod hdef hout hop hks ht.sat (hps ▸ ht.ok) hjoin ht.log
+    exact AsmClaimV.of_parts hsrc hc hsz hmod hdef hout hop hks hksE hlay ht.sat (hps ▸ ht.ok) hjoin
+      ht.log
 
 end RjLLVM.Strict

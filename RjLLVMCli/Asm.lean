@@ -712,7 +712,9 @@ import RjLLVM.Gen.Vec.Source.Kernel
 # The join of `{kernel}` (vector class)
 
 `kernel_source`: the source semantics of the kernel for the buffers of the contract
-(`v_kernel_source`). `join`: the stores of the source and of the target have the same normal
+(`v_kernel_source`). `kernel_sourceE`: the same for the full module, every table that `envOk`
+accepts and every well-formed layout of the buffers (`v_kernel_sourceE`); `layouts`: such a
+layout exists (`v_layout_exists`). `join`: the stores of the source and of the target have the same normal
 form (`vjoinB`).
 -/
 
@@ -724,6 +726,12 @@ set_option maxRecDepth 100000
 
 theorem kernel_source : VKernelSource defn dl vsrc contract.buf :=
   v_kernel_source src_ok foot_ok align_ok
+
+theorem kernel_sourceE : VKernelSourceE defn dl vsrc contract.buf :=
+  v_kernel_sourceE src_ok foot_ok align_ok
+
+theorem layouts : ∃ Lf, VLayoutsWf vsrc.spec.params vsrc.out contract.buf Lf :=
+  v_layout_exists src_ok foot_ok
 
 set_option maxHeartbeats 0 in
 theorem join : vjoinB vsrc.spec.stores tgtStores = true := by decide +kernel
@@ -759,7 +767,8 @@ theorem strict : StrictAsmV ⟨src, defn, dl, top⟩ Code.code {kernel.quote}
     {vContractDescLean c}
     .checkedSync ModelVersion.current :=
   StrictAsmV.sync_of_checks (r := vsrc) (tgt := tgtStores) src_ok contract_ok rfl sizes_ok
-    (by decide +kernel) (by kernel_rfl) out_ok out_ptr kernel_source tgt_cert join
+    (by decide +kernel) (by kernel_rfl) out_ok out_ptr kernel_source kernel_sourceE layouts tgt_cert
+    join
 
 end {genPrefix}
 "
@@ -1011,11 +1020,14 @@ def asmClaimOf : Option RjLLVM.CheckedModule.KernelClass → Profile → String
 vSrcAnalyze, the canonical descriptor VSrc.contract with size_bytes, align and stride of every \
 buffer, sizesOk, the target certificate VTgtCert and the join vjoinB): ModuleEnv (initModuleExec \
 of the parsed module gives tables that pass envOk, the entry's definition in them is the source \
-definition, no inaccessible object); the entry assumption is satisfiable on every input of the \
+definition, no inaccessible object; envOk covers the vector min/max intrinsics); a family of \
+layouts with VLayoutsWf exists; the entry assumption is satisfiable on every input of the \
 contract (VEntrySat); VRefines: for every input of the contract and every machine state that \
 meets the trusted entry assumption VAbiEntry for the instruction words, the run of the words \
-halts and every byte of every buffer at the halt is the byte of the source run of the 32 \
-work-items (VKernelSource), the frame unchanged; the access log of every run has only permitted \
+halts, and for every order of the 32 work-items the full module's run (VSeqRunE: every table \
+that passes envOk, every well-formed layout of the buffers in the module memory, \
+v_kernel_sourceE) and the projected run (VSeqRun) end with the bytes of the written buffer at the \
+halt, the frame unchanged; the access log of every run has only permitted \
 entries (VContractLog). Synchronous memory model only; checked-async is not claimed for the \
 class (AsmClaimV ... .checkedAsync is False)."
   | some .vec, _ => "no claim: the vector class has a certificate of profile checked-sync only \

@@ -767,6 +767,10 @@ if [ "${RJTV_TEST_NO_PROOF:-0}" != 1 ]; then
     grep -q '"certificate_type": "StrictAsmV"' "$out/result.json" &&
       grep -q '"theorem_type": "StrictAsmV ' "$out/result.json" ||
       { echo "FAIL $n: result.json does not name StrictAsmV"; fails=$((fails + 1)); }
+    # The claim is about the full module (VRefines with VSeqRunE, v_kernel_sourceE), as for the
+    # straight-line class: no projected-environment level.
+    python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); f=r["source_fidelity"]; sys.exit(0 if f["level"] == "parser-trusted" and "projected" not in json.dumps(f) and "projected environment" not in json.dumps(r["open_obligations"]) and "VSeqRunE" in r["claim"] else 1)' \
+      "$out/result.json" || { echo "FAIL $n: the source fidelity is not the full module"; fails=$((fails + 1)); }
     "$rjtv" replay --strict --certificate "$out" --source "fixtures/$1/input.ll" \
       --asm "fixtures/$1/$3" >"$tmp/${n}_replay.log" 2>&1
     grep -q "matches the recorded verdict" "$tmp/${n}_replay.log" &&

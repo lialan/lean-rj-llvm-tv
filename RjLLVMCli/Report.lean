@@ -27,25 +27,26 @@ open Lean
 
 namespace RjLLVMCli
 
-/-- The source boundaries of the vector class (`RjLLVM.Strict.AsmClaimV`): its claim is not a
-full-module claim. -/
+/-- The source boundaries of the vector class (`RjLLVM.Strict.AsmClaimV`): the counterparts of
+`Profile.fidelityBoundaries`. The full-module statement (`VRefines` for every table that `envOk`
+accepts and every well-formed layout, `Source.v_kernel_sourceE`), `envOk` of the module's tables
+(`ModuleEnv`, kernel-checked; it covers the vector min/max intrinsics) and the layouts
+(`v_layout_exists`) are proved, not boundaries. -/
 def vecFidelityBoundaries : List String := [
-    "parser-trusted (RjLLVM.Strict.Source, ll_source%): the definition, the DataLayout and the \
-parsed module come from the text through the parser of lean-nano-llvm at elaboration time; the \
-kernel does not check the parse",
-    "projected environment (vector class): VRefines runs each work-item's call of the entry \
-definition with empty function and declaration tables (vLaneCall, initCallConfig ... ∅ ∅) on a \
-memory with one object per pointer parameter (vmemOf); ModuleEnv binds that definition to the \
-module's entry and checks envOk of the module's tables, but no theorem relates the full module's \
-run to it (there is no ewFull_fidelity of the class), and envOk does not cover the vector \
-intrinsics (llvm.smax.v3i16 and the like are not in libNames)",
-    "LLVM semantics (LeanNanoLlvm.Semantics, configuration .modern with the work-item ID of \
-the lane): the meaning of the source is lean-nano-llvm's semantics, the 32 work-items run one \
-after another in every order (VSeqRun)"]
+    "parser-trusted (RjLLVM.Strict.Source, ll_source%, RjLLVM.LLVM.Text.parse): the definition \
+src.defn, the DataLayout src.dl and the parsed module src.top come from the text through the \
+parser of lean-nano-llvm at elaboration time; the kernel does not check the parse. The full \
+module (ModuleEnv: initModuleExec src.top, envOk, the entry's definition; VRefines for every \
+table with envOk and every layout with VLayoutsWf, v_kernel_sourceE) is checked by the kernel \
+from src.top",
+    "LLVM semantics (LeanNanoLlvm.Semantics.initModuleExec, Step, semantics configuration \
+.modern): the meaning of the source is lean-nano-llvm's semantics; the full module runs the 32 \
+work-items one after another in every order (VSeqRunE, the race-free launches of the contract) \
+and observes the buffers, not the module's globals"]
 
 /-- The source fidelity of a result: of the profile, or of the vector class (`vec`). -/
 def sourceFidelityJson (p : Profile) (vec : Bool := false) : Json :=
-  if vec then Json.mkObj [("level", "parser-trusted, projected environment (vector class)"),
+  if vec then Json.mkObj [("level", "parser-trusted"),
       ("boundaries", toJson vecFidelityBoundaries)]
   else sourceFidelityJsonP p
 where
@@ -134,8 +135,7 @@ def reportFields (p : Profile) (v : Verdict) (vec : Bool := false) : List (Strin
 def reportLines (p : Profile) (v : Verdict) (vec : Bool := false) : List String :=
   let level := match p with
     | .legacySync => "parser-trusted, projected environment"
-    | _ => if vec then "parser-trusted, projected environment (vector class: each work-item's \
-call of the entry definition with empty function tables; no full-module fidelity theorem)" else "parser-trusted; boundaries: the parser, the LLVM semantics (full-module fidelity, \
+    | _ => "parser-trusted; boundaries: the parser, the LLVM semantics (full-module fidelity, \
 envOk and the layouts are proved)"
   let asm := "A-CAPTURE, A-STORE-VIS, A-PREFETCH"
   let obl := openObligations p v vec

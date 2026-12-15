@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT
 import RjLLVM.Gen.Vec.Norm
 import RjLLVM.Gen.Vec.Entry
-import RjLLVM.Gen.Vec.Source.Model
+import RjLLVM.Gen.Vec.Source.ModelE
 import RjLLVM.Refinement.StrictTV3
 
 /-!
@@ -25,6 +25,12 @@ assumption (`VAbiEntry`), with no external release:
 * for every order of the 32 work-items, the sequential source run (`VSeqRun`: each work-item's
   call has exactly one behaviour, `DetHalts`, so no undefined behaviour) ends with the bytes of
   the written buffer that the machine holds at the halt;
+* **the full module**: for every function and declaration tables that `envOk` accepts (the
+  tables of the module, `ModuleEnv`) and every layout of the buffers in a well-formed module
+  memory (`VLayout`, `VLayoutsWf`: buffer `k` is the object `ι k + 1` among the module's other
+  objects), every order of the work-items of the full module's run (`VSeqRunE`, the call
+  `vCallE` with those tables and that memory) ends with the same bytes
+  (`Source.v_kernel_sourceE`);
 * every other buffer and every byte outside the buffers keep their entry bytes at the halt
   (the source keeps the other buffers by construction, `vmemD`).
 
@@ -36,16 +42,18 @@ and of `checkedAsync` is `False`: the vector class has no level-2 timing proof, 
 
 * `Bound`: `vSrcAnalyze` accepts the definition and the contract descriptor is the canonical one
   (`VSrc.contract`), with positive sizes (`VContractDesc.sizesOk`);
-* `ModuleEnv src entry`: the module tables of the source module (as for the other classes);
+* `ModuleEnv src entry`: the module tables of the source module pass `envOk` (which covers the
+  work-item intrinsic and every intrinsic of the class, the vector min/max intrinsics included)
+  and hold the entry's definition;
+* a family of layouts with `VLayoutsWf` exists (the quantifier over layouts is not empty);
 * `VEntrySat`: the entry assumption is satisfiable for every input of the contract;
-* `VRefines`: the end-to-end statement above;
+* `VRefines`: the end-to-end statement above, for the full module and for the projected call;
 * `VContractLog`: every log entry of every run to the halt is complete and inside a buffer whose
   permission allows the operation, or a read of the kernarg page.
 
-Compared with the claim of the straight-line class (`RjLLVM.Strict.AsmClaimEW`), `VRefines` is
-stated against the LLVM definition with the memory model of `vmemOf` (one object per pointer
-parameter), not against the full module `ewFullAt` with `SourceFidelity`; `ModuleEnv` binds the
-definition to the module's entry.
+As in the claim of the straight-line class (`RjLLVM.Strict.AsmClaimEW`, `ewFullAt` with
+`SourceFidelity`), the statement is about the full module: it holds for every table that `envOk`
+accepts and every well-formed layout, so for the tables and the memory of the parsed module.
 -/
 
 namespace RjLLVM.Gen.Vec
@@ -135,6 +143,13 @@ def VRefines (D : Definition) (dl : DataLayout) (r : VSrc) (code : Array (BitVec
         (∀ order : List Nat, order.Perm (List.range 32) →
           VSeqRun D dl r.spec.params r.out bv (fun k => BitVec.ofNat 64 (bases k)) mem args order
             (bytesOf bv mem r.out) (machBytes bv bases v r.out)) ∧
+        (∀ (fns : AssocMap FunctionId Definition) (decls : AssocMap FunctionId Declaration),
+          RjLLVM.CheckedModule.envOk fns decls = true →
+          ∀ Lf : (bases : Nat → BitVec 64) → VLayout r.spec.params r.out bv bases,
+            VLayoutsWf r.spec.params r.out bv Lf →
+            ∀ order : List Nat, order.Perm (List.range 32) →
+              VSeqRunE fns decls (Lf fun k => BitVec.ofNat 64 (bases k)) D dl mem args order
+                (bytesOf bv mem r.out) (machBytes bv bases v r.out)) ∧
         (∀ k, isPtrAt r.spec.params k = true → k ≠ r.out → ∀ n, n < (bv k).size →
           v.cu.mem.vm.mem.get (bases k + n) = mem k n) ∧
         (∀ x, (∀ k, isPtrAt r.spec.params k = true → x < bases k ∨ bases k + (bv k).size ≤ x) →
@@ -145,17 +160,22 @@ stores) into the end-to-end statement. -/
 theorem vRefines_of {D : Definition} {dl : DataLayout} {r : VSrc} {code : Array (BitVec 32)}
     {bv : Nat → VBuf} (hpos : ∀ k, isPtrAt r.spec.params k = true → 0 < (bv k).size)
     (hout : ∀ s ∈ r.spec.stores, s.param = r.out) (hop : isPtrAt r.spec.params r.out = true)
-    (hs : VKernelSource D dl r bv) (ht : VTgtOk code r.spec.params bv r.spec.stores) :
+    (hs : VKernelSource D dl r bv) (hsE : VKernelSourceE D dl r bv)
+    (ht : VTgtOk code r.spec.params bv r.spec.stores) :
     VRefines D dl r code bv := by
   intro bases mem args b st hc hE inp hinp
   obtain ⟨v, h1, h2, h3, h4⟩ := ht bases mem args b st hc hE inp hinp
-  refine ⟨v, h1, h2, fun order hperm => ?_, fun k hk hne n hn => ?_, h4⟩
+  have heq : bytesOf bv (outByte r.spec.stores mem args) r.out = machBytes bv bases v r.out := by
+    unfold bytesOf machBytes
+    congr 1
+    funext n
+    rw [h3 r.out hop n.val n.isLt]
+  refine ⟨v, h1, h2, fun order hperm => ?_, fun fns decls henv Lf hLf order hperm => ?_,
+    fun k hk hne n hn => ?_, h4⟩
   · have hsrc := hs _ (hc.srcBases hpos) mem args order hperm
-    have heq : bytesOf bv (outByte r.spec.stores mem args) r.out = machBytes bv bases v r.out := by
-      unfold bytesOf machBytes
-      congr 1
-      funext n
-      rw [h3 r.out hop n.val n.isLt]
+    rw [heq] at hsrc
+    exact hsrc
+  · have hsrc := hsE fns decls henv Lf hLf _ (hc.srcBases hpos) mem args order hperm
     rw [heq] at hsrc
     exact hsrc
   · rw [h3 k hk n hn]
@@ -223,8 +243,8 @@ def AsmClaimV (src : Source) (code : Array (BitVec 32)) (entry : String) (c : VC
     Profile → Prop
   | .checkedSync =>
     ∃ r : VSrc, vSrcAnalyze src.defn src.dl = some r ∧ c = r.contract entry ∧ c.sizesOk = true ∧
-      ModuleEnv src entry ∧ VEntrySat code c ∧ VRefines src.defn src.dl r code c.buf ∧
-      VContractLog code c
+      ModuleEnv src entry ∧ (∃ Lf, VLayoutsWf r.spec.params r.out c.buf Lf) ∧ VEntrySat code c ∧
+      VRefines src.defn src.dl r code c.buf ∧ VContractLog code c
   | _ => False
 
 /-- The vector class has no claim for the profiles other than `checkedSync`. -/
@@ -239,14 +259,15 @@ theorem AsmClaimV.of_parts {text : String} {D : Definition} {dl : DataLayout} {t
     (hsz : c.sizesOk = true) (hmod : moduleOkB top dl = true)
     (hdef : moduleDef top dl name = some D)
     (hout : r.spec.stores.all (·.param == r.out) = true) (hop : isPtrAt r.spec.params r.out = true)
-    (hks : VKernelSource D dl r c.buf) (hsat : VEntrySat code c)
+    (hks : VKernelSource D dl r c.buf) (hksE : VKernelSourceE D dl r c.buf)
+    (hlay : ∃ Lf, VLayoutsWf r.spec.params r.out c.buf Lf) (hsat : VEntrySat code c)
     (htgt : VTgtOk code r.spec.params c.buf tgt) (hjoin : vjoinB r.spec.stores tgt = true)
     (hlog : VContractLog code c) :
     AsmClaimV ⟨text, D, dl, top⟩ code name c .checkedSync := by
   have hps : c.params = r.spec.params := hc ▸ ofSpec_params _ _ _
-  refine ⟨r, hsrc, hc.symm, hsz, ModuleEnv.of_checks hmod hdef, hsat, ?_, hlog⟩
+  refine ⟨r, hsrc, hc.symm, hsz, ModuleEnv.of_checks hmod hdef, hlay, hsat, ?_, hlog⟩
   refine vRefines_of (fun k hk => (c.sizesOk_spec hsz (hps ▸ hk)).1)
-    (fun s hs => by simpa using List.all_eq_true.1 hout s hs) hop hks ?_
+    (fun s hs => by simpa using List.all_eq_true.1 hout s hs) hop hks hksE ?_
   exact htgt.of_join (vjoinB_sound hjoin _ _)
 
 end RjLLVM.Strict
