@@ -102,6 +102,7 @@ import RjLLVM.TV1
 import RjLLVM.Gen.LExpr
 import RjLLVM.Gen.Spec
 import RjLLVM.Gen.Ring
+import RjLLVM.Gen.Vec
 import RjLLVM.Fill.Config
 import RjLLVM.Gen.Entry
 import RjLLVM.Refinement.ClassTV
