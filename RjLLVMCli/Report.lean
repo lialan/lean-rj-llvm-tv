@@ -27,7 +27,29 @@ open Lean
 
 namespace RjLLVMCli
 
-def sourceFidelityJson : Profile → Json
+/-- The source boundaries of the vector class (`RjLLVM.Strict.AsmClaimV`): its claim is not a
+full-module claim. -/
+def vecFidelityBoundaries : List String := [
+    "parser-trusted (RjLLVM.Strict.Source, ll_source%): the definition, the DataLayout and the \
+parsed module come from the text through the parser of lean-nano-llvm at elaboration time; the \
+kernel does not check the parse",
+    "projected environment (vector class): VRefines runs each work-item's call of the entry \
+definition with empty function and declaration tables (vLaneCall, initCallConfig ... ∅ ∅) on a \
+memory with one object per pointer parameter (vmemOf); ModuleEnv binds that definition to the \
+module's entry and checks envOk of the module's tables, but no theorem relates the full module's \
+run to it (there is no ewFull_fidelity of the class), and envOk does not cover the vector \
+intrinsics (llvm.smax.v3i16 and the like are not in libNames)",
+    "LLVM semantics (LeanNanoLlvm.Semantics, configuration .modern with the work-item ID of \
+the lane): the meaning of the source is lean-nano-llvm's semantics, the 32 work-items run one \
+after another in every order (VSeqRun)"]
+
+/-- The source fidelity of a result: of the profile, or of the vector class (`vec`). -/
+def sourceFidelityJson (p : Profile) (vec : Bool := false) : Json :=
+  if vec then Json.mkObj [("level", "parser-trusted, projected environment (vector class)"),
+      ("boundaries", toJson vecFidelityBoundaries)]
+  else sourceFidelityJsonP p
+where
+  sourceFidelityJsonP : Profile → Json
   | .legacySync => Json.mkObj [("level", "parser-trusted, projected environment"),
       ("boundaries", toJson ["parser-trusted: the parse runs at elaboration time; the kernel \
 does not check it",
@@ -97,24 +119,26 @@ the JSON, the generation of Cert.lean, the reading of the Lean output",
 made the fixture files; a result is about the files, not about the tools"]
 
 /-- The open obligations of a result of profile `p`. -/
-def openObligations (p : Profile) (_v : Verdict) : List String := p.obligations
+def openObligations (p : Profile) (_v : Verdict) (vec : Bool := false) : List String :=
+  if vec then vecFidelityBoundaries ++ [Profile.asyncObligation] else p.obligations
 
 /-- The report fields of `result.json`. -/
-def reportFields (p : Profile) (v : Verdict) : List (String × Json) := [
-  ("source_fidelity", sourceFidelityJson p),
+def reportFields (p : Profile) (v : Verdict) (vec : Bool := false) : List (String × Json) := [
+  ("source_fidelity", sourceFidelityJson p vec),
   ("timing_model", timingModelJson p),
   ("environment_assumptions", envAssumptionsJson),
   ("trusted", toJson trustedComponents),
-  ("open_obligations", toJson (openObligations p v))]
+  ("open_obligations", toJson (openObligations p v vec))]
 
 /-- The report as text lines (after the summary line). -/
-def reportLines (p : Profile) (v : Verdict) : List String :=
+def reportLines (p : Profile) (v : Verdict) (vec : Bool := false) : List String :=
   let level := match p with
     | .legacySync => "parser-trusted, projected environment"
-    | _ => "parser-trusted; boundaries: the parser, the LLVM semantics (full-module fidelity, \
+    | _ => if vec then "parser-trusted, projected environment (vector class: each work-item's \
+call of the entry definition with empty function tables; no full-module fidelity theorem)" else "parser-trusted; boundaries: the parser, the LLVM semantics (full-module fidelity, \
 envOk and the layouts are proved)"
   let asm := "A-CAPTURE, A-STORE-VIS, A-PREFETCH"
-  let obl := openObligations p v
+  let obl := openObligations p v vec
   [s!"  source fidelity: {level}",
    (match p with
     | .checkedAsync => s!"  timing model: asynchronous (RjLLVM.Timing.Async; A-ASYNC, A-WAIT0, \

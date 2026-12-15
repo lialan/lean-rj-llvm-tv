@@ -826,7 +826,7 @@ def resultFields (r : ResultInfo) : List (String × Json) :=
         ("sha256", jsonOpt r.codeSha?),
         ("tool", match r.d.code? with | some c => c.tool | none => Json.null)]
     | none => Json.null
-  let report := (reportFields r.profile r.d.verdict).map fun (k, v) =>
+  let report := (reportFields r.profile r.d.verdict (isVecType r.d.theoremType?)).map fun (k, v) =>
     if !r.asm then (k, v)
     else if k == "trusted" then
       (k, toJson ((r.d.code?.map asmTrusted).getD (asmTrustedEntry :: []) ++ trustedComponents))
@@ -949,7 +949,7 @@ def finishReport (kernel : String) (p : Profile) (d : Derived) (extra : String :
     let ty := if d.code?.isSome then s!"{asmTy} (source, words" else "StrictTV3 (source, target"
     IO.println s!"  theorem: {certTheorem} : {ty}, entry, contract, \
 {p.leanCtor}, model) by {iss.libTheorem}; the full type is theorem_type in result.json"
-  for l in reportLines p d.verdict do IO.println l
+  for l in reportLines p d.verdict (isVecType d.theoremType?) do IO.println l
   return code
 
 /-- The profile that `prove` and `gen` issue: `--profile`, by default `checked-async`.
@@ -1395,7 +1395,7 @@ certificate to another profile"),
     ("axioms", Json.mkObj (d.axioms.map fun (n, as) => (n, toJson as))),
     ("counterexample", d.witness?.getD Json.null),
     ("lean_wall_ms", match d.leanWallMs? with | some n => toJson n | none => Json.null)] ++
-    reportFields profile d.verdict
+    reportFields profile d.verdict (isVecType d.theoremType?)
   IO.FS.writeFile (out / "revalidation.json") (renderOrdered fields)
   let code ← finishReport c.kernel profile d s!" revalidated recorded={recordedText rj} \
 {if same then "matches the recorded verdict" else "DIFFERS from the recorded verdict"} \
