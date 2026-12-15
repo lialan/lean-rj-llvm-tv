@@ -332,6 +332,29 @@ To make a new fixture from a `source.ll`, run
 runs `opt`, `llc`, `ld.lld` and `llvm-objdump`, and it records the versions and sha256 hashes in
 `build.txt`.
 
+## Check an LLVM AMDGPU pull request
+
+Run the [verifier](scripts/verify_amdgpu.py) from a checkout with Python 3.9+, Git, elan and
+network access. It fetches the LLVM test files and builds only the arithmetic modules
+at its own lean-rj-arith pin. This check runs independently of the rjtv build.
+
+```bash
+python3 scripts/verify_amdgpu.py --pr 250368
+```
+
+For a fixed comparison, use `--base SHA --head SHA` with full LLVM commit IDs. The verifier
+checks local result bits in FileCheck expectations under `llvm/test/CodeGen/AMDGPU/`. It
+compares changed sequences for arbitrary matching inputs and counts added tests separately
+against selected IR operations. It supports selected boolean and bitfield operations. The
+extractor and operand mapping are trusted. It does not run llc or check whole functions.
+
+The printed directory contains `results.tsv` by function and RUN line, `slices.diff`,
+`Check.lean` and `revisions.txt`. Only `PROVED` counts. `NATIVE` requires additional native
+evaluation assumptions and `UNKNOWN` includes unsupported files or unproved goals. Exit 0
+requires at least one case and every reported row proved. With at least one proof and a
+committed verifier, the tool writes a local [PR comment](docs/PR-comment-template.md) with
+pinned reproduction commands. It never posts to GitHub.
+
 ## Dependencies
 
 All revisions are pinned in `lakefile.toml` and `lake-manifest.json`. `scripts/check_deps.sh`
@@ -345,8 +368,13 @@ checks the pins.
 | lean-nano-llvm | `67c0badcc046`, branch `vendor/lean-nano-llvm-fork` of this repository | LLVM IR parser and semantics; port of [arco-compilers/lean-nano-llvm](https://github.com/arco-compilers/lean-nano-llvm) `ae86a936` from Lean v4.28 to v4.36, plus the work-item intrinsics, the prefetch intrinsics and the AMDGPU raw buffer intrinsics (`docs/port.md`) |
 | rocjitsu | `e74d2436` | reference semantics that lean-rj-isa follows; not a build dependency |
 
-Lake fetches the dependencies with `git@github.com:` URLs, so the build machine needs SSH access
-to the private repositories.
+Lake uses `git@github.com:` URLs. To build the public dependencies without SSH credentials,
+use a command-scoped HTTPS rewrite.
+
+```sh
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.https://github.com/.insteadOf \
+  GIT_CONFIG_VALUE_0=git@github.com: lake build
+```
 
 These tools are trusted components or used only to make fixtures and run differential tests:
 * the pinned `llvm-mc` (`scripts/llvm-mc.pin`) for `rjtv --asm` (trusted, recorded in
@@ -377,6 +405,7 @@ These tools are trusted components or used only to make fixtures and run differe
 ## Tests and CI
 
 ```sh
+python3 -I scripts/test_verify_amdgpu.py  # requires the built lean-rj-arith dependency
 lake exe tvlint                 # lint every theorem of the library
 bash scripts/test_rjtv.sh       # rjtv: VERIFIED, INVALID INPUT and UNKNOWN cases, replay
 bash scripts/test_regress.sh    # rjdiff and code mutants: each mutant must not give VERIFIED
