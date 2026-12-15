@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT
 import RjLLVM.Timing.Check
+import RjLLVM.Timing.VecCheck
 
 /-!
 # The timing checker on the fixtures and the wait mutants (plan §4 C4)
@@ -289,5 +290,103 @@ def t_vopd_no_loadwaitText : Array (BitVec 32) :=
   #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xBF850001#32, 0xF4104100#32, 0xF8000000#32, 0xF4102080#32, 0xF8000010#32, 0xBFC70000#32, 0xBF850001#32, 0xEE050006#32, 0x00010001#32, 0x00000000#32, 0xEE050002#32, 0x00010002#32, 0x00000000#32, 0xBF800000#32, 0xCF458083#32, 0x00010101#32, 0x04000203#32, 0xBF870091#32, 0xCF517103#32, 0x00040101#32, 0x01000202#32, 0x32020282#32, 0xBF870001#32, 0x3A020302#32, 0xEE068004#32, 0x00810000#32, 0x00000000#32, 0xBFB00000#32]
 
 theorem t_vopd_no_loadwait : timing t_vopd_no_loadwaitText = Verdict.reject 21 [{ rule := Rule.readPending, reg := some (Reg.v 1), against := some 14 }, { rule := Rule.readPending, reg := some (Reg.v 1), against := some 14 }, { rule := Rule.readPending, reg := some (Reg.v 2), against := some 17 }] := by kernel_rfl
+
+/-! ## The vector classes: the ordered checker `vtiming` (`RjLLVM.Timing.VecCheck`)
+
+The kernel bodies of `scripts/test_timing.sh` (`vbody`), assembled with the pinned `llvm-mc` and
+read from the function's offset 0: word offsets are from the kernel entry (address = 4 * offset).
+Sub-dword loads, `s_wait_loadcnt` with a non-zero threshold (in-order LOADcnt completion) and two
+stores of one in-order class are accepted; the mutants are rejected where the scoreboard fails.
+-/
+
+/-- `t_max_i16_v_test_imax_sge_v3i16` (llvm/llvm-project#252830, O3-sdag, base): two `global_load_u16`, two `global_load_b32`, `s_wait_loadcnt 0x3`/`0x2`/`0x0`, `v_cvt_u32_u16_e32 vD, vS.l`, `v_pk_max_i16`, `global_store_b32` then `global_store_b16`. -/
+def v_max_baseText : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xBF850001#32, 0xF4104100#32, 0xF8000000#32, 0xF4102080#32, 0xF8000010#32, 0x30000083#32, 0xBFC70000#32, 0xBF850003#32, 0xEE048006#32, 0x00000001#32, 0x00000400#32, 0xEE048002#32, 0x00000002#32, 0x00000400#32, 0xEE050006#32, 0x00000003#32, 0x00000000#32, 0xEE050002#32, 0x00000004#32, 0x00000000#32, 0xBFC00003#32, 0x7E02D701#32, 0xBFC00002#32, 0x7E04D702#32, 0xBFC00000#32, 0xCC074003#32, 0x1A020903#32, 0xBF870002#32, 0xCC074001#32, 0x1A020501#32, 0xBF850001#32, 0xEE068004#32, 0x01800000#32, 0x00000000#32, 0xEE064004#32, 0x00800000#32, 0x00000400#32, 0xBFB00000#32]
+
+theorem v_max_base : vtiming v_max_baseText = Verdict.ok := by kernel_rfl
+
+theorem v_max_base_safe : ∃ ks, vDecodeText v_max_baseText = .ok ks ∧ vCheckOk (ks.map (·.2)) = true ∧
+    VScoreboardSafe (ks.map (·.2)) :=
+  vtiming_sound (by simp [vtimingOk, v_max_base])
+
+/-- `t_max_i16_v_test_imax_sge_v3i16` (head): `s_wait_loadcnt 0x2` before the first `v_pk_max_i16`, `global_store_b16` then `global_store_b32`. -/
+def v_max_headText : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xBF850001#32, 0xF4104100#32, 0xF8000000#32, 0xF4102080#32, 0xF8000010#32, 0x30000083#32, 0xBFC70000#32, 0xBF850003#32, 0xEE048006#32, 0x00000001#32, 0x00000400#32, 0xEE048002#32, 0x00000002#32, 0x00000400#32, 0xEE050002#32, 0x00000003#32, 0x00000000#32, 0xEE050006#32, 0x00000004#32, 0x00000000#32, 0xBFC00002#32, 0xCC074001#32, 0x1A020501#32, 0xBFC00000#32, 0xCC074002#32, 0x1A020704#32, 0xBF850001#32, 0xEE064004#32, 0x00800000#32, 0x00000400#32, 0xEE068004#32, 0x01000000#32, 0x00000000#32, 0xBFB00000#32]
+
+theorem v_max_head : vtiming v_max_headText = Verdict.ok := by kernel_rfl
+
+theorem v_max_head_safe : ∃ ks, vDecodeText v_max_headText = .ok ks ∧ vCheckOk (ks.map (·.2)) = true ∧
+    VScoreboardSafe (ks.map (·.2)) :=
+  vtiming_sound (by simp [vtimingOk, v_max_head])
+
+/-- `t_cvt_f32_ubyte_load_v7i8_to_v7f32` (O3-sdag, base): `global_load_u16`, `global_load_u8`, `global_load_b32`, `s_wait_loadcnt 0x2`/`0x1`/`0x0`, `v_cvt_f32_ubyte0..3`, `global_store_b128` then `global_store_b96`. -/
+def v_cvt_baseText : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xF4104000#32, 0xF8000000#32, 0xCA220080#32, 0x08060083#32, 0xBFC70000#32, 0xBF850002#32, 0xEE048002#32, 0x00000000#32, 0x00000407#32, 0xEE040002#32, 0x00000001#32, 0x00000607#32, 0xEE050002#32, 0x00000004#32, 0x00000007#32, 0xBFC00002#32, 0x7E12D700#32, 0xBFC00001#32, 0x7E0C2301#32, 0xBFC00000#32, 0x7E062904#32, 0x7E042704#32, 0x7E022504#32, 0x7E002304#32, 0x7E0A2509#32, 0x7E082309#32, 0xBF850001#32, 0xEE074000#32, 0x00000000#32, 0x00000008#32, 0xEE070000#32, 0x02000000#32, 0x00001008#32, 0xBFB00000#32]
+
+theorem v_cvt_base : vtiming v_cvt_baseText = Verdict.ok := by kernel_rfl
+
+theorem v_cvt_base_safe : ∃ ks, vDecodeText v_cvt_baseText = .ok ks ∧ vCheckOk (ks.map (·.2)) = true ∧
+    VScoreboardSafe (ks.map (·.2)) :=
+  vtiming_sound (by simp [vtimingOk, v_cvt_base])
+
+/-- `t_cvt_f32_ubyte_load_v7i8_to_v7f32` (head): the loads in another order, `global_store_b96` then `global_store_b128`. -/
+def v_cvt_headText : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xF4104000#32, 0xF8000000#32, 0xCF448083#32, 0x00000080#32, 0x09000007#32, 0xBFC70000#32, 0xBF850002#32, 0xEE040002#32, 0x00000000#32, 0x00000607#32, 0xEE050002#32, 0x00000008#32, 0x00000007#32, 0xEE048002#32, 0x00000004#32, 0x00000407#32, 0xBFC00002#32, 0x7E0C2300#32, 0xBFC00001#32, 0x7E062908#32, 0xBFC00000#32, 0x7E0A2504#32, 0x7E082304#32, 0x7E042708#32, 0x7E022508#32, 0x7E002308#32, 0xBF850001#32, 0xEE070000#32, 0x02000000#32, 0x00001009#32, 0xEE074000#32, 0x00000000#32, 0x00000009#32, 0xBFB00000#32]
+
+theorem v_cvt_head : vtiming v_cvt_headText = Verdict.ok := by kernel_rfl
+
+theorem v_cvt_head_safe : ∃ ks, vDecodeText v_cvt_headText = .ok ks ∧ vCheckOk (ks.map (·.2)) = true ∧
+    VScoreboardSafe (ks.map (·.2)) :=
+  vtiming_sound (by simp [vtimingOk, v_cvt_head])
+
+/-- The adapted cvt kernel (base): the store address `v8 = v0 << 5`. -/
+def v_cvta_baseText : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xF4104000#32, 0xF8000000#32, 0xCF451083#32, 0x00000085#32, 0x08000007#32, 0xBFC70000#32, 0xBF850002#32, 0xEE048002#32, 0x00000001#32, 0x00000407#32, 0xEE040002#32, 0x00000002#32, 0x00000607#32, 0xEE050002#32, 0x00000004#32, 0x00000007#32, 0xBFC00002#32, 0x7E12D701#32, 0xBFC00001#32, 0x7E0C2302#32, 0xBFC00000#32, 0x7E062904#32, 0x7E042704#32, 0x7E022504#32, 0x7E002304#32, 0x7E0A2509#32, 0x7E082309#32, 0xBF850001#32, 0xEE074000#32, 0x00000000#32, 0x00000008#32, 0xEE070000#32, 0x02000000#32, 0x00001008#32, 0xBFB00000#32]
+
+theorem v_cvta_base : vtiming v_cvta_baseText = Verdict.ok := by kernel_rfl
+
+theorem v_cvta_base_safe : ∃ ks, vDecodeText v_cvta_baseText = .ok ks ∧ vCheckOk (ks.map (·.2)) = true ∧
+    VScoreboardSafe (ks.map (·.2)) :=
+  vtiming_sound (by simp [vtimingOk, v_cvta_base])
+
+/-- The adapted cvt kernel (head). -/
+def v_cvta_headText : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xF4104000#32, 0xF8000000#32, 0xCF451083#32, 0x00000085#32, 0x0A000007#32, 0xBFC70000#32, 0xBF850002#32, 0xEE040002#32, 0x00000004#32, 0x00000607#32, 0xEE050002#32, 0x00000008#32, 0x00000007#32, 0xEE048002#32, 0x00000009#32, 0x00000407#32, 0xBFC00002#32, 0x7E0C2304#32, 0xBFC00001#32, 0x7E062908#32, 0xBFC00000#32, 0x7E0A2509#32, 0x7E082309#32, 0x7E042708#32, 0x7E022508#32, 0x7E002308#32, 0xBF850001#32, 0xEE070000#32, 0x02000000#32, 0x0000100A#32, 0xEE074000#32, 0x00000000#32, 0x0000000A#32, 0xBFB00000#32]
+
+theorem v_cvta_head : vtiming v_cvta_headText = Verdict.ok := by kernel_rfl
+
+theorem v_cvta_head_safe : ∃ ks, vDecodeText v_cvta_headText = .ok ks ∧ vCheckOk (ks.map (·.2)) = true ∧
+    VScoreboardSafe (ks.map (·.2)) :=
+  vtiming_sound (by simp [vtimingOk, v_cvta_head])
+
+/-- `v_max_base` with `s_wait_loadcnt 0x3` replaced by `s_nop 0`: `v_cvt_u32_u16_e32 v1, v1.l` (0x70) reads and writes `v1` of the first `global_load_u16` (0x3c). -/
+def t_vmax_nowaitText : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xBF850001#32, 0xF4104100#32, 0xF8000000#32, 0xF4102080#32, 0xF8000010#32, 0x30000083#32, 0xBFC70000#32, 0xBF850003#32, 0xEE048006#32, 0x00000001#32, 0x00000400#32, 0xEE048002#32, 0x00000002#32, 0x00000400#32, 0xEE050006#32, 0x00000003#32, 0x00000000#32, 0xEE050002#32, 0x00000004#32, 0x00000000#32, 0xBF800000#32, 0x7E02D701#32, 0xBFC00002#32, 0x7E04D702#32, 0xBFC00000#32, 0xCC074003#32, 0x1A020903#32, 0xBF870002#32, 0xCC074001#32, 0x1A020501#32, 0xBF850001#32, 0xEE068004#32, 0x01800000#32, 0x00000000#32, 0xEE064004#32, 0x00800000#32, 0x00000400#32, 0xBFB00000#32]
+
+theorem t_vmax_nowait : vtiming t_vmax_nowaitText = Verdict.reject 28 [{ rule := Rule.readPending, reg := some (Reg.v 1), against := some 15 }, { rule := Rule.writePending, reg := some (Reg.v 1), against := some 15 }] := by kernel_rfl
+
+/-- `v_max_base` with `s_wait_loadcnt 0x2` replaced by `s_wait_loadcnt 0x3`: three loads may be outstanding, so `v_cvt_u32_u16_e32 v2, v2.l` (0x78) reads `v2` of the second `global_load_u16` (0x48). -/
+def t_vmax_wait_highText : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xBF850001#32, 0xF4104100#32, 0xF8000000#32, 0xF4102080#32, 0xF8000010#32, 0x30000083#32, 0xBFC70000#32, 0xBF850003#32, 0xEE048006#32, 0x00000001#32, 0x00000400#32, 0xEE048002#32, 0x00000002#32, 0x00000400#32, 0xEE050006#32, 0x00000003#32, 0x00000000#32, 0xEE050002#32, 0x00000004#32, 0x00000000#32, 0xBFC00003#32, 0x7E02D701#32, 0xBFC00003#32, 0x7E04D702#32, 0xBFC00000#32, 0xCC074003#32, 0x1A020903#32, 0xBF870002#32, 0xCC074001#32, 0x1A020501#32, 0xBF850001#32, 0xEE068004#32, 0x01800000#32, 0x00000000#32, 0xEE064004#32, 0x00800000#32, 0x00000400#32, 0xBFB00000#32]
+
+theorem t_vmax_wait_high : vtiming t_vmax_wait_highText = Verdict.reject 30 [{ rule := Rule.readPending, reg := some (Reg.v 2), against := some 18 }, { rule := Rule.writePending, reg := some (Reg.v 2), against := some 18 }] := by kernel_rfl
+
+/-- `v_cvt_base` with `s_wait_loadcnt 0x2` replaced by `s_nop 0`: `v_cvt_u32_u16_e32 v9, v0.l` (0x5c) reads `v0` of `global_load_u16` (0x34). -/
+def t_vcvt_nowaitText : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xF4104000#32, 0xF8000000#32, 0xCA220080#32, 0x08060083#32, 0xBFC70000#32, 0xBF850002#32, 0xEE048002#32, 0x00000000#32, 0x00000407#32, 0xEE040002#32, 0x00000001#32, 0x00000607#32, 0xEE050002#32, 0x00000004#32, 0x00000007#32, 0xBF800000#32, 0x7E12D700#32, 0xBFC00001#32, 0x7E0C2301#32, 0xBFC00000#32, 0x7E062904#32, 0x7E042704#32, 0x7E022504#32, 0x7E002304#32, 0x7E0A2509#32, 0x7E082309#32, 0xBF850001#32, 0xEE074000#32, 0x00000000#32, 0x00000008#32, 0xEE070000#32, 0x02000000#32, 0x00001008#32, 0xBFB00000#32]
+
+theorem t_vcvt_nowait : vtiming t_vcvt_nowaitText = Verdict.reject 23 [{ rule := Rule.readPending, reg := some (Reg.v 0), against := some 13 }] := by kernel_rfl
+
+/-- `v_cvt_base` with `s_wait_loadcnt 0x1` replaced by `s_wait_loadcnt 0x2`: `v_cvt_f32_ubyte0_e32 v6, v1` (0x64) reads `v1` of `global_load_u8` (0x40). -/
+def t_vcvt_wait_highText : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xF4104000#32, 0xF8000000#32, 0xCA220080#32, 0x08060083#32, 0xBFC70000#32, 0xBF850002#32, 0xEE048002#32, 0x00000000#32, 0x00000407#32, 0xEE040002#32, 0x00000001#32, 0x00000607#32, 0xEE050002#32, 0x00000004#32, 0x00000007#32, 0xBFC00002#32, 0x7E12D700#32, 0xBFC00002#32, 0x7E0C2301#32, 0xBFC00000#32, 0x7E062904#32, 0x7E042704#32, 0x7E022504#32, 0x7E002304#32, 0x7E0A2509#32, 0x7E082309#32, 0xBF850001#32, 0xEE074000#32, 0x00000000#32, 0x00000008#32, 0xEE070000#32, 0x02000000#32, 0x00001008#32, 0xBFB00000#32]
+
+theorem t_vcvt_wait_high : vtiming t_vcvt_wait_highText = Verdict.reject 25 [{ rule := Rule.readPending, reg := some (Reg.v 1), against := some 16 }] := by kernel_rfl
+
+/-- `v_cvt_base` with `v_cvt_f32_ubyte0_e32 v0, v4` moved after `global_store_b128 v8, v[0:3], s[0:1]` (0x84): it writes `v0` (0x90), a data VGPR the store may not have captured. -/
+def t_vcvt_store_srcText : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xF4104000#32, 0xF8000000#32, 0xCA220080#32, 0x08060083#32, 0xBFC70000#32, 0xBF850002#32, 0xEE048002#32, 0x00000000#32, 0x00000407#32, 0xEE040002#32, 0x00000001#32, 0x00000607#32, 0xEE050002#32, 0x00000004#32, 0x00000007#32, 0xBFC00002#32, 0x7E12D700#32, 0xBFC00001#32, 0x7E0C2301#32, 0xBFC00000#32, 0x7E062904#32, 0x7E042704#32, 0x7E022504#32, 0x7E0A2509#32, 0x7E082309#32, 0xBF850001#32, 0xEE074000#32, 0x00000000#32, 0x00000008#32, 0x7E002304#32, 0xEE070000#32, 0x02000000#32, 0x00001008#32, 0xBFB00000#32]
+
+theorem t_vcvt_store_src : vtiming t_vcvt_store_srcText = Verdict.reject 36 [{ rule := Rule.overwriteUncaptured, reg := some (Reg.v 0), against := some 33 }] := by kernel_rfl
 
 end RjLLVMTest.Timing
