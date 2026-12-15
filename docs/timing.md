@@ -117,7 +117,17 @@ body (§7.5; `isaCovered`, `isaAssumptions`, `isa_assumptions_split`, `EWChecked
 
 ## 3. The per-opcode timing table (C1.1)
 
-`tableVersion = "timing-table-5 (lean-rj-isa e9aa4820db64, rocjitsu e74d2436, LLVM dad0d102e174)"`.
+`tableVersion = "timing-table-6 (lean-rj-isa e9aa4820db64, rocjitsu e74d2436, LLVM dad0d102e174)"`.
+Version 6 adds one row to version 5: class 0, the VOPD instruction (`v_dual_*`, VOPD with a
+literal or VOPD3; `valuRow 0`). It reads the sources of both halves and EXEC, writes the
+destinations of both halves (`vDX`, `vDY`) on the EXEC lanes in the issue step, has no counter
+and no memory. Evidence: the class's form in lean-rj-isa `RjIsa/Exec/Families/Cdna5/Vopd.lean:41-52`
+(`Vopd::execute_impl`), `dualPair`/`pair` in `RjIsa/Glue/Cdna5/Vopd.lean` (both slots read their
+sources before either commits), `wVopd` in `RjIsa/Logic/Cdna5/Auto/Vopd.lean:400-410`. The register
+summary of a VOPD pair (`TI.rd`, `TI.wr` of `TI.vbin (.dual ..)`) is EXEC, the four sources and
+the two destinations. The fixtures `vopd_i32`, `vopd_bitop_i32_gisel`, `vopd_lit_i32` and
+`pfst_add_i32` pass; the mutant `t_vopd_no_loadwait` (`s_wait_loadcnt 0` removed before the first
+pair) is rejected at the pair (`RjLLVMTest/Timing.lean`, `scripts/test_timing.sh`).
 Version 3 changed no row; it recorded the new lean-rj-isa pin and the new fields of
 `EWCheckedAsync` (§7.5), which the certificate's `ModelVersion.timingTable` names. Two separate
 tables had the name version 4 (one with the `v_bitop3_b32` row, one with the SALU rows); version 5

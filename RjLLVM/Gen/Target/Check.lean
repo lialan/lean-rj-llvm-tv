@@ -113,20 +113,22 @@ theorem resolveSrcScalarP_inline {ev : Nat} (h1 : 128 ≤ ev) (h2 : ev ≤ 208) 
   · rename_i h; simp only [Bool.and_eq_true] at h; have := of_decide_eq_true h.2; omega
   · rfl
 
-/-- A constant source operand: an inline integer (encodings 128-208) of type `src` or `ssrc`,
-or a 32-bit literal (`simm32`); `v` is its value. -/
+/-- A constant source operand: an inline integer (encodings 128-208) of type `src`, `ssrc` or
+`srcSimple` (the VOPD3 sources), or a 32-bit literal (`simm32`); `v` is its value. -/
 def constB (o : Operand.Cdna5.Opnd) (v : BitVec 32) : Bool :=
   o.readsValue && o.size == 32 && o.lit64 == none &&
-    (((o.type == .src || o.type == .ssrc) && decide (128 ≤ o.ev) && decide (o.ev ≤ 208) &&
+    (((o.type == .src || o.type == .ssrc || o.type == .srcSimple) && decide (128 ≤ o.ev) &&
+        decide (o.ev ≤ 208) &&
         RjIsa.Operand.inlineInt32 o.ev == v) ||
       (o.type == .simm32 && BitVec.ofNat 32 o.ev == v))
 
 theorem constB_cases {o : Operand.Cdna5.Opnd} {v : BitVec 32} (h : constB o v = true) :
     o.readsValue = true ∧ o.size = 32 ∧ o.lit64 = none ∧
-      (((o.type = .src ∨ o.type = .ssrc) ∧ 128 ≤ o.ev ∧ o.ev ≤ 208 ∧
+      (((o.type = .src ∨ o.type = .ssrc ∨ o.type = .srcSimple) ∧ 128 ≤ o.ev ∧ o.ev ≤ 208 ∧
         RjIsa.Operand.inlineInt32 o.ev = v) ∨
        (o.type = .simm32 ∧ BitVec.ofNat 32 o.ev = v)) := by
-  simp only [constB, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at h
+  simp only [constB, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq,
+    or_assoc] at h
   obtain ⟨⟨⟨hr, hs⟩, hl⟩, h⟩ := h
   refine ⟨hr, hs, hl, ?_⟩
   rcases h with ⟨⟨⟨ht, h1⟩, h2⟩, hv⟩ | ⟨ht, hv⟩
@@ -142,11 +144,11 @@ theorem readLane32P_const {o : Operand.Cdna5.Opnd} {v : BitVec 32} (h : constB o
   have hpd : Operand.Cdna5.packedDst o = none := by simp [Operand.Cdna5.packedDst, hs]
   rcases h with ⟨ht, h1, h2, hv⟩ | ⟨ht, hv⟩
   · have hst : Operand.Cdna5.staticVgprOffset o.type o.ev = none := by
-      rcases ht with ht | ht <;>
+      rcases ht with ht | ht | ht <;>
         simp [Operand.Cdna5.staticVgprOffset, ht, Operand.Cdna5.OprType.isVgprOnly,
           Operand.Cdna5.OprType.isImmediate] <;> omega
     have him : o.type.isImmediate = false := by
-      rcases ht with ht | ht <;> simp [ht, Operand.Cdna5.OprType.isImmediate]
+      rcases ht with ht | ht | ht <;> simp [ht, Operand.Cdna5.OprType.isImmediate]
     simp [Operand.Cdna5.readLane32P, Operand.Cdna5.simdVgprBaseP,
       Operand.Cdna5.resolvedVgprOffsetExecP, Operand.Cdna5.readLaneExecP,
       Operand.Cdna5.resolvedVgprOffsetP, hr, hps, hpd, hst, him, hs,
@@ -168,11 +170,11 @@ theorem readScalar32P_const {o : Operand.Cdna5.Opnd} {v : BitVec 32} (h : constB
   have hpd : Operand.Cdna5.packedDst o = none := by simp [Operand.Cdna5.packedDst, hs]
   rcases h with ⟨ht, h1, h2, hv⟩ | ⟨ht, hv⟩
   · have hst : Operand.Cdna5.staticVgprOffset o.type o.ev = none := by
-      rcases ht with ht | ht <;>
+      rcases ht with ht | ht | ht <;>
         simp [Operand.Cdna5.staticVgprOffset, ht, Operand.Cdna5.OprType.isVgprOnly,
           Operand.Cdna5.OprType.isImmediate] <;> omega
     have him : o.type.isImmediate = false := by
-      rcases ht with ht | ht <;> simp [ht, Operand.Cdna5.OprType.isImmediate]
+      rcases ht with ht | ht | ht <;> simp [ht, Operand.Cdna5.OprType.isImmediate]
     unfold Operand.Cdna5.readScalar32P
     split <;> simp [Operand.Cdna5.simdVgprBaseP,
       Operand.Cdna5.resolvedVgprOffsetExecP, Operand.Cdna5.readScalarExecP,
@@ -450,6 +452,83 @@ theorem vtern_form (op : VTern) : Table.forms5 op.cls = (vintSpec? op.cls).map s
 theorem vtern_mirror (op : VTern) :
     (vintSpec? op.cls).bind (fun s => ternM s.shape) = some op.m := by
   cases op <;> kernel_rfl
+
+/-! ## VOPD: `v_dual_*`
+
+A VOPD instruction (class 0) runs `Glue.Cdna5.Vopd.pair` on its words (`vopd_form`). The checks:
+the decode, `PlainAlu`, the decode-time operand check `invalidOperands` false, and for each slot
+its opcode, a 32-bit destination VGPR, its sources, and for BITOP2 the truth table
+(`dslotB`). `Dual.instOk_dual` gives the writes `Dual.wDual`: both slots read their sources on the
+state before the pair. -/
+
+/-- The form of class 0: `Vopd::execute_impl` (`Glue.Cdna5.Vopd.pair`) on the words. -/
+theorem vopd_form : Table.forms5 0 = RjIsa.Exec.Families.Cdna5.Vopd.table 0 := by kernel_rfl
+
+theorem bitop2_mask (t : BitVec 8) : t.setWidth 64 &&& ~~~RjArith.Int.bitop3TableMask = 0 := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_setWidth, BitVec.getLsbD_not,
+    RjArith.Int.bitop3TableMask]
+  by_cases h8 : i < 8
+  · have key : ∀ i < 8, (255#64).getLsbD i = true := by decide
+    simp [key i h8]
+  · simp [BitVec.getLsbD_of_ge t i (by omega)]
+
+/-- The decoded checks of one VOPD slot `x` as the operation `o` into `vD` from `a`, `c`: the
+opcode, a 32-bit slot, the destination VGPR, the sources (a move reads no `src1`: `c` is
+`.const 0`), and for BITOP2 the truth table `src2_imm`. -/
+def dslotB (x : RjIsa.Exec.Cdna5.Vopd.Slot) (o : DOp) (D : Nat) (a c : SrcK) : Bool :=
+  x.op == o.code && !x.wide && vgprOf? x.dst == some D && srcB x.src0 a &&
+    match o with
+    | .mov => c == .const 0
+    | .bitop2 t => BitVec.ofNat 64 x.imm == t.setWidth 64 && srcB x.src1 c
+    | _ => srcB x.src1 c
+
+theorem dslotB_sound {x : RjIsa.Exec.Cdna5.Vopd.Slot} {o : DOp} {D : Nat} {a c : SrcK}
+    (h : dslotB x o D a c = true) : Dual.SlotOkR x D o.F a c := by
+  unfold dslotB at h
+  simp only [Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true, beq_iff_eq] at h
+  obtain ⟨⟨⟨⟨hop, hw⟩, hd⟩, ha⟩, hc⟩ := h
+  have ha' := srcB_sound ha
+  cases o with
+  | mov =>
+    simp only [beq_iff_eq] at hc
+    subst hc
+    exact Dual.slotOkR_mov hop hw hd ha'
+  | add => exact Dual.slotOkR_int (Dual.runSlotR_add · · hop) mirrorD_add hw hd ha' (srcB_sound hc)
+  | sub => exact Dual.slotOkR_int (Dual.runSlotR_sub · · hop) mirrorD_sub hw hd ha' (srcB_sound hc)
+  | lshlrev =>
+    exact Dual.slotOkR_int (Dual.runSlotR_lshlrev · · hop) mirrorD_lshlrev hw hd ha' (srcB_sound hc)
+  | lshrrev =>
+    exact Dual.slotOkR_int (Dual.runSlotR_lshrrev · · hop) mirrorD_lshrrev hw hd ha' (srcB_sound hc)
+  | ashrrev =>
+    exact Dual.slotOkR_int (Dual.runSlotR_ashrrev · · hop) mirrorD_ashrrev hw hd ha' (srcB_sound hc)
+  | maxI => exact Dual.slotOkR_int (Dual.runSlotR_max · · hop) mirrorD_max hw hd ha' (srcB_sound hc)
+  | minI => exact Dual.slotOkR_int (Dual.runSlotR_min · · hop) mirrorD_min hw hd ha' (srcB_sound hc)
+  | bitop2 t =>
+    simp only [Bool.and_eq_true, beq_iff_eq] at hc
+    exact Dual.slotOkR_int (fun e st => by rw [Dual.runSlotR_bitop2 e st hop, hc.1])
+      (mirrorD_bitop2 _ (bitop2_mask t) (VTern.bitop3_mods t) (VTern.bitop3_hi t)) hw hd ha'
+      (srcB_sound hc.2)
+
+/-- A VOPD instruction (`n` words at word `k`): slot X `x` into `vDX` from `aX`, `cX`, slot Y
+`y` into `vDY` from `aY`, `cY`. -/
+def vdualB (code : Array (BitVec 32)) (k : Nat) (x y : DOp) (n DX DY : Nat) (aX cX aY cY : SrcK) :
+    Bool :=
+  let d := dOf 0 code k n
+  baseB code k d n && PlainAlu 0 && !Glue.Cdna5.Vopd.invalidOperands d.words &&
+    dslotB (Glue.Cdna5.Vopd.slots d.words).1 x DX aX cX &&
+    dslotB (Glue.Cdna5.Vopd.slots d.words).2 y DY aY cY
+
+theorem vdualB_sound {code : Array (BitVec 32)} {k : Nat} {x y : DOp} {n DX DY : Nat}
+    {aX cX aY cY : SrcK} (h : vdualB code k x y n DX DY aX cX aY cY = true) (b : BitVec 64) :
+    InstOk b code k n (Dual.wDual DX x.F aX cX DY y.F aY cY) := by
+  unfold vdualB at h
+  simp only [Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true] at h
+  obtain ⟨⟨⟨⟨hb, hp⟩, hinv⟩, hx⟩, hy⟩ := h
+  have B := baseB_sound hb
+  exact Dual.instOk_dual (d := dOf 0 code k n) hp B.hk B.hs B.dec B.hsz vopd_form rfl rfl rfl hinv
+    (dslotB_sound hx) (dslotB_sound hy)
 
 /-! ## Waits and instructions without writes
 
@@ -852,6 +931,7 @@ def tiB (code : Array (BitVec 32)) (k : Nat) : TI → Bool
   | .vbin (.bin op) n D a c => vbinB code k op.cls n D a c
   | .vbin (.un op) n D a _ => vunB code k op.cls n D a
   | .vbin (.s op) n D a c => saluB code k op n D a c
+  | .vbin (.dual x y DY aY cY) n D a c => vdualB code k x y n D DY a c aY cY
   | .vtern op n D a c e => vternB code k op.cls op.mv n D a c e
   | .lload n D S V => lloadB code k n D S V
   | .lstore n S V R => lstoreB code k n S V R
@@ -899,6 +979,7 @@ theorem tiB_sound {code : Array (BitVec 32)} {k : Nat} {i : TI} (h : tiB code k 
     | bin op => exact (vbinB_sound op.mirror (vbin_form op) (vbin_mirror op) h b).w
     | un op => exact (vunB_sound op.mirror (vun_form op) (vun_mirror op) h b).w
     | s op => exact saluB_sound h b
+    | dual x y DY aY cY => exact (vdualB_sound h b).w
   | vtern op n D a c e => exact (vternB_sound op.mirror (vtern_form op) (vtern_mirror op) h b).w
   | lload => exact lloadB_sound h b
   | lstore => exact lstoreB_sound h b

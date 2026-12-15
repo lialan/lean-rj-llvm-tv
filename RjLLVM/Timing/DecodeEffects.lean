@@ -108,6 +108,7 @@ def _root_.RjLLVM.Gen.Target.TI.rd : TI → List Reg
   | .vbin (.un _) _ _ a _ => .exec :: srcRegs a
   | .vbin (.s _) _ _ a c => srcRegs a ++ srcRegs c
   | .vbin (.bin _) _ _ a c => .exec :: (srcRegs a ++ srcRegs c)
+  | .vbin (.dual _ _ _ aY cY) _ _ a c => .exec :: (srcRegs a ++ srcRegs c ++ srcRegs aY ++ srcRegs cY)
   | .vtern _ _ _ a c e => .exec :: (srcRegs a ++ srcRegs c ++ srcRegs e)
   | .lload _ _ S V => [.exec, .s S, .s (S + 1), .v V]
   | .lstore _ S V R => [.exec, .s S, .s (S + 1), .v V, .v R]
@@ -122,6 +123,7 @@ def _root_.RjLLVM.Gen.Target.TI.wr : TI → List Reg
   | .vbin (.un _) _ D _ _ => [.v D]
   | .vbin (.s op) _ D _ _ => .s D :: (if op.sh.hasScc then [.scc] else [])
   | .vbin (.bin _) _ D _ _ => [.v D]
+  | .vbin (.dual _ _ DY _ _) _ D _ _ => [.v D, .v DY]
   | .vtern _ _ D _ _ _ => [.v D]
   | .lload _ D _ _ => [.v D]
   | .bload _ D _ _ _ => [.v D]
@@ -236,6 +238,13 @@ theorem _root_.RjLLVM.Gen.Target.TI.ws_sub (i : TI) (s : WaveState cfg) (M : Byt
     | bin op =>
       obtain ⟨l, -, -, he⟩ := mem_writeSet_vWrites h
       exact ⟨.v D, by simp [TI.wr], l, Operand.Loc.cell.inj he⟩
+    | dual x y DY aY cY =>
+      simp only [TI.ws, VOp.W, Dual.wDual, wBinary, writeSet_append, List.mem_append] at h
+      rcases h with h | h
+      · obtain ⟨l, -, -, he⟩ := mem_writeSet_vWrites h
+        exact ⟨.v D, by simp [TI.wr], l, Operand.Loc.cell.inj he⟩
+      · obtain ⟨l, -, -, he⟩ := mem_writeSet_vWrites h
+        exact ⟨.v DY, by simp [TI.wr], l, Operand.Loc.cell.inj he⟩
   | vtern op n D a c e =>
     obtain ⟨l, -, -, he⟩ := mem_writeSet_vWrites h
     exact ⟨.v D, by simp [TI.wr], l, Operand.Loc.cell.inj he⟩
@@ -384,6 +393,16 @@ theorem _root_.RjLLVM.Gen.Target.TI.ws_dep (i : TI) {s s' : WaveState cfg} {M M'
       funext l
       rw [srcV_congr (fun r h => hr r (by simp [TI.rd, h])) l,
         srcV_congr (fun r h => hr r (by simp [TI.rd, h])) l]
+    | dual x y DY aY cY =>
+      have he : Reg.exec.Agree s s' := hr _ (by simp [TI.rd])
+      simp only [TI.ws, VOp.W, Dual.wDual, wBinary, execOf_congr he]
+      congr 2
+      · funext l
+        rw [srcV_congr (fun r h => hr r (by simp [TI.rd, h])) l,
+          srcV_congr (fun r h => hr r (by simp [TI.rd, h])) l]
+      · funext l
+        rw [srcV_congr (fun r h => hr r (by simp [TI.rd, h])) l,
+          srcV_congr (fun r h => hr r (by simp [TI.rd, h])) l]
   | vtern op n D a c e =>
     have he : Reg.exec.Agree s s' := hr _ (by simp [TI.rd])
     simp only [TI.ws, wTernary, execOf_congr he]

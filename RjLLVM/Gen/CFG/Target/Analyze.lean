@@ -17,7 +17,8 @@ the environment of lane `l`:
   lane mask, as the condition of the lane's bit; `vcc`: the same for VCC_LO;
 * `vg`: each VGPR's lane value as a `CExpr` (`unk` where no instruction wrote it). A VALU write
   or a per-lane load into `v[D]` under the condition `g` gives `ite g new old`
-  (`CState.setV`), since the lanes outside EXEC keep their values;
+  (`CState.setV`), since the lanes outside EXEC keep their values; a VOPD pair computes both
+  slots' values from the state before it, then sets X's destination and Y's;
 * the scalar loads, the per-lane loads and the store as in `RjLLVM.Gen.Target.Analyze`. The store
   needs EXEC to hold every lane (`taut`) and the stored value defined on every lane (`defOn`).
 
@@ -366,6 +367,15 @@ def CState.stepTI (ps : List Param) (A : CState) : TI → Option CState
                    sm := fun j => if j = D then none else A.sm j }
       | _, _ => none
     else none
+  | .vbin (.dual x y DY aY cY) _ DX aX cX =>
+    if DX < 1024 ∧ DY < 1024 then
+      match srcC ps A aX, srcC ps A cX, srcC ps A aY, srcC ps A cY with
+      | some a1, some c1, some a2, some c2 =>
+        match CExpr.map2 x.expr a1 c1, CExpr.map2 y.expr a2 c2 with
+        | some e1, some e2 => some ((A.setV DX e1).setV DY e2)
+        | _, _ => none
+      | _, _, _, _ => none
+    else none
   | .vtern op _ D a c e =>
     if D < 1024 then
       match srcC ps A a, srcC ps A c, srcC ps A e with
@@ -391,7 +401,7 @@ def CState.stepTI (ps : List Param) (A : CState) : TI → Option CState
 /-- The items a taken branch may skip: they write only the lanes of EXEC. -/
 def CI.inert : CI → Bool
   | .ti (.wait ..) | .ti (.nop ..) | .ti (.vmov ..) | .ti (.vbin (.bin _) ..)
-  | .ti (.vbin (.un _) ..) | .ti (.vtern ..) | .ti (.lload ..) => true
+  | .ti (.vbin (.un _) ..) | .ti (.vbin (.dual ..) ..) | .ti (.vtern ..) | .ti (.lload ..) => true
   | .xe _ (.cmpx ..) => true
   | .cnd .. => true
   | _ => false

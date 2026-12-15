@@ -434,6 +434,44 @@ theorem rel_vW {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {A : AState}
       rw [ite_eq_right (fun h => hr h.1.symm)]
       exact hR.vg r e' he l hl
 
+/-- The VALU writes of a VOPD pair: `F1` into `v[D1]` on the EXEC lanes, then `F2` into
+`v[D2]`; both values are functions of the wave before the pair. -/
+theorem rel_vW2 {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {A : AState}
+    {t : WaveState cfg} {Mt : Bytes} (hR : Rel ps M s0 A t Mt)
+    (hex : ∀ l < 32, (execOf s0).getLsbD l = true) {D1 D2 : Nat} (hD1 : D1 < 1024)
+    (hD2 : D2 < 1024) {F1 F2 : Nat → BitVec 32} {e1 e2 : LExpr}
+    (hF1 : ∀ l < 32, F1 l = e1.eval (tgtEnv ps M s0 l))
+    (hF2 : ∀ l < 32, F2 l = e2.eval (tgtEnv ps M s0 l)) (n : Nat) (g : Option WaitTarget) :
+    Rel ps M s0 ((A.setV D1 e1).setV D2 e2)
+      (postW t (RjIsa.Logic.Examples.Cdna5.vWrites D1 (execOf t) F1 (List.range 32) ++
+        RjIsa.Logic.Examples.Cdna5.vWrites D2 (execOf t) F2 (List.range 32)) n g) Mt := by
+  refine ⟨?_, fun j => ?_, fun r e' he l hl => ?_, hR.mem0, hR.mem1⟩
+  · rw [RjLLVM.Fill.execOf_postW' t n g
+      (plainW_append (plainW_vWrites_range hD1 _ _) (plainW_vWrites_range hD2 _ _)), hR.exec]
+  · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp), cellAfter_append,
+      cellAfter_vWrites_other _ _ _ (by simp), cellAfter_vWrites_other _ _ _ (by simp)]
+    exact hR.sg j
+  · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ (by simp) (by simp), cellAfter_append,
+      cellAfter_vWrites_range _ _ _ _ _ hD1, cellAfter_vWrites_range _ _ _ _ _ hD2, hR.exec]
+    simp only [AState.setV] at he
+    by_cases h2 : r = D2
+    · subst h2
+      simp only [ite_true, Option.some.injEq] at he
+      subst he
+      rw [ite_eq_left ⟨rfl, hl, hex l hl⟩]
+      exact hF2 l hl
+    · rw [ite_eq_right h2] at he
+      rw [ite_eq_right (fun h => h2 h.1.symm)]
+      by_cases h1 : r = D1
+      · subst h1
+        simp only [ite_true, Option.some.injEq] at he
+        subst he
+        rw [ite_eq_left ⟨rfl, hl, hex l hl⟩]
+        exact hF1 l hl
+      · rw [ite_eq_right h1] at he
+        rw [ite_eq_right (fun h => h1 h.1.symm)]
+        exact hR.vg r e' he l hl
+
 theorem cellAfter_loadW_vgpr (f : Bytes) (D : Nat) (A : BitVec 64) (r l : Nat) (v : BitVec 32) :
     ∀ cnt, cellAfter (.vgpr r l) (loadW f D cnt A) v = v
   | 0 => rfl
@@ -595,6 +633,16 @@ theorem step_le {ps : List Param} {i : TI} {A A' : AState} (h : A.step ps i = so
           exact le_setV _ _ _
         · cases h
       · cases h
+    | dual x y DY aY cY =>
+      simp only [AState.step] at h
+      split at h
+      · split at h
+        · split at h
+          · cases h
+            exact ⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩
+          · cases h
+        · cases h
+      · cases h
   | vtern op n D a c e =>
     simp only [AState.step] at h
     split at h
@@ -729,6 +777,22 @@ theorem step_sound {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {L : Layou
           dsimp only [TI.wave, TI.mem, VOp.W]
           refine ⟨trivial, rel_vW hR hex hD (fun l hl => ?_) n none⟩
           rw [VBin.eval_expr he, srcV_eval hR ha hl, srcV_eval hR hc hl]
+        · cases h
+      · cases h
+    | dual x y DY aY cY =>
+      simp only [AState.step] at h
+      split at h
+      · rename_i hD
+        split at h
+        · rename_i a1 c1 a2 c2 ha1 hc1 ha2 hc2
+          split at h
+          · rename_i e1 e2 he1 he2
+            cases h
+            dsimp only [TI.wave, TI.mem, VOp.W, Dual.wDual, wBinary]
+            refine ⟨trivial, rel_vW2 hR hex hD.1 hD.2 (fun l hl => ?_) (fun l hl => ?_) n none⟩
+            · rw [DOp.eval_expr he1, srcV_eval hR ha1 hl, srcV_eval hR hc1 hl]
+            · rw [DOp.eval_expr he2, srcV_eval hR ha2 hl, srcV_eval hR hc2 hl]
+          · cases h
         · cases h
       · cases h
   | vtern op n D a c e =>

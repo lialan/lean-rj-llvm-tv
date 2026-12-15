@@ -9,6 +9,7 @@ import RjIsa.Logic.Cdna5.Auto.Closer
 import RjIsa.Logic.Cdna5.Auto.Vint
 import RjIsa.Logic.Cdna5.Auto.SaluLanes
 import RjLLVM.Gen.Target.SaluFacts
+import RjLLVM.Gen.Target.Vopd
 
 /-!
 # Elementwise kernels, target side: the body as a program
@@ -40,6 +41,7 @@ The supported instructions:
 | `vbin (.bin _)` | `_e32` and `_e64` of `v_xor/and/or_b32`, `v_add/sub/subrev_nc_u32`, `v_lshlrev/lshrrev_b32`, `v_ashrrev_i32`, `v_min/max_i32/u32`; `v_mul_lo_u32` (`VBin`) |
 | `vbin (.un _)` | `v_not_b32_e32/e64`, `v_mov_b32_e64` (`VUn`; the second source is not read) |
 | `vbin (.s _)` | `s_mov_b32`, `s_mul_i32`, and the SALU operations with an SCC write: `s_add/sub_co_u32/i32`, the bitwise operations, the shifts, `s_bfe_u32/i32`, `s_min/max_i32/u32`, `s_lshl{1..4}_add_u32`, `s_not_b32`, `s_abs_i32` (`SOp`; the destination is `sD`) |
+| `vbin (.dual ..)` | a VOPD pair (`v_dual_*`, VOPD and VOPD3) of two integer slots (`DOp`): `v_dual_mov_b32`, `v_dual_add_nc_u32`, `v_dual_sub_nc_u32`, `v_dual_lshlrev/lshrrev_b32`, `v_dual_ashrrev_i32`, `v_dual_max/min_i32`, `v_dual_bitop2_b32`; X into `vD`, Y into `vDY`, both read before either writes |
 
 The one-source VALU and the SALU operations are operations of `vbin` (`VOp`), not constructors of
 `TI`: the proofs of `RjLLVM.Refinement` match on the constructors of `TI`, and they treat each
@@ -1235,6 +1237,115 @@ theorem eval_expr {op : SOp} {a b e : LExpr} (h : op.expr a b = some e) (ρ : En
 
 end SOp
 
+/-! ## The slots of a VOPD pair -/
+
+/-- The operation of one slot of a VOPD pair (`v_dual_*`, class 0): the integer slots with a
+32-bit VGPR destination that `RjLLVM.Gen.Target.Dual` takes (`Auto.Vopd` of lean-rj-isa). -/
+inductive DOp where
+  /-- `v_dual_mov_b32`: `src0` (the slot reads no `src1`). -/
+  | mov
+  /-- `v_dual_add_nc_u32`. -/
+  | add
+  /-- `v_dual_sub_nc_u32`: `src0 - src1`. -/
+  | sub
+  /-- `v_dual_lshlrev_b32`: `src1 << (src0 & 31)`. -/
+  | lshlrev
+  /-- `v_dual_lshrrev_b32`. -/
+  | lshrrev
+  /-- `v_dual_ashrrev_i32`. -/
+  | ashrrev
+  /-- `v_dual_max_i32`. -/
+  | maxI
+  /-- `v_dual_min_i32`. -/
+  | minI
+  /-- `v_dual_bitop2_b32` with the truth table `t` (`bitop3:t`, VOPD3): bit `i` of the result is
+  bit `4 * a_i + 2 * b_i` of `t` (`V_BITOP3_B32` with a zero third source). -/
+  | bitop2 (t : BitVec 8)
+  deriving DecidableEq, Repr
+
+namespace DOp
+
+/-- The slot opcode (`kVopd*`, `RjIsa.Glue.Cdna5.Vopd`). -/
+def code : DOp → Nat
+  | .mov => 8
+  | .add => 16
+  | .lshlrev => 17
+  | .bitop2 _ => 18
+  | .sub => 20
+  | .lshrrev => 21
+  | .ashrrev => 22
+  | .maxI => 23
+  | .minI => 24
+
+/-- The lane function of the model (`Auto.Vopd`: `movL`, the VINT lane functions, `bitop2L`). -/
+def F : DOp → BitVec 32 → BitVec 32 → BitVec 32
+  | .mov => movL
+  | .add => addNc
+  | .sub => lane_sub_nc_u32
+  | .lshlrev => lane_lshlrev_b32
+  | .lshrrev => lane_lshrrev_b32
+  | .ashrrev => lane_ashrrev_i32
+  | .maxI => lane_max_i32
+  | .minI => lane_min_i32
+  | .bitop2 t => bitop2L (t.setWidth 64)
+
+/-- `bop2 v11 v10 v01 v00` (`RjIsa.Logic.Cdna5.Auto.bop2`) as an `LExpr`. -/
+def bop2E : Bool → Bool → Bool → Bool → LExpr → LExpr → LExpr
+  | false, false, false, false, _, _ => .const 0
+  | false, false, false, true, a, b => .not (.ac .or a b)
+  | false, false, true, false, a, b => .ac .and (.not a) b
+  | false, false, true, true, a, _ => .not a
+  | false, true, false, false, a, b => .ac .and a (.not b)
+  | false, true, false, true, _, b => .not b
+  | false, true, true, false, a, b => .ac .xor a b
+  | false, true, true, true, a, b => .not (.ac .and a b)
+  | true, false, false, false, a, b => .ac .and a b
+  | true, false, false, true, a, b => .not (.ac .xor a b)
+  | true, false, true, false, _, b => b
+  | true, false, true, true, a, b => .ac .or (.not a) b
+  | true, true, false, false, a, _ => a
+  | true, true, false, true, a, b => .ac .or a (.not b)
+  | true, true, true, false, a, b => .ac .or a b
+  | true, true, true, true, _, _ => .const 4294967295
+
+theorem eval_bop2E (v11 v10 v01 v00 : Bool) (a b : LExpr) (ρ : Env) :
+    (bop2E v11 v10 v01 v00 a b).eval ρ = bop2 v11 v10 v01 v00 (a.eval ρ) (b.eval ρ) := by
+  cases v11 <;> cases v10 <;> cases v01 <;> cases v00 <;> rfl
+
+/-- The value as an `LExpr` of the sources' values (`BOp.expr` for the operations of the same
+lane function). -/
+def expr : DOp → LExpr → LExpr → Option LExpr
+  | .mov, a, _ => some a
+  | .add, a, b => BOp.add.expr a b
+  | .sub, a, b => BOp.sub.expr a b
+  | .lshlrev, a, b => BOp.lshlrev.expr a b
+  | .lshrrev, a, b => BOp.lshrrev.expr a b
+  | .ashrrev, a, b => BOp.ashrrev.expr a b
+  | .maxI, a, b => BOp.maxI.expr a b
+  | .minI, a, b => BOp.minI.expr a b
+  | .bitop2 t, a, b => some (bop2E (t.getLsbD 6) (t.getLsbD 4) (t.getLsbD 2) (t.getLsbD 0) a b)
+
+/-- **The lane function of each slot operation is its `LExpr`.** -/
+theorem eval_expr {op : DOp} {a b e : LExpr} (h : op.expr a b = some e) (ρ : Env) :
+    e.eval ρ = op.F (a.eval ρ) (b.eval ρ) := by
+  cases op with
+  | mov => simp only [expr, Option.some.injEq] at h; subst h; rfl
+  | add => exact BOp.eval_expr (op := .add) h ρ
+  | sub => exact BOp.eval_expr (op := .sub) h ρ
+  | lshlrev => exact BOp.eval_expr (op := .lshlrev) h ρ
+  | lshrrev => exact BOp.eval_expr (op := .lshrrev) h ρ
+  | ashrrev => exact BOp.eval_expr (op := .ashrrev) h ρ
+  | maxI => exact BOp.eval_expr (op := .maxI) h ρ
+  | minI => exact BOp.eval_expr (op := .minI) h ρ
+  | bitop2 t =>
+    simp only [expr, Option.some.injEq] at h
+    subst h
+    rw [eval_bop2E, F, bitop2L, lane_bitop3_b32_c0]
+    simp only [BitVec.getLsbD_setWidth]
+    rfl
+
+end DOp
+
 /-! ## The ALU operations with at most two sources -/
 
 /-- The operation of `TI.vbin`: a two-source VALU operation into `vD`, a one-source VALU
@@ -1244,6 +1355,10 @@ inductive VOp where
   | bin (o : VBin)
   | un (o : VUn)
   | s (o : SOp)
+  /-- A VOPD pair (class 0): slot X is `x` into `vD` from `a`, `c` (the fields of `TI.vbin`),
+  slot Y is `y` into `vDY` from `aY`, `cY`. Both slots read their sources before either writes
+  (`Dual.wDual`). -/
+  | dual (x y : DOp) (DY : Nat) (aY cY : SrcK)
   deriving DecidableEq, Repr
 
 /-- `v_xor_b32_e32`. -/
@@ -1256,6 +1371,7 @@ def VOp.W (D : Nat) (a c : SrcK) : VOp → WaveState cfg → List Operand.Write
   | .bin o => wBinary D o.F a c
   | .un o => wUnary D o.F a
   | .s o => wSalu (some D) o.sh.hasScc o.K a c
+  | .dual x y DY aY cY => Dual.wDual D x.F a c DY y.F aY cY
 
 /-! ## The instructions -/
 

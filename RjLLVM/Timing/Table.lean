@@ -39,7 +39,7 @@ open RjIsa
 /-- The table's version: the table, the lean-rj-isa pin, the rocjitsu commit it mirrors and the
 LLVM commit of the fixtures. -/
 def tableVersion : String :=
-  "timing-table-5 (lean-rj-isa e9aa4820db64, rocjitsu e74d2436, LLVM dad0d102e174)"
+  "timing-table-6 (lean-rj-isa e9aa4820db64, rocjitsu e74d2436, LLVM dad0d102e174)"
 
 /-- One source of evidence for a cell. -/
 inductive Src where
@@ -526,6 +526,12 @@ def table : List Row :=
     valuRow 790 "v_med3_u32" "VOP3 (2 dwords)" "src0, src1, src2" "311",
     valuRow 789 "v_med3_i32" "VOP3 (2 dwords)" "src0, src1, src2" "310",
     valuRow 809 "v_bitop3_b32" "VOP3 (2 dwords)" "src0, src1, src2" "318",
+    -- VOPD (`v_dual_*`): two VALU slots in one instruction, both read before either writes.
+    { valuRow 0 "v_dual_*" "VOPD (2 dwords + literal) or VOPD3 (3 dwords)" "srcX0, vsrcX1, srcY0, vsrcY1" "" with
+      encEv := [.rj "RjIsa/Exec/Families/Cdna5/Vopd.lean" "41-52"]
+      writes := "vDX, vDY (EXEC lanes)"
+      regsEv := [.rj "RjIsa/Glue/Cdna5/Vopd.lean" "455-479, 556-563",
+        .rj "RjIsa/Logic/Cdna5/Auto/Vopd.lean" "400-410"] },
     { cls := 1, mnemonic := "s_mov_b32", enc := "SOP1 (+ literal)",
       encEv := [.rj "RjIsa/Exec/Families/Cdna5/Gen/Salu.lean" "2280"]
       reads := "sS, or none for a constant", writes := "sD"

@@ -66,10 +66,16 @@ def VUn.toLean (op : VUn) : String := (reprStr op).replace "RjLLVM.Gen.Target.VU
 
 def SOp.toLean (op : SOp) : String := (reprStr op).replace "RjLLVM.Gen.Target.SOp" ""
 
+def DOp.toLean : DOp → String
+  | .bitop2 t => s!"(.bitop2 {t.toNat}#8)"
+  | op => (reprStr op).replace "RjLLVM.Gen.Target.DOp" ""
+
 def VOp.toLean : VOp → String
   | .bin o => s!"(.bin {VBin.toLean o})"
   | .un o => s!"(.un {VUn.toLean o})"
   | .s o => s!"(.s {SOp.toLean o})"
+  | .dual x y DY aY cY =>
+    s!"(.dual {DOp.toLean x} {DOp.toLean y} {DY} {SrcK.toLean aY} {SrcK.toLean cY})"
 
 def TI.toLean : TI → String
   | .sload cls n D cnt S off => s!"(.sload {cls} {n} {D} {cnt} {S} {off})"

@@ -169,6 +169,20 @@ inputs (`OblsHold`); an obligation is never dropped:
   `RjArith.Int.truthTableWords` of the table as an `LExpr` (`VTern.bitop3E`, `eval_bitop3E`).
   In the control-flow class too (`cfTgtAnalyze` uses `classify`). Not supported:
   `v_bitop3_b16`, `v_bfi_b32`, `v_xnor_b32`.
+* VOPD pairs `v_dual_X :: v_dual_Y` (class 0, VOPD with a literal and VOPD3; `VOp.dual`,
+  `RjLLVM.Gen.Target.DOp`), each half one of `v_dual_mov_b32`, `v_dual_add_nc_u32`,
+  `v_dual_sub_nc_u32`, `v_dual_lshlrev_b32`, `v_dual_lshrrev_b32`, `v_dual_ashrrev_i32`,
+  `v_dual_max_i32`, `v_dual_min_i32`, `v_dual_bitop2_b32` (any 8-bit table `bitop3:t`, with a zero
+  third source); a 32-bit VGPR destination per half; sources VGPRs, SGPRs, inline constants, the
+  VOPD literal (one value for both halves), the inline constants of the VOPD3 `srcSimple` fields.
+  The step is lean-rj-isa's `Glue.Cdna5.Vopd.pair` (`RjLLVM.Gen.Target.Dual.instOk_dual`, with the
+  slot facts `mirrorD_*` of `RjIsa.Logic.Cdna5.Auto.Vopd`): the decode-time operand check
+  `invalidOperands` is false, and both halves read their sources on the state before the pair, so
+  a Y source that names X's destination reads the old value (`Dual.wDual`; the analysis computes
+  both values before it sets the destinations). In the control-flow class too. Not supported:
+  `v_dual_cndmask_b32`, the float halves (`v_dual_fma*`, `v_dual_add/mul/sub*_f32`,
+  `v_dual_max/minnum_f32`, the `_f64` halves). gfx1250 has no `v_dual_subrev_nc_u32` and no
+  `v_dual_and_b32` (LLVM uses `v_dual_bitop2_b32`).
 * SALU operations on uniform values (`SOp`, shapes `s1c`/`s2c` of
   `RjIsa.Logic.Cdna5.Auto.Salu`, lean-rj-arith mirrors `rj_arith_s_*`): `s_add_co_u32/i32`
   (`s_add_u32/i32`), `s_sub_co_u32/i32`, `s_and_b32`, `s_or_b32`, `s_xor_b32`, `s_nand_b32`,

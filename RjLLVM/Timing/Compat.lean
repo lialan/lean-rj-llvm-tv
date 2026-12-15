@@ -49,11 +49,11 @@ open RjLLVM.Timing
 
 /-- The ALU classes that `classify` accepts: the waits and no-ops (the prefetches included),
 `s_mov_b64`, the VALU classes of the fixtures and of the coverage extension (`v_bitop3_b32`
-included), and the SALU classes of `SOp` (`SOp.classes`). -/
+included), the VOPD class 0 (`v_dual_*`), and the SALU classes of `SOp` (`SOp.classes`). -/
 def aluClasses : List Nat :=
   [171, 175, 141, 143, 173, 1602, 1507, 288, 2, 292, 589, 599, 836, 837, 810, 750, 755, 597, 753,
    598, 754, 587, 748, 588, 749, 957, 584, 745, 585, 746, 586, 747, 577, 738, 578, 739, 579, 740,
-   580, 741, 338, 665, 619, 839, 818, 838, 824, 825, 776, 850, 849, 852, 851, 790, 789, 809] ++
+   580, 741, 338, 665, 619, 839, 818, 838, 824, 825, 776, 850, 849, 852, 851, 790, 789, 809, 0] ++
   SOp.classes
 
 /-- The classes that `classify` accepts, with the kind of the `TI` that it gives. -/
@@ -80,6 +80,15 @@ theorem bind_alu {α : Type} {o : Option α} {f : α → Option TI} {t : TI}
   | none => cases h
   | some x => exact hf x t h
 
+theorem classifyD_alu {d : Decode.Cdna5.DecodedInst} {n : Nat} {t : TI}
+    (h : classifyD d n = some t) : t.kind = .alu := by
+  unfold classifyD at h
+  refine bind_alu (fun _ _ h => ?_) h; refine bind_alu (fun _ _ h => ?_) h
+  refine bind_alu (fun _ _ h => ?_) h; refine bind_alu (fun _ _ h => ?_) h
+  refine bind_alu (fun _ _ h => ?_) h; refine bind_alu (fun _ _ h => ?_) h
+  refine bind_alu (fun _ _ h => ?_) h; refine bind_alu (fun _ _ h => ?_) h
+  cases h; rfl
+
 /-- **`classify` gives a `TI` only for the pairs of `tiClasses`.** -/
 theorem classify_clsOk {d : Decode.Cdna5.DecodedInst} {n : Nat} {t : TI}
     (h : classify d n = some t) (hb : d.cls ≠ 1393 ∧ d.cls ≠ 1399) : t.clsOk d.cls = true := by
@@ -88,6 +97,10 @@ theorem classify_clsOk {d : Decode.Cdna5.DecodedInst} {n : Nat} {t : TI}
   case h_88 => rename_i hc; exact absurd hc hb.1
   case h_89 => rename_i hc; exact absurd hc hb.2
   case h_90 =>
+    rename_i hc
+    rw [hc]
+    exact alu_mem (classifyD_alu h) (by decide)
+  case h_91 =>
     simp only at h
     cases hcnt : smemCnt d.cls with
     | none => simp [hcnt] at h

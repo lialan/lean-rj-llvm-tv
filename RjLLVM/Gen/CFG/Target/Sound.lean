@@ -302,6 +302,42 @@ theorem crel_vW {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0
       cellAfter_vWrites_other _ _ _ (by simp)]
     exact hR.vcc b hb l hl
 
+/-- `CRel` sees the wave only through EXEC, the VGPR write mask and the cells other than the
+PC. -/
+theorem crel_wave {A : CState} {t u : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 E A t Mt)
+    (he : execOf u = execOf t) (hw : u.vgprWriteMaskView = t.vgprWriteMaskView)
+    (hc : ∀ x : Cell, x ≠ .pcLo → x ≠ .pcHi → u.readCell x = t.readCell x) :
+    CRel ps M s0 E A u Mt := by
+  refine ⟨fun l hl => ?_, fun l hl => ?_, fun j hj => ?_, fun j hj b hb l hl => ?_,
+    fun r l hl v hv => ?_, hR.mem0, hR.mem1, fun b hb l hl => ?_⟩
+  · rw [he]; exact hR.exec l hl
+  · rw [hw]; exact hR.wm l hl
+  · rw [hc _ (by simp) (by simp)]; exact hR.sg j hj
+  · rw [hc _ (by simp) (by simp)]; exact hR.sm j hj b hb l hl
+  · rw [hc _ (by simp) (by simp)]; exact hR.vg r l hl v hv
+  · rw [hc _ (by simp) (by simp)]; exact hR.vcc b hb l hl
+
+/-- The writes of a VOPD pair: `F1` into `v[D1]` on the lanes of EXEC, then `F2` into `v[D2]`;
+both values are functions of the wave before the pair. -/
+theorem crel_vW2 {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 E A t Mt)
+    {D1 D2 : Nat} (hD1 : D1 < 1024) (hD2 : D2 < 1024) {F1 F2 : Nat → BitVec 32} {e1 e2 : CExpr}
+    (hF1 : ∀ l < 32, A.g.eval (E l) = true → ∀ v, e1.evalP (E l) = some v → F1 l = v)
+    (hF2 : ∀ l < 32, A.g.eval (E l) = true → ∀ v, e2.evalP (E l) = some v → F2 l = v)
+    (n : Nat) (g : Option WaitTarget) :
+    CRel ps M s0 E ((A.setV D1 e1).setV D2 e2)
+      (postW t (RjIsa.Logic.Examples.Cdna5.vWrites D1 (execOf t) F1 (List.range 32) ++
+        RjIsa.Logic.Examples.Cdna5.vWrites D2 (execOf t) F2 (List.range 32)) n g) Mt := by
+  have hp1 := plainW_vWrites_range hD1 (execOf t) F1
+  have hex1 := RjLLVM.Fill.execOf_postW' t n g hp1
+  have h2 := crel_vW (crel_vW hR hD1 hF1 n g) hD2 (e := e2) (F := F2) hF2 n g
+  rw [hex1] at h2
+  refine crel_wave h2 ?_ ?_ (fun x h1 h2' => ?_)
+  · rw [RjLLVM.Fill.execOf_postW' t n g (plainW_append hp1 (plainW_vWrites_range hD2 _ _)),
+      RjLLVM.Fill.execOf_postW' _ n g (plainW_vWrites_range hD2 _ _), hex1]
+  · rw [wm_postW, wm_postW, wm_postW]
+  · rw [RjLLVM.Fill.readCell_postW_eq' _ _ _ _ h1 h2', RjLLVM.Fill.readCell_postW_eq' _ _ _ _ h1 h2',
+      RjLLVM.Fill.readCell_postW_eq' _ _ _ _ h1 h2', cellAfter_append]
+
 /-- `v[D]` written under a condition that no lane holds: the wave is unchanged. -/
 theorem crel_setV_off {A : CState} {t : WaveState cfg} {Mt : Bytes} (hR : CRel ps M s0 E A t Mt)
     (hoff : ∀ l < 32, A.g.eval (E l) = false) (D : Nat) (e : CExpr) :
@@ -710,6 +746,15 @@ theorem stepTI_le {ps : List Param} {i : TI} {A A' : CState} (h : A.stepTI ps i 
           exact ⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩
         · cases h
       · cases h
+    | dual =>
+      simp only [CState.stepTI] at h
+      split at h
+      · split at h
+        · split at h
+          · cases h; exact ⟨Nat.le_refl _, fun _ h => h, fun _ h => h⟩
+          · cases h
+        · cases h
+      · cases h
   | vtern =>
     simp only [CState.stepTI] at h
     split at h
@@ -950,6 +995,29 @@ theorem stepTI_sound {i : TI} {A A' : CState} {t : WaveState cfg} {Mt : Bytes}
           exact ⟨trivial, crel_salu hR hD ha hc he⟩
         · cases h
       · cases h
+    | dual x y DY aY cY =>
+      simp only [CState.stepTI] at h
+      split at h
+      · rename_i hD
+        split at h
+        · rename_i a1 c1 a2 c2 ha1 hc1 ha2 hc2
+          split at h
+          · rename_i e1 e2 he1 he2
+            cases h
+            refine ⟨trivial, ?_⟩
+            show CRel ps M s0 E _ (postW t (RjLLVM.Gen.Target.Dual.wDual D x.F a c DY y.F aY cY t) n none) Mt
+            refine crel_vW2 hR hD.1 hD.2 (fun l hl _ v hv => ?_) (fun l hl _ v hv => ?_) n none
+            · obtain ⟨u, w, hu, hw, rfl⟩ := CExpr.evalP_map2 (F := x.F) _
+                (fun e1 e2 e' h' => RjLLVM.Gen.Target.DOp.eval_expr h' _) he1 v hv
+              show x.F _ _ = _
+              rw [srcC_eval hR ha1 hl u hu, srcC_eval hR hc1 hl w hw]
+            · obtain ⟨u, w, hu, hw, rfl⟩ := CExpr.evalP_map2 (F := y.F) _
+                (fun e1 e2 e' h' => RjLLVM.Gen.Target.DOp.eval_expr h' _) he2 v hv
+              show y.F _ _ = _
+              rw [srcC_eval hR ha2 hl u hu, srcC_eval hR hc2 hl w hw]
+          · cases h
+        · cases h
+      · cases h
   | vtern op n D a c e =>
     simp only [CState.stepTI] at h
     split at h
@@ -1071,6 +1139,16 @@ theorem stepTI_off {i : TI} {A A' : CState} {t : WaveState cfg} {Mt : Bytes}
         · cases h
       · cases h
     | s => simp [CI.inert] at hi
+    | dual =>
+      simp only [CState.stepTI] at h
+      split at h
+      · split at h
+        · split at h
+          · cases h
+            exact ⟨crel_setV_off (crel_setV_off hR hoff _ _) hoff _ _, rfl⟩
+          · cases h
+        · cases h
+      · cases h
   | vtern =>
     simp only [CState.stepTI] at h
     split at h
@@ -1444,6 +1522,7 @@ theorem item_sound (hrel : ∀ k, inp.releases k = []) {ps : List Param} {M : By
           · cases hA'
         · cases hA'
       | s op => simp [CI.keepsScc] at hks
+      | dual => simp [CI.keepsScc] at hks
     | _ => simp [CI.keepsScc] at hks
   | smask op n D a c =>
     obtain ⟨-, hR'⟩ := stepSM_sound hA' hR

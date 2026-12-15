@@ -19,6 +19,9 @@ the list (`AState.run`):
 * `buffer_load_b32 vD, vV, s[R:R+3], null offen offset:c` with `s[R:R+3]` the kernarg dwords of
   buffer resource parameter `k` and `v[V] = 4 lane + d` (`LExpr.laneOff`) gives `bld k (d + c)`
   (`d + c` a multiple of 4 below 128);
+* a VOPD pair (`TI.vbin (.dual ..)`) computes both slots' `LExpr`s from the state before the
+  pair, then sets X's destination and Y's: a Y source that names X's destination reads the old
+  value, as the machine does;
 * the store `global_store_b32 vV, vR, s[S:S+1] scale_offset` fixes `out` (pointer parameter `k`)
   and `expr` (the value of `v[R]`); so does `buffer_store_b32 vR, vV, s[R':R'+3], null offen` with
   `v[V] = 4 lane` (buffer resource parameter `k`); no memory instruction may follow it.
@@ -79,6 +82,53 @@ def VTern.ofDec (d : Decode.Cdna5.DecodedInst) : Option VTern :=
     else none
   else VTern.ofCls d.cls
 
+/-- An inline integer constant (encodings 128-192: 0..64; 193-208: -1..-16). -/
+def inlineK (ev : Nat) : Option SrcK :=
+  if 128 ≤ ev ∧ ev ≤ 192 then some (.const (BitVec.ofNat 32 (ev - 128)))
+  else if 193 ≤ ev ∧ ev ≤ 208 then some (.const (0 - BitVec.ofNat 32 (ev - 192)))
+  else none
+
+/-- A source operand of a VOPD slot: a register or a constant (`srcOf`), or an inline integer
+of the VOPD3 type `srcSimple`. -/
+def dsrcOf (o : Operand.Cdna5.Opnd) : Option SrcK :=
+  match srcOf o with
+  | some k => some k
+  | none =>
+    if o.type = .srcSimple ∧ o.size = 32 ∧ o.lit64 = none then inlineK o.ev else none
+
+/-- The operation of a VOPD slot (`DOp.code`); BITOP2 takes its truth table from `src2_imm`. -/
+def DOp.ofSlot (x : RjIsa.Exec.Cdna5.Vopd.Slot) : Option DOp :=
+  match x.op with
+  | 8 => some .mov
+  | 16 => some .add
+  | 17 => some .lshlrev
+  | 18 => if x.imm < 256 then some (.bitop2 (BitVec.ofNat 8 x.imm)) else none
+  | 20 => some .sub
+  | 21 => some .lshrrev
+  | 22 => some .ashrrev
+  | 23 => some .maxI
+  | 24 => some .minI
+  | _ => none
+
+/-- The second source of a VOPD slot of the operation `o`: `.const 0` for a move (the slot
+reads no `src1`), else `dsrcOf src1`. -/
+def dsrc1 (o : DOp) (x : RjIsa.Exec.Cdna5.Vopd.Slot) : Option SrcK :=
+  if o = .mov then some (.const 0) else dsrcOf x.src1
+
+/-- The `TI` of a VOPD instruction (class 0, `n` words): `TI.vbin (.dual ..)` of its two slots
+(`Glue.Cdna5.Vopd.slots`). A move slot's second source is not read (`.const 0`). -/
+def classifyD (d : Decode.Cdna5.DecodedInst) (n : Nat) : Option TI := do
+  let xy := Glue.Cdna5.Vopd.slots d.words
+  let ox ← DOp.ofSlot xy.1
+  let oy ← DOp.ofSlot xy.2
+  let DX ← vgprOf? xy.1.dst
+  let DY ← vgprOf? xy.2.dst
+  let aX ← dsrcOf xy.1.src0
+  let cX ← dsrc1 ox xy.1
+  let aY ← dsrcOf xy.2.src0
+  let cY ← dsrc1 oy xy.2
+  some (.vbin (.dual ox oy DY aY cY) n DX aX cX)
+
 /-- The `TI` of a decoded instruction of `n` words, or `none` outside the supported set. -/
 def classify (d : Decode.Cdna5.DecodedInst) (n : Nat) : Option TI :=
   let i := Step.Cdna5.instOfDecoded d
@@ -133,6 +183,7 @@ def classify (d : Decode.Cdna5.DecodedInst) (n : Nat) : Option TI :=
     if Mem.Cdna5.hasSmemOffset B.soffset = false ∧ B.offen = true ∧ B.idxen = false then
       some (.bstore n B.vaddr B.rsrc B.vdata B.ioffset)
     else none
+  | 0 => classifyD d n
   | c => do
     let cnt ← smemCnt c
     if G.ioffset < 2 ^ 23 then some (.sload c n G.sdata cnt (2 * G.sbase) G.ioffset) else none
@@ -268,6 +319,15 @@ def AState.step (ps : List Param) (A : AState) : TI → Option AState
       match srcExpr ps A a, srcExpr ps A c with
       | some ea, some ec => (op.expr ea ec).map (A.setV D)
       | _, _ => none
+    else none
+  | .vbin (.dual x y DY aY cY) _ DX aX cX =>
+    if DX < 1024 ∧ DY < 1024 then
+      match srcExpr ps A aX, srcExpr ps A cX, srcExpr ps A aY, srcExpr ps A cY with
+      | some a1, some c1, some a2, some c2 =>
+        match x.expr a1 c1, y.expr a2 c2 with
+        | some e1, some e2 => some ((A.setV DX e1).setV DY e2)
+        | _, _ => none
+      | _, _, _, _ => none
     else none
   | .vtern op _ D a c e =>
     if D < 1024 then
