@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT
 import RjLLVM.Refinement.StrictClass
+import RjLLVM.Gen.Vec.TV
 
 /-!
 # `StrictAsm`: the certificate type from LLVM IR to the instruction words
@@ -71,6 +72,18 @@ class contract with `ContractDesc.domain`, including the precondition of every l
 
 `StrictAsm.checkedSync_module` and `StrictAsm.checkedAsync_module` give the end-to-end statement
 of every class against the full module of its source.
+
+## The vector class (since claim version 6)
+
+The vector class (`<N x i8>`, `<N x i16>`, `<N x float>` loads and stores, `llvm.smax.vN`,
+`uitofp`; `RjLLVM.Gen.Vec`) has buffers of other sizes and alignments than 128 bytes and 4, so
+its contract descriptor is `RjLLVM.Gen.Vec.VContractDesc`, not `ContractDesc`, and its
+certificate type is `StrictAsmV src code entry contract profile model` (the fields
+`model_current` and `claim : AsmClaimV …`; the access log is part of `AsmClaimV`,
+`VContractLog`). `AsmClaimV` is the claim of `checkedSync` (`RjLLVM.Gen.Vec.TV`, module
+docstring); the claim of the other profiles is `False`. `StrictAsmV.sync_of_checks` takes the
+checks of the source analysis, the source semantics (`v_kernel_source`), the target obligation
+`VTgtOk` and the join `vjoinB`.
 
 ## The claim of each profile of the straight-line class (`AsmClaimEW`)
 
@@ -510,5 +523,35 @@ theorem AsmClaimObl.checkedAsync_module {src : Source}
 claimed for the class; module docstring of `RjLLVM.Refinement.StrictClass`). -/
 theorem AsmClaimCF.not_async {src : Source} : ¬ AsmClaimCF src code name c .checkedAsync :=
   id
+
+/-! ## The vector class -/
+
+/-- **The certificate type of the vector class** (module docstring, "The vector class"). -/
+structure StrictAsmV (src : Source) (code : Array (BitVec 32)) (entry : String)
+    (contract : RjLLVM.Gen.Vec.VContractDesc) (profile : Profile) (model : ModelVersion) :
+    Prop where
+  model_current : model = ModelVersion.current
+  claim : AsmClaimV src code entry contract profile
+
+/-- **A `checkedSync` certificate of the vector class** from its checks: the source analysis
+and its contract descriptor, the module checks, the facts the certificate decides (`sizesOk`,
+the stores to one pointer parameter), the source semantics, the entry and log facts and the
+target obligation of the target's stores with the join. -/
+theorem StrictAsmV.sync_of_checks {text : String} {D : Definition} {dl : DataLayout}
+    {top : TopLevel} {name : String} {c : RjLLVM.Gen.Vec.VContractDesc} {m : ModelVersion}
+    {r : RjLLVM.Gen.Vec.Source.VSrc} {code : Array (BitVec 32)}
+    {tgt : List RjLLVM.Gen.Vec.VStore}
+    (hsrc : RjLLVM.Gen.Vec.Source.vSrcAnalyze D dl = some r) (hc : r.contract name = c)
+    (hm : m = ModelVersion.current) (hsz : c.sizesOk = true) (hmod : moduleOkB top dl = true)
+    (hdef : moduleDef top dl name = some D)
+    (hout : r.spec.stores.all (·.param == r.out) = true) (hop : isPtrAt r.spec.params r.out = true)
+    (hks : RjLLVM.Gen.Vec.Source.VKernelSource D dl r c.buf)
+    (hsat : RjLLVM.Gen.Vec.VEntrySat code c)
+    (htgt : RjLLVM.Gen.Vec.VTgtOk code r.spec.params c.buf tgt)
+    (hjoin : RjLLVM.Gen.Vec.vjoinB r.spec.stores tgt = true)
+    (hlog : RjLLVM.Gen.Vec.VContractLog code c) :
+    StrictAsmV ⟨text, D, dl, top⟩ code name c .checkedSync m where
+  model_current := hm
+  claim := AsmClaimV.of_parts hsrc hc hsz hmod hdef hout hop hks hsat htgt hjoin hlog
 
 end RjLLVM.Strict
