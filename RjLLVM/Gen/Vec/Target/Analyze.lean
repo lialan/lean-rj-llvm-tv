@@ -216,7 +216,7 @@ def VAState.step (ps : List Param) (A : VAState) : VTI → Option VAState
   | .ti (.sload _ _ D cnt S off) =>
     match A.sg S, A.sg (S + 1) with
     | .kLo, .kHi =>
-      if off % 4 = 0 ∧ 0 < cnt ∧ D + cnt ≤ 128 then
+      if off % 4 = 0 ∧ 0 < cnt ∧ D + cnt ≤ 128 ∧ A.stores = [] then
         some { A with
           sg := fun j => if D ≤ j ∧ j < D + cnt then .karg (off + 4 * (j - D)) else A.sg j,
           kmax := max A.kmax (off + 4 * cnt) }
