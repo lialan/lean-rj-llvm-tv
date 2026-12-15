@@ -534,9 +534,9 @@ structure StrictAsmV (src : Source) (code : Array (BitVec 32)) (entry : String)
   claim : AsmClaimV src code entry contract profile
 
 /-- **A `checkedSync` certificate of the vector class** from its checks: the source analysis
-and its contract descriptor, the module checks, the facts the certificate decides (`sizesOk`,
-the stores to one pointer parameter), the source semantics, the entry and log facts and the
-target obligation of the target's stores with the join. -/
+and its contract descriptor, the module checks, the facts the certificate decides (`sizesOk`, the
+stores to one pointer parameter), the source semantics (`v_kernel_source`), the target
+certificate `VTgtCert` of the target's stores and the join `vjoinB`. -/
 theorem StrictAsmV.sync_of_checks {text : String} {D : Definition} {dl : DataLayout}
     {top : TopLevel} {name : String} {c : RjLLVM.Gen.Vec.VContractDesc} {m : ModelVersion}
     {r : RjLLVM.Gen.Vec.Source.VSrc} {code : Array (BitVec 32)}
@@ -546,12 +546,12 @@ theorem StrictAsmV.sync_of_checks {text : String} {D : Definition} {dl : DataLay
     (hdef : moduleDef top dl name = some D)
     (hout : r.spec.stores.all (·.param == r.out) = true) (hop : isPtrAt r.spec.params r.out = true)
     (hks : RjLLVM.Gen.Vec.Source.VKernelSource D dl r c.buf)
-    (hsat : RjLLVM.Gen.Vec.VEntrySat code c)
-    (htgt : RjLLVM.Gen.Vec.VTgtOk code r.spec.params c.buf tgt)
-    (hjoin : RjLLVM.Gen.Vec.vjoinB r.spec.stores tgt = true)
-    (hlog : RjLLVM.Gen.Vec.VContractLog code c) :
+    (ht : RjLLVM.Gen.Vec.VTgtCert code c tgt)
+    (hjoin : RjLLVM.Gen.Vec.vjoinB r.spec.stores tgt = true) :
     StrictAsmV ⟨text, D, dl, top⟩ code name c .checkedSync m where
   model_current := hm
-  claim := AsmClaimV.of_parts hsrc hc hsz hmod hdef hout hop hks hsat htgt hjoin hlog
+  claim := by
+    have hps : c.params = r.spec.params := hc ▸ RjLLVM.Gen.Vec.ofSpec_params _ _ _
+    exact AsmClaimV.of_parts hsrc hc hsz hmod hdef hout hop hks ht.sat (hps ▸ ht.ok) hjoin ht.log
 
 end RjLLVM.Strict

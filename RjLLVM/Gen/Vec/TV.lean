@@ -203,6 +203,14 @@ def VEntrySat (code : Array (BitVec 32)) (c : VContractDesc) : Prop :=
   ∀ (bases : Nat → Nat) (mem : Nat → Nat → BitVec 8) (args : Nat → BitVec 32),
     VLaunchContract c.params c.buf bases → ∃ b st, VAbiEntry code c.params c.buf bases mem args b st
 
+/-- **The target certificate** of the code `code` for the contract `c`, with the stores `tgt`
+of the target analysis (Track B proves it from its analysis of the code): the target obligation,
+the satisfiability of the entry assumption and the access log. -/
+structure VTgtCert (code : Array (BitVec 32)) (c : VContractDesc) (tgt : List VStore) : Prop where
+  ok : VTgtOk code c.params c.buf tgt
+  sat : VEntrySat code c
+  log : VContractLog code c
+
 end RjLLVM.Gen.Vec
 
 namespace RjLLVM.Strict
