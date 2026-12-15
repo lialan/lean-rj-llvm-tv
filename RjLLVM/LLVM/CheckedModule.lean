@@ -91,12 +91,27 @@ def libOk (fns : AssocMap FunctionId Definition) (decls : AssocMap FunctionId De
     (f : FunctionId) : Bool :=
   (fns.get? f).isNone && !(((decls.get? f).map (·.isNoBuiltin)).getD false)
 
-/-- The intrinsics of the source analysis other than the work-item ID: `llvm.smin/smax/umin/umax.i32`
-(`SInstr.mm`), `llvm.abs.i32` (`SInstr.abs`) and the prefetches of `pfArity` (`SInstr.pf`). -/
+/-- The vector min/max intrinsics of the vector class as text:
+`llvm.{smax,smin,umax,umin}.v{2,3,4}i{8,16,32}` (`vecMMNames_eq`: the names of `vecMMSigs`). -/
+def vecMMNames : List String :=
+  ["llvm.smax.v2i8", "llvm.smax.v2i16", "llvm.smax.v2i32", "llvm.smax.v3i8",
+   "llvm.smax.v3i16", "llvm.smax.v3i32", "llvm.smax.v4i8", "llvm.smax.v4i16",
+   "llvm.smax.v4i32", "llvm.smin.v2i8", "llvm.smin.v2i16", "llvm.smin.v2i32",
+   "llvm.smin.v3i8", "llvm.smin.v3i16", "llvm.smin.v3i32", "llvm.smin.v4i8",
+   "llvm.smin.v4i16", "llvm.smin.v4i32", "llvm.umax.v2i8", "llvm.umax.v2i16",
+   "llvm.umax.v2i32", "llvm.umax.v3i8", "llvm.umax.v3i16", "llvm.umax.v3i32",
+   "llvm.umax.v4i8", "llvm.umax.v4i16", "llvm.umax.v4i32", "llvm.umin.v2i8",
+   "llvm.umin.v2i16", "llvm.umin.v2i32", "llvm.umin.v3i8", "llvm.umin.v3i16",
+   "llvm.umin.v3i32", "llvm.umin.v4i8", "llvm.umin.v4i16", "llvm.umin.v4i32"]
+
+/-- The intrinsics of the source analyses other than the work-item ID: `llvm.smin/smax/umin/umax.i32`
+(`SInstr.mm`), `llvm.abs.i32` (`SInstr.abs`), the prefetches of `pfArity` (`SInstr.pf`), the raw
+buffer intrinsics, and the vector min/max intrinsics of the vector class (`vecMMNames`,
+`RjLLVM.Gen.Vec.Source.vmmName`). -/
 def libNames : List FunctionId :=
   [.name MM.smin.name, .name MM.smax.name, .name MM.umin.name, .name MM.umax.name, absName,
    .name "llvm.prefetch.p1", .name "llvm.amdgcn.global.prefetch",
-   .name "llvm.amdgcn.s.prefetch.data.p1", bloadName, bstoreName]
+   .name "llvm.amdgcn.s.prefetch.data.p1", bloadName, bstoreName] ++ vecMMNames.map .name
 
 /-- The function tables of the full module: the intrinsics of `libNames` are the semantics'
 intrinsics (`libOk`); no definition of the work-item intrinsic, and a declaration of it that
@@ -116,15 +131,17 @@ def bufTexts : List String :=
 
 /-- The vector min/max intrinsics of the vector class, `(name, n, w)`:
 `llvm.{smax,smin,umax,umin}.v{2,3,4}i{8,16,32}` (`RjLLVM.Gen.Vec.Source.vmmName` accepts the
-calls of the analysed subset; a declaration of another one of the list is accepted unused). They
-are not in `libNames`: `envOk` (and `moduleOkB`) does not state that the module's tables leave
-them to the semantics. -/
+calls of the analysed subset; a declaration of another one of the list is accepted unused). Their
+names are in `libNames` (`vecMMNames`), so `envOk` (and `moduleOkB`) states that the module's
+tables neither define them nor declare them `nobuiltin`. -/
 def vecMMSigs : List (String × Nat × Nat) :=
   ["smax", "smin", "umax", "umin"].flatMap fun op => [2, 3, 4].flatMap fun n =>
     [8, 16, 32].map fun w => (s!"llvm.{op}.v{n}i{w}", n, w)
 
 /-- The names of `vecMMSigs`. -/
 def vecMMTexts : List String := vecMMSigs.map (·.1)
+
+theorem vecMMNames_eq : vecMMNames = vecMMTexts := by decide
 
 /-- The names of `libNames`, as text, and the vector intrinsics `vecMMTexts`. -/
 def libTexts : List String :=
