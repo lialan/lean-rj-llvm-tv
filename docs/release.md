@@ -1,9 +1,43 @@
 # Release record
 
-This file records the release gate of the correctness-fix plan (section 5) for one commit.
-If a required case fails, is cancelled or is skipped, the gate is not met.
+## Claim version 5 local validation
 
-## Commit and CI run
+The 2026-12-15 local run used Lean 4.36.0 on
+`96e48a4d05456f9a13f1aec11d68a609af59e0a2` with the audit fixes applied.
+The source and script diff has SHA-256
+`f5e30a8d376bf1f97e2e8b5a3d4aeba781134cdb76a70030d423d414cc73d9e9`.
+This digest covers the Lean sources, scripts, toolchain and manifest changes
+before integration with `9c0d3c3`. The matrix records that run. The separate
+[coverage report](coverage.md) retains the newer VOPD scan from `5171069`.
+
+| Check | Result |
+|---|---|
+| Dependency pins, source text synchronization and Lean build | Passed |
+| `tvlint` | 4,237 definitions and 12,405 theorems checked. All four deliberate violations detected. |
+| CLI, regression and timing suites | 222, 159 and 29 checks passed, respectively. Proofs enabled. |
+| [Matrix](matrix.md) and [machine-readable results](matrix.json) | 100/100 outcomes as expected. 20 sync and 14 async proofs verified and matched strict replay. |
+| Remaining matrix rows | 40 raw inputs returned `sourceUndefined`, six async control-flow cases returned `openObligation` and 20 legacy requests were refused. |
+| Analysis coverage on the audit base | 147 kernels in four configurations, zero scan errors. Level 1 accepted 418/588 and level 2 accepted 390/588. These counts measure analysis only. |
+
+### Audit reproductions
+
+| Input | Result |
+|---|---|
+| Raw `fill_i32` with a space before the work-item ID argument list | Both profiles returned UNKNOWN (`sourceUndefined`) on prove and strict replay. The compact call with undefined group `#99` gave INVALID INPUT. |
+| `add3_i32` with a discarded load from unused parameter 3 | Both profiles returned UNKNOWN (`openObligation`) on prove and strict replay. |
+| `fill_i32` with `add nuw` restricting the scalar to zero | UNKNOWN on prove and strict replay. Differential testing compared one valid input and skipped 15 outside the domain. |
+| `add_nsw_i32` with two buffers named `b` | INVALID INPUT (`contractUnsat`) before interpretation. |
+
+Strict replay rejected all five old audit certificates for claim version mismatch.
+Regenerate certificates with claim version 5. A verified result covers the supplied
+IR and the TV2 instruction sequence from `AbiEntry` to halt. The log theorem applies
+to the synchronous machine in both profiles. The run did not test hardware, validate
+upstream semantics independently or prove the optimization pipeline from raw IR.
+
+## Historical claim version 4 CI run
+
+The remaining sections record the earlier release gate at `a9e2daf`. The matrix
+files for that run are available at that revision.
 
 | Item | Value |
 |---|---|
