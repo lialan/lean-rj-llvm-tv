@@ -1,0 +1,21 @@
+llvm: 24.0.0git (built from unknown, /home/nod/.cache/rjtv-pr/bin-474093f3b2a8/../include/llvm/Support/VCSRevision.h)
+lld: AMD LLD 22.0.0 (/longer_pathname_so_that_rpms_can_support_packaging_the_debug_info_for_all_os_profiles/src/llvm-project/llvm f58b06dce1f9c15707c5f808fd002e18c2accf7e) (compatible with GNU linkers)
+target: amdgcn-amd-amdhsa cpu=gfx1250 attr=+wavefrontsize32
+tool binaries (sha256):
+  e421c6bdb6056667d1a681c1736d0b92ef115634d318bf63e0311436f3d9d408  /home/nod/.cache/rjtv-pr/bin-474093f3b2a8/opt
+  1c18f4180fd944306dce922012f2155b6122961bd6714f8daa70721f16aba0ce  /home/nod/.cache/rjtv-pr/bin-474093f3b2a8/llc
+  15f4f679e583f488529a417d71b5197c8dbe47b668d50cdbc19d265a51aebd70  /home/nod/.cache/rjtv-pr/bin-474093f3b2a8/llvm-objdump
+  1acc06a3f8b12bc310919be73b79952279993fa82a984140e4e623df36487da7  /opt/rocm/llvm/bin/ld.lld
+commands:
+  /home/nod/.cache/rjtv-pr/bin-474093f3b2a8/opt -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -mattr=+wavefrontsize32 -O3 -S source.ll -o input.raw.ll
+  python3 scripts/strip_abi_hints.py input.raw.ll input.ll
+    strip_abi_hints: @t_max_i16_v_test_imax_sge_v3i16: removed "amdgpu-no-workitem-id-x" from group #1
+  /home/nod/.cache/rjtv-pr/bin-474093f3b2a8/llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -mattr=+wavefrontsize32 -O3 input.ll -o kernel.s
+  /home/nod/.cache/rjtv-pr/bin-474093f3b2a8/llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -mattr=+wavefrontsize32 -O3 -filetype=obj input.ll -o kernel.o
+  /opt/rocm/llvm/bin/ld.lld -shared kernel.o -o kernel.hsaco
+sha256:
+  80ce803f8a1616c2b4a7242b34a31139f4b7c7c10abeca029fcf1609ce9e04d1  source.ll
+  2ad9b164dbc6c68a77308793d26fe18f3fd49286b072761a3fb3f7308f59deb6  input.raw.ll
+  92d0aa9d6570d5e24837512fcee8a9ce303d38b33af21c2d25d60213e1279885  input.ll
+  fcbe9f6fdb94db81b6d6ac2a91494b80ed84f5dad0d1f043e3d0340502de8548  kernel.o
+  8bb7b74b333375991fe021b2009acb483991e9c349989ceb2a8d9784d3de3c16  kernel.hsaco
