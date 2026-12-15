@@ -300,7 +300,8 @@ fi
 # contract that does not state exactly the source's obligations is INVALID INPUT (3). All the
 # verdicts come before any Lean run.
 if python3 -I scripts/asm_words.py --asm "$fill/kernel.s" --kernel fill_i32 >/dev/null 2>&1; then
-cls="ifelse_i32 select_i32 uniform_i32 sum4_i32 sum_n_i32 prod_n_i32 add_nsw_i32 relu_i32 abs_i32 shlv_i32 minmax_i32 ordisj_i32 not_i32 lshrc_i32"
+cls="ifelse_i32 select_i32 uniform_i32 sum4_i32 sum_n_i32 prod_n_i32 add_nsw_i32 relu_i32 abs_i32 shlv_i32 minmax_i32 ordisj_i32 not_i32 lshrc_i32
+bitop3_mux_i32 bitop3_mux_gisel_i32 bitop3_orand_i32 bitop3_orxor_i32 bitop3_andnot_i32 bitop3_shared_i32"
 for k in $cls; do
   "$rjtv" contract --source "fixtures/$k/input.ll" --kernel "$k" >"$tmp/m/$k.json" 2>/dev/null ||
     fail "contract_$k" "rjtv contract failed"
@@ -344,6 +345,14 @@ mut("minmax_i32", "minmax_maxmin", "v_minmax_u32 v1, v1, v2, s10", "v_maxmin_u32
 mut("ordisj_i32", "ordisj_and", "v_or_b32_e32 v1, v2, v1", "v_and_b32_e32 v1, v2, v1")
 mut("not_i32", "not_mov", "v_not_b32_e32 v1, v1", "v_mov_b32_e32 v1, v1")
 mut("lshrc_i32", "lshrc_const", "v_lshrrev_b32_e32 v1, 5, v1", "v_lshrrev_b32_e32 v1, 4, v1")
+# v_bitop3_b32: a wrong truth table, swapped operands, a wrong literal operand
+mut("bitop3_mux_i32", "b3_mux_table", "bitop3:0xe4", "bitop3:0xe5")
+mut("bitop3_mux_i32", "b3_mux_swap", "v_bitop3_b32 v1, v1, v2, s10", "v_bitop3_b32 v1, v2, v1, s10")
+mut("bitop3_mux_gisel_i32", "b3_muxg_table", "bitop3:0xd8", "bitop3:0xe4")
+mut("bitop3_orand_i32", "b3_orand_table", "bitop3:0xc8", "bitop3:0xe8")
+mut("bitop3_orxor_i32", "b3_orxor_lit", "v_bitop3_b32 v1, v2, 0xff, v1", "v_bitop3_b32 v1, v2, 0xfe, v1")
+mut("bitop3_andnot_i32", "b3_andnot_swap", "v_bitop3_b32 v1, v2, v1, v2", "v_bitop3_b32 v1, v1, v2, v1")
+mut("bitop3_shared_i32", "b3_shared_table", "bitop3:0x90", "bitop3:0x10")
 # input.ll
 mut("ifelse_i32", "src_cf_const", "icmp samesign ult i32 %i, 16", "icmp samesign ult i32 %i, 17",
     "input.ll")
@@ -365,6 +374,7 @@ mut("relu_i32", "src_relu_const", "@llvm.smax.i32(i32 %x, i32 0)", "@llvm.smax.i
     "input.ll")
 mut("not_i32", "src_not_const", "xor i32 %x, -1", "xor i32 %x, -2", "input.ll")
 mut("lshrc_i32", "src_lshrc_const", "lshr i32 %x, 5", "lshr i32 %x, 6", "input.ll")
+mut("bitop3_orand_i32", "src_b3_orand_or", "and i32 %t, %s", "or i32 %t, %s", "input.ll")
 # contracts: the obligation dropped, weakened (nuw in place of nsw), doubled; an obligation on
 # a kernel without one
 for k in ["add_nsw_i32", "abs_i32", "shlv_i32", "ordisj_i32"]:
@@ -387,7 +397,10 @@ for mk in cf_cmpx_gt:ifelse_i32 cf_xor_const:ifelse_i32 cf_restore_and:ifelse_i3
     sumn_cmp_one:sum_n_i32 sumn_br_scc0:sum_n_i32 sumn_counter_keep:sum_n_i32 sumn_clamp:sum_n_i32 \
     prodn_cmp_eq:prod_n_i32 prodn_counter_up:prod_n_i32 prodn_xor_a:prod_n_i32 nsw_sub:add_nsw_i32 \
     relu_min:relu_i32 relu_const:relu_i32 abs_min:abs_i32 shlv_swap:shlv_i32 \
-    minmax_maxmin:minmax_i32 ordisj_and:ordisj_i32 not_mov:not_i32 lshrc_const:lshrc_i32; do
+    minmax_maxmin:minmax_i32 ordisj_and:ordisj_i32 not_mov:not_i32 lshrc_const:lshrc_i32 \
+    b3_mux_table:bitop3_mux_i32 b3_mux_swap:bitop3_mux_i32 b3_muxg_table:bitop3_mux_gisel_i32 \
+    b3_orand_table:bitop3_orand_i32 b3_orxor_lit:bitop3_orxor_i32 \
+    b3_andnot_swap:bitop3_andnot_i32 b3_shared_table:bitop3_shared_i32; do
   m="${mk%%:*}" k="${mk##*:}"
   prove_case "$m" "$tmp/m/$m.s" "fixtures/$k/input.ll" "$k" "$tmp/m/$k.json" 2
 done
@@ -395,7 +408,7 @@ for mk in src_cf_const:ifelse_i32 src_cf_swap:ifelse_i32 src_sel_swap:select_i32
     src_uni_cmp:uniform_i32 src_sum4_trip:sum4_i32 src_sumn_clamp:sum_n_i32 src_prodn_xor:prod_n_i32 \
     src_nsw_sub:add_nsw_i32 src_shlv_lshr:shlv_i32 src_ordisj_xor:ordisj_i32 \
     src_minmax_umin:minmax_i32 src_relu_const:relu_i32 src_not_const:not_i32 \
-    src_lshrc_const:lshrc_i32; do
+    src_lshrc_const:lshrc_i32 src_b3_orand_or:bitop3_orand_i32; do
   m="${mk%%:*}" k="${mk##*:}"
   # The canonical contract of the mutated source (an INVALID INPUT would hide the check).
   "$rjtv" contract --source "$tmp/m/$m.ll" --kernel "$k" >"$tmp/m/$m.json" 2>/dev/null ||

@@ -39,7 +39,7 @@ open RjIsa
 /-- The table's version: the table, the lean-rj-isa pin, the rocjitsu commit it mirrors and the
 LLVM commit of the fixtures. -/
 def tableVersion : String :=
-  "timing-table-3 (lean-rj-isa e9aa4820db64, rocjitsu e74d2436, LLVM dad0d102e174)"
+  "timing-table-4 (lean-rj-isa e9aa4820db64, rocjitsu e74d2436, LLVM dad0d102e174)"
 
 /-- One source of evidence for a cell. -/
 inductive Src where
@@ -498,6 +498,7 @@ def table : List Row :=
     valuRow 851 "v_maxmin_i32" "VOP3 (2 dwords)" "src0, src1, src2" "357",
     valuRow 790 "v_med3_u32" "VOP3 (2 dwords)" "src0, src1, src2" "311",
     valuRow 789 "v_med3_i32" "VOP3 (2 dwords)" "src0, src1, src2" "310",
+    valuRow 809 "v_bitop3_b32" "VOP3 (2 dwords)" "src0, src1, src2" "318",
     { cls := 1, mnemonic := "s_mov_b32", enc := "SOP1 (+ literal)",
       encEv := [.rj "RjIsa/Exec/Families/Cdna5/Gen/Salu.lean" "2280"]
       reads := "sS, or none for a constant", writes := "sD"

@@ -69,6 +69,16 @@ def ssrcOf (o : Operand.Cdna5.Opnd) : Option SrcK :=
   | some k => some (.sgpr k)
   | none => constOf o
 
+/-- The three-source operation of a decoded instruction. `v_bitop3_b32` (class 809) takes its
+truth table from the fields `omod`, `abs`, `neg` (`RjIsa.Exec.Cdna5.Vint.termEval`, `.bitop3`);
+CLAMP must be clear. -/
+def VTern.ofDec (d : Decode.Cdna5.DecodedInst) : Option VTern :=
+  if d.cls = 809 then
+    if d.get "clamp" = 0 then
+      some (.bitop3 (BitVec.ofNat 8 ((d.get "omod" <<< 6) ||| (d.get "abs" <<< 3) ||| d.get "neg")))
+    else none
+  else VTern.ofCls d.cls
+
 /-- The `TI` of a decoded instruction of `n` words, or `none` outside the supported set. -/
 def classify (d : Decode.Cdna5.DecodedInst) (n : Nat) : Option TI :=
   let i := Step.Cdna5.instOfDecoded d
@@ -100,8 +110,9 @@ def classify (d : Decode.Cdna5.DecodedInst) (n : Nat) : Option TI :=
     let a ← srcOf (Cdna5.opnd i.srcs 0)
     let c ← srcOf (Cdna5.opnd i.srcs 1)
     some (.vbin (.bin op) n D a c)
-  | 836 | 837 | 810 | 839 | 818 | 838 | 824 | 825 | 776 | 850 | 849 | 852 | 851 | 790 | 789 => do
-    let op ← VTern.ofCls d.cls
+  | 836 | 837 | 810 | 839 | 818 | 838 | 824 | 825 | 776 | 850 | 849 | 852 | 851 | 790 | 789
+  | 809 => do
+    let op ← VTern.ofDec d
     let D ← vgprOf? (Cdna5.opnd i.dsts 0)
     let a ← srcOf (Cdna5.opnd i.srcs 0)
     let c ← srcOf (Cdna5.opnd i.srcs 1)

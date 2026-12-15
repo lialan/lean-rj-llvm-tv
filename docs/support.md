@@ -161,6 +161,13 @@ inputs (`OblsHold`); an obligation is never dropped:
   `v_not_b32`; `v_mul_lo_u32`, `v_mov_b32_e64`, `v_or3_b32`, `v_xor3_b32`, `v_and_or_b32`,
   `v_lshl_add_u32`, `v_add_lshl_u32`, `v_bfe_u32`, `v_minmax/maxmin_i32/u32`, `v_med3_i32/u32`;
   `s_mov_b32`, `s_mul_i32`; literal constants.
+* `v_bitop3_b32 vD, a, b, c bitop3:t` (`VTern.bitop3 t`, class 809) with any 8-bit truth table
+  `t` (the decoded fields `omod`, `abs`, `neg`), CLAMP clear; sources VGPRs, SGPRs, inline
+  constants and literals, the same source more than once. The step is lean-rj-isa's
+  `mirrorT_bitop3_b32` under the modifier word `t` (`VTern.mv`); the value is
+  `RjArith.Int.truthTableWords` of the table as an `LExpr` (`VTern.bitop3E`, `eval_bitop3E`).
+  In the control-flow class too (`cfTgtAnalyze` uses `classify`). Not supported:
+  `v_bitop3_b16`, `v_bfi_b32`, `v_xnor_b32`.
 * `global_load_b32` and one `global_store_b32`, `scale_offset`, offset 0, lane-indexed address,
   the base a pointer parameter.
 * Rejected: other opcodes (`v_cmp_*`/`v_cndmask_b32`, `v_mul_hi_*`, `v_bfe_i32`, `s_add_co_i32`,
@@ -169,10 +176,16 @@ inputs (`OblsHold`); an obligation is never dropped:
 
 **Join**: the source and machine expressions have the same normal form (`rnormE`,
 `RjLLVM/Gen/Ring.lean`): polynomials over `ℤ / 2^32` for `+`, `-`, `*`, `not`, `shl` by a
-constant and constants (`xor x, -1` as `not x`); `and`, `or`, `xor`, `smin`, `smax`, `umin`,
-`umax`, `lshr`, `ashr` and the shifts by a register are atoms, the first seven up to
-commutativity and associativity of each one operation. An equal value with another normal form
-gives UNKNOWN.
+constant and constants (`xor x, -1` as `not x`); `smin`, `smax`, `umin`, `umax`, `lshr`,
+`ashr` and the shifts by a register are atoms, the first four up to commutativity and
+associativity of each one operation. A maximal subterm of `and`, `or`, `xor` and `not` (a
+bitwise region) with at most six distinct leaves (its operands that are not bitwise nodes, in
+normal form; a constant leaf takes part bit by bit) gets the canonical form of its truth table
+(`finish`, `finish_sound`): a decision tree on the sorted leaves, so `(x & y) | s`, its
+`v_bitop3_b32` form and any other bitwise expression of the same function of the same leaves
+have one form (`(x ^ c) & x` and `x & ~c` too). A leaf on which the region does not depend is
+dropped; a single leaf and its complement stay in ring form. A region with more than six leaves
+is an atom as before. An equal value with another normal form gives UNKNOWN.
 
 **Control flow** (`RjLLVM/Gen/CFG/`, theorems `cf_tv`, `cf_tvF`; fixtures `ifelse_i32`,
 `select_i32`, `uniform_i32`, `sum4_i32`, `sum_n_i32`, `prod_n_i32`; on the `rjtv prove` path at

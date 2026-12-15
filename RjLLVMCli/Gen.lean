@@ -58,7 +58,9 @@ def VBin.toLean (op : VBin) : String :=
   let o := (reprStr op.op).replace "RjLLVM.Gen.Target.BOp" ""
   s!"⟨{o}, {op.v3}⟩"
 
-def VTern.toLean (op : VTern) : String := (reprStr op).replace "RjLLVM.Gen.Target.VTern" ""
+def VTern.toLean : VTern → String
+  | .bitop3 t => s!"(.bitop3 {t.toNat}#8)"
+  | op => (reprStr op).replace "RjLLVM.Gen.Target.VTern" ""
 
 def VUn.toLean (op : VUn) : String := (reprStr op).replace "RjLLVM.Gen.Target.VUn" ""
 

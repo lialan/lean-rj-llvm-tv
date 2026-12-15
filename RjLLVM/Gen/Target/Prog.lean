@@ -43,7 +43,7 @@ The supported instructions:
 The one-source VALU and the SALU operations are operations of `vbin` (`VOp`), not constructors of
 `TI`: the proofs of `RjLLVM.Refinement` match on the constructors of `TI`, and they treat each
 ALU constructor through `InstOkW` and `postW` with an arbitrary write list.
-| `vtern` | `v_add3_u32`, `v_lshl_or_b32`, `v_mad_u32`, `v_or3_b32`, `v_xor3_b32`, `v_and_or_b32`, `v_lshl_add_u32`, `v_add_lshl_u32`, `v_bfe_u32`, `v_minmax/maxmin_i32/u32`, `v_med3_i32/u32` (`VTern`) |
+| `vtern` | `v_add3_u32`, `v_lshl_or_b32`, `v_mad_u32`, `v_or3_b32`, `v_xor3_b32`, `v_and_or_b32`, `v_lshl_add_u32`, `v_add_lshl_u32`, `v_bfe_u32`, `v_minmax/maxmin_i32/u32`, `v_med3_i32/u32`, `v_bitop3_b32` (`VTern`) |
 | `lload` | `global_load_b32 vD, vV, s[S:S+1] scale_offset` |
 | `lstore` | `global_store_b32 vV, vR, s[S:S+1] scale_offset` |
 | `bload` | `buffer_load_b32 vD, vV, s[R:R+3], null offen offset:c` |
@@ -534,6 +534,9 @@ inductive VTern where
   | med3U
   /-- `v_med3_i32`. -/
   | med3I
+  /-- `v_bitop3_b32` with the truth table `t` (`bitop3:t`): bit `i` of the result is bit
+  `4 * a_i + 2 * b_i + c_i` of `t`. -/
+  | bitop3 (t : BitVec 8)
   deriving DecidableEq, Repr
 
 namespace VTern
@@ -555,7 +558,10 @@ def cls : VTern → Nat
   | .maxminI => 851
   | .med3U => 790
   | .med3I => 789
+  | .bitop3 _ => 809
 
+/-- The operation of a decoder class without other fields (`v_bitop3_b32` needs its table:
+`RjLLVM.Gen.Target.classify`). -/
 def ofCls : Nat → Option VTern
   | 836 => some .add3
   | 837 => some .lshlOr
@@ -591,6 +597,7 @@ def F : VTern → BitVec 32 → BitVec 32 → BitVec 32 → BitVec 32
   | .maxminI => lane_maxmin_i32
   | .med3U => lane_med3_u32
   | .med3I => lane_med3_i32
+  | .bitop3 t => lane_bitop3_b32 (t.setWidth 64)
 
 /-- The `rj_arith` entry of the model. -/
 def m : VTern → RjArith.Mirror
@@ -609,8 +616,32 @@ def m : VTern → RjArith.Mirror
   | .maxminI => RjArith.Api.rj_arith_v_maxmin_i32_w32
   | .med3U => RjArith.Api.rj_arith_v_med3_u32_w32
   | .med3I => RjArith.Api.rj_arith_v_med3_i32_w32
+  | .bitop3 _ => RjArith.Api.rj_arith_v_bitop3_b32_w32
 
-theorem mirror : ∀ op : VTern, MirrorT op.m 0 op.F
+/-- The modifier word of the entry: the truth table of `v_bitop3_b32` (without CLAMP), zero for
+the others. -/
+def mv : VTern → BitVec 64
+  | .bitop3 t => t.setWidth 64
+  | _ => 0
+
+theorem bitop3_mods (t : BitVec 8) :
+    t.setWidth 64 &&& ~~~(RjArith.Int.bitop3TableMask ||| RjArith.aluClamp) = 0 := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_setWidth, BitVec.getLsbD_not, BitVec.getLsbD_or,
+    RjArith.Int.bitop3TableMask, RjArith.aluClamp]
+  by_cases h8 : i < 8
+  · have key : ∀ i < 8, (255#64).getLsbD i = true := by decide
+    simp [key i h8]
+  · simp [BitVec.getLsbD_of_ge t i (by omega)]
+
+theorem bitop3_hi (t : BitVec 8) : t.setWidth 64 >>> 32 = 0 := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.getLsbD_ushiftRight, BitVec.getLsbD_setWidth]
+  simp [BitVec.getLsbD_of_ge t (32 + i) (by omega)]
+
+theorem mirror : ∀ op : VTern, MirrorT op.m op.mv op.F
   | .add3 => mirrorT_add3_u32
   | .lshlOr => mirrorT_lshl_or_b32
   | .mad => mirrorT_mad_u32
@@ -626,6 +657,42 @@ theorem mirror : ∀ op : VTern, MirrorT op.m 0 op.F
   | .maxminI => mirrorT_maxmin_i32
   | .med3U => mirrorT_med3_u32
   | .med3I => mirrorT_med3_i32
+  | .bitop3 t => mirrorT_bitop3_b32 _ (bitop3_mods t) (bitop3_hi t)
+
+/-- The word of bit `i` of the truth table `t`: all ones or zero. -/
+def tword (t : BitVec 8) (i : Nat) : LExpr := .const (if t.getLsbD i then 4294967295 else 0)
+
+/-- `(m & y) | (~m & n)`. -/
+def chooseE (m y n : LExpr) : LExpr := .ac .or (.ac .and m y) (.ac .and (.not m) n)
+
+/-- `v_bitop3_b32` of the table `t` as an `LExpr`: the selections of
+`RjArith.Int.truthTableWords` on `a`, then `b`, then `c`, with the table words as constants. -/
+def bitop3E (t : BitVec 8) (a b c : LExpr) : LExpr :=
+  chooseE a (chooseE b (chooseE c (tword t 7) (tword t 6)) (chooseE c (tword t 5) (tword t 4)))
+    (chooseE b (chooseE c (tword t 3) (tword t 2)) (chooseE c (tword t 1) (tword t 0)))
+
+theorem tableWord_eq (t : BitVec 8) (i : Nat) :
+    (0 - ((t.setWidth 32 >>> i) &&& 1) : BitVec 32) =
+      BitVec.ofNat 32 (if t.getLsbD i then 4294967295 else 0) := by
+  have h1 : ((t.setWidth 32 >>> i) &&& 1 : BitVec 32) = if t.getLsbD i then 1 else 0 := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro k hk
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_ushiftRight, BitVec.getLsbD_setWidth]
+    by_cases h0 : k = 0
+    · subst h0
+      cases h : t.getLsbD i
+      · simp [h]
+      · have := BitVec.lt_of_getLsbD h; simp [h]; omega
+    · cases t.getLsbD i <;> simp [BitVec.getLsbD_one, h0]
+  rw [h1]
+  cases t.getLsbD i <;> decide
+
+theorem eval_bitop3E (t : BitVec 8) (a b c : LExpr) (ρ : Env) :
+    (bitop3E t a b c).eval ρ = lane_bitop3_b32 (t.setWidth 64) (a.eval ρ) (b.eval ρ) (c.eval ρ) := by
+  rw [lane_bitop3_b32, BitVec.setWidth_setWidth_of_le _ (by omega), BitVec.setWidth_eq]
+  simp only [RjArith.Int.truthTableWords, RjArith.Int.tableWords, Vector.getElem_ofFn,
+    tableWord_eq]
+  rfl
 
 /-- The value as an `LExpr` of the sources' values. A shift amount or a bit-field operand reads
 its low 5 bits: a constant gives the constant form; `v_bfe_u32` needs constants. -/
@@ -648,6 +715,7 @@ def expr : VTern → LExpr → LExpr → LExpr → Option LExpr
   | .maxminI, a, b, c => some (.ac .smin (.ac .smax a b) c)
   | .med3U, a, b, c => some (.ac .umax (.ac .umin (.ac .umax a b) c) (.ac .umin a b))
   | .med3I, a, b, c => some (.ac .smax (.ac .smin (.ac .smax a b) c) (.ac .smin a b))
+  | .bitop3 t, a, b, c => some (bitop3E t a b c)
 
 theorem toNat_and31 {v : Nat} (hv : v < 2 ^ 32) : (BitVec.ofNat 32 v &&& 31#32).toNat = v % 32 := by
   rw [BitVec.toNat_and, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hv,
@@ -721,6 +789,8 @@ theorem eval_expr {op : VTern} {a b c e : LExpr} (h : op.expr a b c = some e) (�
   · simp only [expr, Option.some.injEq] at h; subst h
     show smaxV (sminV (smaxV _ _) _) (sminV _ _) = _
     rw [F, lane_med3_i32_eq]
+  · simp only [expr, Option.some.injEq] at h; subst h
+    rw [F, eval_bitop3E]
 
 end VTern
 

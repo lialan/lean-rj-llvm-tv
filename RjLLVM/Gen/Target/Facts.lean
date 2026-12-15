@@ -206,7 +206,7 @@ theorem vtern_ok {b : BitVec 64} {code : Array (BitVec 32)} {k n D : Nat} {op : 
     (hf : Table.forms5 (dOf op.cls code k n).cls = some f) (hkern : f.kernel = .body bd)
     (hsalu : f.isSalu = false)
     (hbody : bd cfg (Step.Cdna5.instOfDecoded (dOf op.cls code k n)) =
-      Glue.Cdna5.executeTernary32 cfg name op.m (cfg).arithmeticFlags 0 dst { o := oa }
+      Glue.Cdna5.executeTernary32 cfg name op.m (cfg).arithmeticFlags op.mv dst { o := oa }
         { o := oc } { o := oe } 0xF 0xF)
     (hdst : vgprOf? dst = some D) (ha : SrcIs oa a) (hc : SrcIs oc c) (he : SrcIs oe e) :
     TI.Ok b code k (.vtern op n D a c e) :=
