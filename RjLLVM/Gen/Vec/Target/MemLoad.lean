@@ -326,10 +326,9 @@ theorem leValue_range (g : Nat → BitVec 8) (x n : Nat) :
 
 /-- The `sz` bytes of a response slot. -/
 theorem slice_vload {resp : Array (BitVec 8)} {g : Nat → BitVec 8} {E : BitVec 64}
-    {a : Nat → Nat} {sz : Nat} (hS : 0 < sz) (hr : ∀ j, resp.getD j 0 = vloadResp g E a sz j)
+    {a : Nat → Nat} {sz : Nat} (hr : ∀ j, resp.getD j 0 = vloadResp g E a sz j)
     {l : Nat} (hl : l ∈ Lanes.lanesOf E.toNat 32) :
     BitVec.ofNat 32 (leValue (slice resp (l * sz) sz)) = ldVal g (a l) sz := by
-  have _ := hS
   have e : slice resp (l * sz) sz = (Array.range sz).map fun i => g (a l + i) := by
     apply Array.ext
     · simp [slice]
@@ -390,6 +389,434 @@ theorem writeVgprResult_vload (Y : WaveState cfg) {q : Mem.Cdna5.VectorReq} {E :
     Bool.false_and, Bool.false_eq_true, ↓reduceIte, Nat.one_mul, hmin, Bool.or_self,
     Bool.and_false]
   rw [show Mem.lanesOf E 32 = Lanes.lanesOf E.toNat 32 from rfl] at *
-  rw [slice_vload hS hr hl]
+  rw [slice_vload hr hl]
+
+/-! ## The issue -/
+
+/-- The gfx1250 initiation of a per-lane global load whose EXEC lanes ascend: its transfers. -/
+theorem initiate5_vload (s : WaveState cfg) {q : Mem.Cdna5.VectorReq} {E : BitVec 64}
+    {a : Nat → Nat} {D sz : Nat} (h : VLoadReq q E a D sz) (hS : 0 < sz) (hasc : LaneAsc E a sz)
+    (pc : BitVec 64) (m : MemSys) (htop : ∀ l < 32, E.getLsbD l = true → a l + sz ≤ 2 ^ 64)
+    (hdata : ∀ l < 32, E.getLsbD l = true → ∀ x, a l ≤ x → x < a l + sz →
+      DataOk m.vm.layout .read x)
+    (hs : Scripted m.vm) (hp : 0 < m.vm.layout.pageBytes) :
+    ∃ st' m', Mem.Cdna5.Pipe.initiate s
+        { p := .vector { req := q.toVectorReq, pipe := .global, issuePc := pc } } m =
+      (.complete, none, { p := .vector st', privateMemviol := false }, m') ∧
+      st'.req = q.toVectorReq ∧ (∀ j, st'.response.getD j 0 = vloadResp m.vm.mem.get E a sz j) ∧
+      m'.vm.mem = m.vm.mem ∧ m'.vm.layout = m.vm.layout ∧ Scripted m'.vm ∧ m'.lds = m.lds ∧
+      LogExt m.vm m'.vm ((Lanes.laneOrderedRuns q.toVectorReq.addrs E.toNat 32 sz).flatMap
+        fun r => transferKeys m.vm.layout.pageBytes .read r.address r.size) := by
+  obtain ⟨st', m', e, r1, r2, r3, r4, r5, r6, r7⟩ :=
+    texelAccess_vload s h hS hasc pc m htop hdata hs hp
+  refine ⟨st', m', ?_, r1, r2, r3, r4, r5, r6, r7⟩
+  have hl : q.toVectorReq.laneMask = E := h.lanes
+  have hat : Mem.rejectsAtomic q.toVectorReq false = false := by
+    simp [Mem.rejectsAtomic, h.atomic]
+  have hpa : Mem.rejectsPrivateAtomic q.toVectorReq E = false := by
+    simp [Mem.rejectsPrivateAtomic, h.scratch]
+  have hpl : (Pipeline.global == Pipeline.local) = false := rfl
+  unfold Mem.Cdna5.Pipe.initiate Mem.Cdna5.Pipe.initiateGlobal
+  simp only [hl, hat, hpa, hpl, Bool.false_eq_true, ↓reduceIte, Verify.MachineMem.zero_and64,
+    Verify.MachineMem.and_not_zero64, Verify.MachineMem.zero_bne64, e,
+    Verify.MachineMem.zero_beq64, Bool.or_true]
+
+theorem memIssue_vload {w : Array (BitVec 32)} {d : Decode.Cdna5.DecodedInst} {k : Nat}
+    {name : String} {bf : Mem.Cdna5.MemFn} {vt : Variant} {q : Mem.Cdna5.VectorReq}
+    {E : BitVec 64} {a : Nat → Nat} {D sz : Nat} {s : WaveState cfg} {m : MemSys}
+    (hd : Decode.Cdna5.decodeWindow Decode.Cdna5.gfx1250Features w = .ok (d, k))
+    (hsz : d.words.size = k)
+    (hform : Table.forms5 d.cls = some (Mem.Cdna5.memForm name bf))
+    (hmeta : Mem.Cdna5.Issue.metaOf (Step.Cdna5.instOfDecoded d) = some vt)
+    (hva : vt.addressing = .global) (htok : vt.info.tokens = [.loadcnt])
+    (hbody : (ExceptT.run (bf cfg (Step.Cdna5.instOfDecoded d))).run (readLoc s) =
+      .ok { result := { writes := [] }, req := some (.global q) })
+    (hq : VLoadReq q E a D sz) (hS : 0 < sz) (hS4 : sz ≤ 4) (hasc : LaneAsc E a sz)
+    (hD : ownsVgpr cfg D 1 = true)
+    (htop : ∀ l < 32, E.getLsbD l = true → a l + sz ≤ 2 ^ 64)
+    (hdata : ∀ l < 32, E.getLsbD l = true → ∀ x, a l ≤ x → x < a l + sz →
+      DataOk m.vm.layout .read x)
+    (hs : Scripted m.vm) (hp : 0 < m.vm.layout.pageBytes) (hvm : s.wait.vmcnt.toNat < 63) :
+    ∃ dn, Machine.Cdna5.memIssue cfg Table.forms5 w s m = .ok (.done dn) ∧
+      dn.fx.cancelled = false ∧ dn.post = issuePost s (vloadW m.vm.mem.get E a D sz) k ∧
+      dn.mem.vm.mem = m.vm.mem ∧ dn.mem.vm.layout = m.vm.layout ∧ Scripted dn.mem.vm ∧
+      LogExt m.vm dn.mem.vm ((Lanes.laneOrderedRuns q.toVectorReq.addrs E.toNat 32 sz).flatMap
+        fun r => transferKeys m.vm.layout.pageBytes .read r.address r.size) := by
+  have hwf : Step.Cdna5.wrongFamily cfg = none := rfl
+  have hcls : (Step.Cdna5.instOfDecoded d).cls = d.cls := rfl
+  have hb' : (ExceptT.run (bf cfg (Step.Cdna5.instOfDecoded d))).run
+      (readLoc (issuePre s)) = .ok { result := { writes := [] }, req := some (.global q) } := by
+    rw [readLoc_issuePre]; exact hbody
+  unfold Machine.Cdna5.memIssue
+  rw [hd]
+  simp only [hwf, hcls, hform]
+  rw [executeLocked_memForm (q := .global q) (by
+    change Rd.run (readLoc (issuePre s)) _ = _
+    exact hb')]
+  rw [formRequest_memForm (q := .global q) (by
+    change Rd.run (readLoc (issuePre s)) _ = _
+    exact hb')]
+  simp only [WaveSctrl.raiseAluCauses_zero, issuePre_eq]
+  have he : (issuePre s).execError.isSome = false := rfl
+  have hc : ((issuePre s).trap.pendingAluCauses &&& (issuePre s).aluExceptionTrapEnables != 0) =
+      false := by
+    show ((0 : BitVec 32) &&& _ != 0) = false
+    simp
+  have hm : ((Mem.Cdna5.memForm name bf).mem.isNone &&
+      (Mem.Cdna5.memForm name bf).memAt.isNone &&
+      (Mem.Cdna5.Gen.Meta.classMeta d.cls).isSome) = false := rfl
+  simp only [he, hc, hm, Bool.false_eq_true, ↓reduceIte]
+  have hlsd : Mem.Cdna5.Pipe.ldsSourceData (cfg).waveSize.lanes (issuePre s).exec m.lds q = q := by
+    simp [Mem.Cdna5.Pipe.ldsSourceData, hq.ldsSrc]
+  have hun : Mem.Cdna5.Pipe.unmodeled (issuePre s).ident.clusterSize.toNat q = none := by
+    simp [Mem.Cdna5.Pipe.unmodeled, hq.cluster]
+  have hrv : ∀ pc, _ := fun pc => routeVector5_global (issuePre s) (some vt) q.toVectorReq
+    pc (by simp [hva])
+  have htag : ((Mem.Cdna5.MemRequest.global q).tag == "local") = false := rfl
+  simp only [Machine.Cdna5.issueRequest1, hmeta, hlsd, hun, htag, Bool.false_eq_true,
+    ↓reduceIte, hrv, hq.block]
+  unfold Machine.Cdna5.issueRouted1
+  have htk : ∀ pc, Mem.Issue.tokensOf (some vt)
+      (.vector { req := q.toVectorReq, pipe := .global, issuePc := pc }) =
+      [.loadcnt] := by
+    intro pc
+    simp [Mem.Issue.tokensOf, htok]
+  simp only [htk]
+  obtain ⟨st', m', hI, i1, i2, i3, i4, i5, i6, i7⟩ := initiate5_vload
+    (Mem.Issue.acquire (issuePre s) [.loadcnt]) hq hS hasc s.clearExecError.pc
+    (Mem.Issue.stamp (Mem.Issue.acquire (issuePre s) [.loadcnt]) m) htop hdata hs hp
+  simp only [hI]
+  have hcu : (VmOutcome.complete == VmOutcome.unavailable) = false := rfl
+  have hcc : (VmOutcome.complete == VmOutcome.complete) = true := rfl
+  have hC := complete5_load (Mem.Issue.acquire (issuePre s) [.loadcnt]) st' m'
+    (by rw [i1]; exact hq.isLoad) (by rw [i1]; exact hq.ds2) (by rw [i1]; exact hq.transpose)
+    (by rw [i1]; exact hq.ldsDst) (by rw [i1]; exact hq.buf)
+  simp only [hcu, hcc, Bool.false_eq_true, ↓reduceIte, hC]
+  have hW : writeVgprResult (Mem.Issue.acquire (issuePre s) [.loadcnt]) st'.req st'.response
+      st'.req.laneMask = (Lanes.lanesOf E.toNat 32).foldl
+        (fun Y l => Y.writeCell (.vgpr D l) (ldVal m.vm.mem.get (a l) sz))
+        (Mem.Issue.acquire (issuePre s) [.loadcnt]) := by
+    rw [i1, show q.toVectorReq.laneMask = E from hq.lanes]
+    exact writeVgprResult_vload _ hq hS hS4 m.vm.mem.get i2 hD
+  simp only [hW]
+  subst hsz
+  refine ⟨_, rfl, rfl, ?_, ?_, ?_, ?_, ?_⟩ <;> dsimp only
+  · exact lload_post s _ D E _ _ rfl hvm
+  · exact i3
+  · exact i4
+  · exact i5
+  · exact LogExt.congr_right (LogExt.congr_left i7 rfl rfl rfl) rfl rfl rfl
+
+/-! ## The machine step -/
+
+/-- The global load at word `k`: a decoded GLOBAL load of one element of `sz` bytes (`0 < sz ≤ 4`,
+zero-extended) with SADDR and no `scale_offset` whose encoding fields are `F`, the SADDR pair,
+the VGPR offset and the destination owned. -/
+structure VLoadOk (b : BitVec 64) (code : Array (BitVec 32)) (k n sz : Nat)
+    (F : Mem.Cdna5.Flat.Fields) : Prop where
+  lt : k < code.size
+  spec : ∃ (d : Decode.Cdna5.DecodedInst) (name : String) (vt : Variant),
+    Decode.Cdna5.decodeWindow Decode.Cdna5.gfx1250Features (code.extract k code.size) =
+      .ok (d, n) ∧ d.words.size = n ∧ Machine.Cdna5.isMemClass d.cls = true ∧
+    Table.forms5 d.cls = some (Mem.Cdna5.memForm name ((vloadSpec name sz).body {})) ∧
+    Mem.Cdna5.Issue.metaOf (Step.Cdna5.instOfDecoded d) = some vt ∧
+    vt.addressing = .global ∧ vt.info.tokens = [.loadcnt] ∧
+    Mem.Cdna5.Flat.Fields.ofWords d.words = F
+  pos : 0 < sz
+  le4 : sz ≤ 4
+  saddr : SaddrOkL F
+  noScale : F.scaleOffset = false
+  ownV : ownsVgpr cfg F.vaddr 1 = true
+  ownD : ownsVgpr cfg F.vdst 1 = true
+  dlt : F.vdst < 1024
+
+/-- **The machine step of a per-lane global load of `sz` bytes** (`global_load_u8/u16/b32 vdst,
+vaddr, s[S:S+1]`, no `scale_offset`): under VGPR-MSB mode 0, when the EXEC lanes' addresses ascend
+(`LaneAsc`) and every lane's `sz` bytes are in bounds on a readable data page, the wave is the
+plain issue of the writes `vloadW`. The bytes, the layout and the script stay; the code stays
+loaded. -/
+theorem machine_step_vload (b : BitVec 64) {code : Array (BitVec 32)}
+    {st : Isa.cdna5.State cfg} {k n sz : Nat} {F : Mem.Cdna5.Flat.Fields}
+    (hiss : RjIsa.Step.issuable st.slot.wave = true)
+    (hrel : inp.releases st.cu.steps = []) (hidle : Idle st) (hl : Loaded b code st)
+    (hS : VLoadOk b code k n sz F) (hpc : st.slot.wave.pc.toNat = b.toNat + 4 * k)
+    (hm : st.slot.wave.vgprMsbMode = 0)
+    (hasc : LaneAsc st.slot.wave.execMask
+      (laneAddrs st.slot.wave F.saddr F.vaddr 1 (Mem.Cdna5.Flat.signedIoffset F)) sz)
+    (htop : ∀ l < 32, st.slot.wave.execMask.getLsbD l = true →
+      laneAddrs st.slot.wave F.saddr F.vaddr 1 (Mem.Cdna5.Flat.signedIoffset F) l + sz ≤ 2 ^ 64)
+    (hdata : ∀ l < 32, st.slot.wave.execMask.getLsbD l = true → ∀ x,
+      laneAddrs st.slot.wave F.saddr F.vaddr 1 (Mem.Cdna5.Flat.signedIoffset F) l ≤ x →
+      x < laneAddrs st.slot.wave F.saddr F.vaddr 1 (Mem.Cdna5.Flat.signedIoffset F) l + sz →
+        DataOk st.cu.mem.vm.layout .read x)
+    (hs : Scripted st.cu.mem.vm) (hvm : st.slot.wave.wait.vmcnt.toNat < 63) :
+    ∃ u, (mmachine cfg Table.forms5 inp).step b () st = .next u ∧
+      u.slot.wave = issuePost st.slot.wave (vloadW st.cu.mem.vm.mem.get st.slot.wave.execMask
+        (laneAddrs st.slot.wave F.saddr F.vaddr 1 (Mem.Cdna5.Flat.signedIoffset F)) F.vdst sz) n ∧
+      u.cu.cursor = st.cu.cursor ∧ Idle u ∧ Loaded b code u ∧
+      u.cu.mem.vm.mem = st.cu.mem.vm.mem ∧
+      u.cu.mem.vm.layout = st.cu.mem.vm.layout ∧ Scripted u.cu.mem.vm ∧
+      LogExt st.cu.mem.vm u.cu.mem.vm
+        (Verify.AccessLog.laneKeys st.cu.mem.vm.layout.pageBytes .read st.slot.wave.execMask
+          (laneAddrs st.slot.wave F.saddr F.vaddr 1 (Mem.Cdna5.Flat.signedIoffset F)) sz) := by
+  obtain ⟨d, name, vt, hd, hsz, hmc, hform, hmeta, hva, htok, hF⟩ := hS.spec
+  have hpg : 0 < st.cu.mem.vm.layout.pageBytes := hl.lines.1
+  obtain ⟨hrun, hq⟩ := vloadReq_of name sz F st.slot.wave hm hS.saddr hS.noScale hS.ownV
+  have hbody : (ExceptT.run ((vloadSpec name sz).body {} cfg (Step.Cdna5.instOfDecoded d))).run
+      (readLoc st.slot.wave) =
+      .ok { result := { writes := [] }
+            req := some (.global (vloadQS name sz F st.slot.wave)) } := by
+    rw [spec_body]
+    have hw : (Step.Cdna5.instOfDecoded d).words = d.words := rfl
+    rw [hw, hF, hrun]
+  have key : ∀ w ic vm, fetch st.cu.icache st.cu.mem.vm st.slot.wave.pc.toNat = .ok (w, ic, vm) →
+      Decode.Cdna5.decodeWindow Decode.Cdna5.gfx1250Features w = .ok (d, n) →
+      vm.layout = st.cu.mem.vm.layout → vm.mem = st.cu.mem.vm.mem →
+      vm.script = st.cu.mem.vm.script →
+      ∃ dn, Machine.Cdna5.memIssueAll cfg Table.forms5 w st.slot.wave { st.cu.mem with vm } =
+        .ok (.done dn) ∧ dn.fx.cancelled = false ∧
+        dn.post = issuePost st.slot.wave (vloadW st.cu.mem.vm.mem.get st.slot.wave.execMask
+          (laneAddrs st.slot.wave F.saddr F.vaddr 1 (Mem.Cdna5.Flat.signedIoffset F)) F.vdst sz)
+          n ∧
+        dn.mem.vm.mem = st.cu.mem.vm.mem ∧
+        dn.mem.vm.layout = st.cu.mem.vm.layout ∧ Scripted dn.mem.vm ∧
+        LogExt vm dn.mem.vm (Verify.AccessLog.laneKeys st.cu.mem.vm.layout.pageBytes .read
+          st.slot.wave.execMask
+          (laneAddrs st.slot.wave F.saddr F.vaddr 1 (Mem.Cdna5.Flat.signedIoffset F)) sz) := by
+    intro w ic vm hf hdw hvl hvm' hvs'
+    have hs' : Scripted vm := fun j => by
+      show vm.script j = _
+      rw [hvs']; exact hs j
+    have hbl : (ExceptT.run ((vloadSpec name sz).body {} cfg (Step.Cdna5.instOfDecoded d))).run
+        (readLoc (Mem.Cdna5.lockedPre st.slot.wave)) =
+        .ok { result := { writes := [] }
+              req := some (.global (vloadQS name sz F st.slot.wave)) } := by
+      rw [readLoc_lockedPre]; exact hbody
+    have ht : Machine.Cdna5.handsOverTensor cfg Table.forms5 w st.slot.wave = false :=
+      handsOverTensor_memForm hdw hform hbl (fun _ h => by cases h)
+    rw [Verify.MachineCdna5Mem.memIssueAll_of_not_tensor _ ht]
+    obtain ⟨dn, h1, h2, h3, h4, h5, h6, h7⟩ := memIssue_vload (m := { st.cu.mem with vm })
+      hdw hsz hform hmeta hva htok hbody hq hS.pos hS.le4 hasc hS.ownD htop
+      (fun l h1 h2 x h3 h4 => by
+        show DataOk vm.layout .read x; rw [hvl]; exact hdata l h1 h2 x h3 h4) hs'
+      (by show 0 < vm.layout.pageBytes; rw [hvl]; exact hpg) hvm
+    refine ⟨dn, h1, h2, ?_, ?_, ?_, h6, ?_⟩
+    · rw [h3]; show issuePost _ (vloadW vm.mem.get _ _ _ _) n = _; rw [hvm']
+    · rw [h4]; exact hvm'
+    · rw [h5]; exact hvl
+    · have e : vm.layout.pageBytes = st.cu.mem.vm.layout.pageBytes := by rw [hvl]
+      rw [Verify.AccessLog.laneOrderedRuns_laneArr hS.pos hq.addr] at h7
+      exact e ▸ h7
+  obtain ⟨w, ic, vm, hf, hdw, hvl, hvm', hvs'⟩ := fetch_decode hl hS.lt hpc hd
+  obtain ⟨dn, h1, h2, h3, h4, h5, h6, h7⟩ := key w ic vm hf hdw hvl hvm' hvs'
+  have hfl : LogExt st.cu.mem.vm vm [] :=
+    Verify.AccessLog.fetch_lines_log hl.fit hl.lines hS.lt (by rw [← hpc]; exact hf)
+  have hpw : Auto.PlainW (vloadW st.cu.mem.vm.mem.get st.slot.wave.execMask
+      (laneAddrs st.slot.wave F.saddr F.vaddr 1 (Mem.Cdna5.Flat.signedIoffset F)) F.vdst sz) :=
+    Auto.plainW_vWrites_range hS.dlt _ _
+  have hiss' : RjIsa.Step.issuable dn.post = true := by
+    rw [h3, issuable_issuePost n (Auto.status_applyWrites hpw _ (.inl rfl))
+      (Auto.status_applyWrites hpw _ (.inr (.inl rfl)))
+      (Auto.status_applyWrites hpw _ (.inr (.inr rfl)))]
+    exact hiss
+  have hcode : ∀ j (h : j < code.size),
+      MachineLift.wordAt dn.mem.vm.mem (b.toNat + 4 * j) = code[j] := by
+    intro j hj
+    rw [h4]; exact hl.words j hj
+  obtain ⟨u, u1, u2, u3, u4, u5, u6⟩ := machine_step_mem (inp := inp) b hiss hrel hidle hl hS.lt
+    hpc hd hmc (fun w' ic' vm' hf' hdw' hvl' hvm'' hvs'' => by
+      rw [hf] at hf'
+      cases hf'
+      exact h1) h2 hiss'
+    (by rw [h3, issuePost_sleep]; exact hidle.sleep)
+    (by rw [h3, issuePost_trap]; exact hidle.pend)
+    h5 hcode
+  refine ⟨u, u1, by rw [u2, h3], u4, u5, u6, ?_, ?_, ?_, ?_⟩
+  · rw [u3, h4]
+  · rw [u3, h5]
+  · rw [u3]; exact h6
+  · rw [u3]; exact hfl.trans h7
+
+/-- The per-lane global load of `sz` bytes at word `k`: `VLoadOk` with the destination `D`, the
+SADDR `S`, the VGPR offset `V` and the offset field `ioff`. -/
+def VLoadAt (b : BitVec 64) (code : Array (BitVec 32)) (k n D S V sz : Nat) (ioff : BitVec 64) :
+    Prop :=
+  ∃ F, VLoadOk b code k n sz F ∧ F.vdst = D ∧ F.saddr = S ∧ F.vaddr = V ∧
+    Mem.Cdna5.Flat.signedIoffset F = ioff
+
+/-! ## One step of the run invariant -/
+
+section
+open RjIsa.Logic.Examples.Cdna5 (execOf)
+
+/-- **A per-lane global load of `sz` bytes keeps the run invariant**: the wave is the plain issue
+of the writes `vloadW M (execOf s) (laneAddrs ..) D sz` (each EXEC lane of `v[D]` gets the `sz`
+bytes of `M` at its lane address, zero-extended), the bytes stay. -/
+theorem minv_vload_log (hrel : ∀ k, inp.releases k = []) {b : BitVec 64}
+    {code : Array (BitVec 32)} {w0 : WaitCounters} {L : Layout} {st : Isa.cdna5.State cfg}
+    {s : WaveState cfg} {M : Bytes} {k n D S V sz : Nat} {ioff : BitVec 64}
+    (hroom : w0.vmcnt.toNat < 63) (hS : VLoadAt b code k n D S V sz ioff)
+    (hc : LaneAsc (execOf s) (laneAddrs s S V 1 ioff) sz)
+    (ha : ∀ l < 32, (execOf s).getLsbD l = true →
+      AccessOk L ⟨.read, laneAddr s S V 1 ioff l, sz⟩)
+    (hJ : MInv inp b code w0 L st s M) (hpc : s.pc = b + BitVec.ofNat 64 (4 * k)) :
+    ∃ u, (mmachine cfg Table.forms5 inp).step b () st = .next u ∧
+      MInv inp b code w0 L u (issuePost s (vloadW M (execOf s) (laneAddrs s S V 1 ioff) D sz) n)
+        M ∧
+      LogExt st.cu.mem.vm u.cu.mem.vm
+        (Verify.AccessLog.laneKeys L.pageBytes .read (execOf s) (laneAddrs s S V 1 ioff) sz) := by
+  obtain ⟨F, hS, hFD, hFS, hFV, hFI⟩ := hS
+  have hfit : b.toNat + 4 * code.size + 16 ≤ 2 ^ 64 := hJ.loaded.fit
+  have hpc' : st.slot.wave.pc.toNat = b.toNat + 4 * k := by
+    rw [← MachineLift.withClocks_pc (inp := inp) st.cu.cursor, hJ.wave, hpc,
+      pc_toNat hfit (Nat.le_of_lt hS.lt)]
+  have hw : st.slot.wave.wait = w0 := by rw [← hJ.wait, ← hJ.wave]; rfl
+  have hrc : ∀ x, st.slot.wave.readCell x = s.readCell x := fun x => by
+    rw [← hJ.wave, readCell_withClocks]
+  have hex : st.slot.wave.execMask = execOf s := by
+    rw [show execOf s = s.execMask from Vint.execMaskP_readLoc s, ← hJ.wave]; rfl
+  have haddr : laneAddrs st.slot.wave F.saddr F.vaddr 1
+      (Mem.Cdna5.Flat.signedIoffset F) = laneAddrs s S V 1 ioff := by
+    funext l
+    simp only [laneAddrs, laneAddr, hrc, hFS, hFV, hFI]
+  have hm : st.slot.wave.vgprMsbMode = 0 := by
+    have := hJ.ready.bank
+    rw [← hJ.wave] at this
+    exact this
+  obtain ⟨u, h1, h2, h3, h4, h5, h6, h7, h8, hlg⟩ := machine_step_vload (inp := inp) b
+    (by rw [← MachineLift.issuable_withClocks (inp := inp) st.cu.cursor, hJ.wave];
+        exact hJ.ready.iss)
+    (hrel _) hJ.idle hJ.loaded hS hpc' hm (by rw [hex, haddr]; exact hc)
+    (fun l hl he => by rw [haddr]; exact (ha l hl (by rw [← hex]; exact he)).1)
+    (fun l hl he x h1 h2 => by
+      rw [hJ.layout]
+      rw [haddr] at h1 h2
+      have := (ha l hl (by rw [← hex]; exact he)).2 (x - laneAddrs s S V 1 ioff l)
+        (show _ < sz by omega)
+      simp only at this
+      rwa [show (laneAddr s S V 1 ioff l).toNat + (x - laneAddrs s S V 1 ioff l) = x by
+        simp only [laneAddrs] at h1 ⊢; omega] at this)
+    hJ.script (by rw [hw]; exact hroom)
+  have hpw : Auto.PlainW (vloadW M (execOf s) (laneAddrs s S V 1 ioff) D sz) :=
+    Auto.plainW_vWrites_range (by rw [← hFD]; exact hS.dlt) _ _
+  have hpost : withClocks inp u.cu.cursor u.slot.wave =
+      issuePost s (vloadW M (execOf s) (laneAddrs s S V 1 ioff) D sz) n := by
+    rw [h2, h3, issuePost_withClocks, hJ.wave, hJ.mem, hex, haddr, hFD]
+  exact ⟨u, h1, ⟨hpost, by rw [h6]; exact hJ.mem,
+    RjIsa.Logic.Cdna5.Auto.ready_post' n hJ.ready hpw,
+    by rw [RjIsa.Logic.Cdna5.Auto.wait_issuePost]; exact hJ.wait, h4, h5, h8,
+    by rw [h7]; exact hJ.layout⟩, by rw [hJ.layout, hex, haddr] at hlg; exact hlg⟩
+
+end
+
+/-! ## The check -/
+
+open RjLLVM.Gen.Target (dOf)
+open RjLLVM.Gen.Target.Check (baseB baseB_sound saddrB saddrB_sound)
+
+/-- The class of the zero-extending global load of `sz` bytes: `global_load_u8` (1535),
+`global_load_u16` (1537), `global_load_b32` (1539). -/
+def vloadCls : Nat → Option Nat
+  | 1 => some 1535
+  | 2 => some 1537
+  | 4 => some 1539
+  | _ => none
+
+theorem vloadCls_sz {sz cls : Nat} (h : vloadCls sz = some cls) : 0 < sz ∧ sz ≤ 4 := by
+  unfold vloadCls at h
+  split at h <;> first | (cases h; done) | omega
+
+/-- The memory forms of the loads. -/
+theorem vload_form {sz cls : Nat} (h : vloadCls sz = some cls) :
+    ∃ name, Table.forms5 cls = some (Mem.Cdna5.memForm name ((vloadSpec name sz).body {})) := by
+  unfold vloadCls at h
+  split at h
+  · cases h; exact ⟨"global_load_u8", by kernel_rfl⟩
+  · cases h; exact ⟨"global_load_u16", by kernel_rfl⟩
+  · cases h; exact ⟨"global_load_b32", by kernel_rfl⟩
+  · cases h
+
+/-- `global_load_u8/u16/b32 vD, vV, s[S:S+1] offset:ioff` without `scale_offset` (the class of
+`vloadCls sz`), `n` words at word `k`. -/
+def vloadB (code : Array (BitVec 32)) (k n D S V sz : Nat) (ioff : BitVec 64) : Bool :=
+  match vloadCls sz with
+  | none => false
+  | some cls =>
+    let d := dOf cls code k n
+    let F := Mem.Cdna5.Flat.Fields.ofWords d.words
+    baseB code k d n && Machine.Cdna5.isMemClass cls &&
+      decide ((Mem.Cdna5.Issue.metaOf (Step.Cdna5.instOfDecoded d)).map
+        (fun v => (v.addressing, v.info.tokens)) = some (.global, [.loadcnt])) &&
+      saddrB F && !F.scaleOffset && ownsVgpr cfg F.vaddr 1 && ownsVgpr cfg F.vdst 1 &&
+      F.vdst == D && decide (D < 1024) && F.saddr == S && F.vaddr == V &&
+      Mem.Cdna5.Flat.signedIoffset F == ioff
+
+theorem vloadB_sound {code : Array (BitVec 32)} {k n D S V sz : Nat} {ioff : BitVec 64}
+    (h : vloadB code k n D S V sz ioff = true) (b : BitVec 64) : VLoadAt b code k n D S V sz ioff := by
+  unfold vloadB at h
+  split at h
+  · cases h
+  · rename_i cls hcls
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, Bool.not_eq_true'] at h
+    obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hb, hm⟩, hmeta⟩, hF⟩, hsc⟩, hoV⟩, hoD⟩, hD⟩, hD'⟩, hS⟩, hV⟩, hI⟩ := h
+    have B := baseB_sound hb
+    obtain ⟨name, hform⟩ := vload_form hcls
+    obtain ⟨hpos, hle⟩ := vloadCls_sz hcls
+    obtain ⟨vt, hvt, hva, htk⟩ : ∃ vt, Mem.Cdna5.Issue.metaOf
+        (Step.Cdna5.instOfDecoded (dOf cls code k n)) = some vt ∧
+        vt.addressing = .global ∧ vt.info.tokens = [.loadcnt] := by
+      revert hmeta
+      cases Mem.Cdna5.Issue.metaOf (Step.Cdna5.instOfDecoded (dOf cls code k n)) with
+      | none => intro h; cases h
+      | some vt =>
+        intro h
+        have h' := Option.some.inj h
+        exact ⟨vt, rfl, congrArg Prod.fst h', congrArg Prod.snd h'⟩
+    exact ⟨_, ⟨B.hk, ⟨_, name, vt, B.dec, B.hsz, hm, hform, hvt, hva, htk, rfl⟩, hpos, hle,
+      saddrB_sound hF, hsc, hoV, hoD, by rw [hD]; exact hD'⟩, hD, hS, hV, hI⟩
+
+/-! ## Examples
+
+The words of `t_max_i16_v_test_imax_sge_v3i16` and `t_cvt_f32_ubyte_load_v7i8_to_v7f32`
+(PR 252830, `O3-sdag`), assembled with the pinned `llvm-mc` (`scripts/asm_words.py`). -/
+
+/-- `t_max_i16_v_test_imax_sge_v3i16`. -/
+def exMaxI16 : Array (BitVec 32) := #[
+  0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32,
+  0x00000000#32, 0xBF850001#32, 0xF4104100#32, 0xF8000000#32, 0xF4102080#32, 0xF8000010#32,
+  0x30000083#32, 0xBFC70000#32, 0xBF850003#32, 0xEE048006#32, 0x00000001#32, 0x00000400#32,
+  0xEE048002#32, 0x00000002#32, 0x00000400#32, 0xEE050002#32, 0x00000003#32, 0x00000000#32,
+  0xEE050006#32, 0x00000004#32, 0x00000000#32, 0xBFC00002#32, 0xCC074001#32, 0x1A020501#32,
+  0xBFC00000#32, 0xCC074002#32, 0x1A020704#32, 0xBF850001#32, 0xEE064004#32, 0x00800000#32,
+  0x00000400#32, 0xEE068004#32, 0x01000000#32, 0x00000000#32, 0xBFB00000#32]
+
+/-- `t_cvt_f32_ubyte_load_v7i8_to_v7f32`. -/
+def exCvtUbyte : Array (BitVec 32) := #[
+  0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32,
+  0x00000000#32, 0xF4104000#32, 0xF8000000#32, 0xCF448083#32, 0x00000080#32, 0x09000007#32,
+  0xBFC70000#32, 0xBF850002#32, 0xEE040002#32, 0x00000000#32, 0x00000607#32, 0xEE050002#32,
+  0x00000008#32, 0x00000007#32, 0xEE048002#32, 0x00000004#32, 0x00000407#32, 0xBFC00002#32,
+  0x7E0C2300#32, 0xBFC00001#32, 0x7E062908#32, 0xBFC00000#32, 0x7E0A2504#32, 0x7E082304#32,
+  0x7E042708#32, 0x7E022508#32, 0x7E002308#32, 0xBF850001#32, 0xEE070000#32, 0x02000000#32,
+  0x00001009#32, 0xEE074000#32, 0x00000000#32, 0x00000009#32, 0xBFB00000#32]
+
+-- global_load_u16 v1, v0, s[6:7] offset:4
+example : vloadB exMaxI16 15 3 1 6 0 2 4#64 = true := by decide +kernel
+-- global_load_u16 v2, v0, s[2:3] offset:4
+example : vloadB exMaxI16 18 3 2 2 0 2 4#64 = true := by decide +kernel
+-- global_load_b32 v3, v0, s[2:3]
+example : vloadB exMaxI16 21 3 3 2 0 4 0#64 = true := by decide +kernel
+-- global_load_b32 v4, v0, s[6:7]
+example : vloadB exMaxI16 24 3 4 6 0 4 0#64 = true := by decide +kernel
+-- global_load_u8 v0, v7, s[2:3] offset:6
+example : vloadB exCvtUbyte 14 3 0 2 7 1 6#64 = true := by decide +kernel
+-- global_load_b32 v8, v7, s[2:3]
+example : vloadB exCvtUbyte 17 3 8 2 7 4 0#64 = true := by decide +kernel
+-- global_load_u16 v4, v7, s[2:3] offset:4
+example : vloadB exCvtUbyte 20 3 4 2 7 2 4#64 = true := by decide +kernel
+-- the wrong size, the wrong offset, a store
+example : vloadB exMaxI16 15 3 1 6 0 4 4#64 = false := by decide +kernel
+example : vloadB exMaxI16 15 3 1 6 0 2 0#64 = false := by decide +kernel
+example : vloadB exMaxI16 34 3 0 4 0 2 4#64 = false := by decide +kernel
 
 end RjLLVM.Gen.Vec.Target
