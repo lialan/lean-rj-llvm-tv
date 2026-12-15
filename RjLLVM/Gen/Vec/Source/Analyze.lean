@@ -296,6 +296,8 @@ def attrOk : ValueAttr → Bool
 structure VSrc where
   spec : VSpec
   aligns : List (Nat × Nat)
+  /-- The written buffer (every store is to it). -/
+  out : Nat
   deriving DecidableEq, Repr
 
 /-- **The source analysis of the vector class** (module docstring). -/
@@ -310,12 +312,21 @@ def vSrcAnalyze (D : Definition) (dl : DataLayout) : Option VSrc :=
           match absRun ⟨initCtx 0 D.args ps [], [], [], [], false⟩ is with
           | some s =>
             let sp : VSpec := ⟨ps, s.accs, s.stores⟩
-            if sp.storesOk && sp.leavesOk && !s.stores.isEmpty then some ⟨sp, s.aligns⟩ else none
+            match s.stores with
+            | st0 :: _ =>
+              if sp.storesOk && sp.leavesOk && s.stores.all (·.param == st0.param) then
+                some ⟨sp, s.aligns, st0.param⟩
+              else none
+            | [] => none
           | none => none
         else none
       | _, _ => none
     | _, _ => none
   else none
+
+/-- Every alignment the IR states for buffer `k` divides the alignment of its base. -/
+def alignOk (bv : Nat → VBuf) (aligns : List (Nat × Nat)) : Bool :=
+  aligns.all fun (k, a) => (bv k).align % a == 0
 
 /-- The canonical alignment of buffer `k`: the largest alignment an access to it states (1 if
 none). -/
