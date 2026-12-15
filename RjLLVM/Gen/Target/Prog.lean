@@ -38,7 +38,7 @@ The supported instructions:
 | `vmov` | `v_mov_b32_e32 vD, src` |
 | `vbin (.bin _)` | `_e32` and `_e64` of `v_xor/and/or_b32`, `v_add/sub/subrev_nc_u32`, `v_lshlrev/lshrrev_b32`, `v_ashrrev_i32`, `v_min/max_i32/u32`; `v_mul_lo_u32` (`VBin`) |
 | `vbin (.un _)` | `v_not_b32_e32/e64`, `v_mov_b32_e64` (`VUn`; the second source is not read) |
-| `vbin (.s _)` | `s_mov_b32 sD, a`, `s_mul_i32 sD, a, b` (`SOp`; the destination is `sD`) |
+| `vbin (.s _)` | `s_mov_b32`, `s_mul_i32`, and the SALU operations with an SCC write: `s_add/sub_co_u32/i32`, the bitwise operations, the shifts, `s_bfe_u32/i32`, `s_min/max_i32/u32`, `s_lshl{1..4}_add_u32`, `s_not_b32`, `s_abs_i32` (`SOp`; the destination is `sD`) |
 
 The one-source VALU and the SALU operations are operations of `vbin` (`VOp`), not constructors of
 `TI`: the proofs of `RjLLVM.Refinement` match on the constructors of `TI`, and they treat each
@@ -1165,8 +1165,8 @@ end SOp
 /-! ## The ALU operations with at most two sources -/
 
 /-- The operation of `TI.vbin`: a two-source VALU operation into `vD`, a one-source VALU
-operation into `vD` (the second source is not read), or a SALU operation into `sD` without SCC
-write. -/
+operation into `vD` (the second source is not read), or a SALU operation into `sD` (and SCC
+when its shape writes it). -/
 inductive VOp where
   | bin (o : VBin)
   | un (o : VUn)
