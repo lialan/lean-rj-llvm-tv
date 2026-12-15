@@ -37,6 +37,7 @@ import RjLLVM.Gen.Target
 import RjLLVM.Gen.Target.Analyze
 import RjLLVM.Gen.Target.Examples
 import RjLLVM.Gen.Target.Facts
+import RjLLVM.Gen.Target.Check
 import RjLLVM.Gen.Target.Prog
 import RjLLVM.Gen.Target.Sound
 import RjLLVM.Gen.Launch

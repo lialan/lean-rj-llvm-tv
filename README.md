@@ -270,7 +270,8 @@ IDs): they count as rejections.
    stores. `ew_kernel_ids` is proved once for every kernel. It says that if `tgtAnalyze`
    returns a result and each instruction fact holds, then the machine runs from a state that
    meets `AbiEntry` to the halt, writes that value to every lane's slot, and changes no other
-   byte. The tactic `tgt_facts` proves each instruction fact by evaluation.
+   byte. The tactic `tgt_facts` proves the instruction facts from one Boolean check of the body
+   (`RjLLVM/Gen/Target/Check.lean`), which the kernel evaluates.
 4. **Join.** The source and machine expressions are compared in a normal form for 32-bit ring
    arithmetic (`RjLLVM/Gen/Ring.lean`). For example, the machine's `b + a + c` and the source's
    `a + b + c` have the same normal form. `ew_tv3_entry` joins steps 2 to 4.

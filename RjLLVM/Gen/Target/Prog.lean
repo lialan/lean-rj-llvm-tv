@@ -19,7 +19,7 @@ VGPR offset, offset) and has
 
 * a fact `TI.Ok b code k`: the decoded instruction at word `k` of `code` issues as the
   closed-form step of `RjIsa.Logic.Cdna5.Lift.LaneLoad` (`LoadOk`, `InstOkW`, `LLoadAt`, `LStoreAt`); for a
-  given body these facts are closed by evaluation (`RjLLVM.Gen.Target.Facts`, `tgt_facts`);
+  given body these facts are closed by evaluation (`RjLLVM.Gen.Target.Check`, `tgt_facts`);
 * its wave and bytes after the step (`TI.wave`, `TI.mem`), and the run-time requirement of the
   step (`TI.Pre`: a satisfied wait, completing accesses, ascending lane addresses).
 

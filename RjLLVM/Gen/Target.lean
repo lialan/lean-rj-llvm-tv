@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT
 import RjLLVM.Gen.Target.Sound
+import RjLLVM.Gen.Target.Check
 import RjLLVM.ISA.FillKernel
 
 /-!

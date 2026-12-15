@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT
 import RjLLVM.Gen.CFG.Target.Prog
+import RjLLVM.Gen.Target.Check
 
 set_option maxRecDepth 100000
 

@@ -180,7 +180,8 @@ import RjLLVM.Gen.Target
 # The machine body of `{kernel}`
 
 `result`: the analysis of the body words (`Code.body`). `tgt`: the analysis gives `result`.
-`facts`: one fact per instruction (`tgt_facts`). `kernel`: the body theorem.
+`facts`: one fact per instruction, from one Boolean check of the body (`tgt_facts`). `kernel`:
+the body theorem.
 -/
 
 namespace {genPrefix}
