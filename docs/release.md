@@ -64,6 +64,30 @@ The plan asks for a `StrictTV3` theorem from the bytes of the code object. ELF w
 the code-object loader are the named assumption `AbiEntry`. The large ELF proofs are not run.
 `RjLLVMElf` is not built by default (`RJTV_ELF=1` builds it).
 
+## Final criterion of the plan
+
+The plan allows a claim of end-to-end correctness only when one top-level theorem connects the
+refinement edges Async ⊆ Sync ⊆ Projected ⊆ Full.
+
+| Class | Top-level theorem | Edges |
+|---|---|---|
+| straight-line, obligations | `StrictAsm.checkedAsync_module` (`RjLLVM/Refinement/StrictAsm.lean`) | the async machine (`RjLLVM.Timing.Async`) against the full module (`ewFullAt`): Async ⊆ Sync ⊆ Projected ⊆ Full |
+| straight-line, obligations, control flow | `StrictAsm.checkedSync_module` | Sync ⊆ Projected ⊆ Full |
+
+The control-flow class has no level-2 claim (`AsmClaimCF.not_async`), so its claim does not
+include the Async edge. Buffer kernels also stop at level 1.
+
+These criteria of the plan are not met, and this repository cannot meet them alone:
+
+- **Binding to the code-object bytes** (section 5.1, `StrictTV3`). The theorem binds the
+  instruction words of `kernel.s`, and the ELF encoding is the assumption `AbiEntry`. The reason is
+  the ELF freeze (user decision, 2026-12-13: cover LLVM IR to assembly; assume that the ELF
+  encoding is correct). To meet this criterion, the ELF path (`RjLLVMElf`) must be brought back.
+- **Independent audit.** The plan says that a separate audit must check two matches: the LLVM
+  subset against the LLVM specification, and the gfx1250 model and timing rules against real
+  hardware. This audit is not done. It must be done by someone other than the authors of these
+  proofs.
+
 ## Scope that is not proved
 
 - Level 2 (`checked-async`) for the control-flow class and for buffer loads and stores: UNKNOWN by
