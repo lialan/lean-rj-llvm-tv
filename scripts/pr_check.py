@@ -24,9 +24,10 @@ wall time of each step in `report.json` and `report.md` (in `<work>/pr-<N>/`):
 5. `diff`: a code object is changed when the words of its kernel symbol differ between the base
    and the head. A compiler failure on one side only is a finding.
 6. `prove`: for each changed code object and each side: `rjtv contract`, `rjtv prove` at level 1
-   (`--profile checked-sync`) and at level 2 (the default `checked-async`), with `--target
-   kernel.hsaco`, and `rjdiff`. `--prove-jobs` runs at the same time (one run needs up to
-   about 6 GB).
+   (`--profile checked-sync`) and at level 2 (the default `checked-async`), with `--asm
+   kernel.s` (the proof binds the assembly file, not the ELF code object), and `rjdiff` on
+   `kernel.hsaco` (a test, not a proof). `--prove-jobs` runs at the same time (one run needs
+   about 3.5 GB).
 7. `report`: a row for each changed code object, the verdicts of both sides.
 
 Findings (exit code 1):
@@ -361,12 +362,15 @@ def prove_side(rec, side, levels):
     if rc != 0:
         return {"contract": f"exit {rc}: {(out + err).strip()[:200]}"}
     (c / "contract.json").write_text(out)
-    common = ["--source", d / "input.ll", "--target", c / "kernel.hsaco", "--kernel", name,
-              "--contract", c / "contract.json"]
+    # The proof binds the assembly file (`--asm kernel.s`, assembled by the pinned llvm-mc): the
+    # ELF code object is not proved. rjdiff is a test, not a proof: it runs the code object.
+    tail = ["--kernel", name, "--contract", c / "contract.json"]
+    proof = ["--source", d / "input.ll", "--asm", c / "kernel.s", *tail]
+    common = ["--source", d / "input.ll", "--target", c / "kernel.hsaco", *tail]
     for lv in levels:
         prof = ["--profile", "checked-sync"] if lv == 1 else []
         t1 = time.monotonic()
-        rc, out, err = sh([RJTV, "prove", *common, "--out", c / f"level{lv}", *prof], cwd=ROOT,
+        rc, out, err = sh([RJTV, "prove", *proof, "--out", c / f"level{lv}", *prof], cwd=ROOT,
                           check=False)
         line = (out.strip().splitlines() or [""])[-1] if rc == 0 else (err or out).strip()
         res[f"level{lv}"] = {"verdict": VERDICT.get(rc, f"exit {rc}"), "line": line[:300],

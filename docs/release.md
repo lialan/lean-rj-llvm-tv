@@ -77,16 +77,18 @@ refinement edges Async ⊆ Sync ⊆ Projected ⊆ Full.
 The control-flow class has no level-2 claim (`AsmClaimCF.not_async`), so its claim does not
 include the Async edge. Buffer kernels also stop at level 1.
 
-These criteria of the plan are not met, and this repository cannot meet them alone:
+### Decisions on the open criteria (user, 2026-12-15)
 
-- **Binding to the code-object bytes** (section 5.1, `StrictTV3`). The theorem binds the
-  instruction words of `kernel.s`, and the ELF encoding is the assumption `AbiEntry`. The reason is
-  the ELF freeze (user decision, 2026-12-13: cover LLVM IR to assembly; assume that the ELF
-  encoding is correct). To meet this criterion, the ELF path (`RjLLVMElf`) must be brought back.
-- **Independent audit.** The plan says that a separate audit must check two matches: the LLVM
-  subset against the LLVM specification, and the gfx1250 model and timing rules against real
-  hardware. This audit is not done. It must be done by someone other than the authors of these
-  proofs.
+- **Section 5.1 is met in its assembly form.** The proof binds the assembly file: the source
+  text and the instruction words of `kernel.s` (assembled by the pinned `llvm-mc`) are in the
+  type of `StrictAsm`. The ELF code object is out of scope, and its encoding is the assumption
+  `AbiEntry`. `RjLLVMElf` is not developed. `scripts/pr_check.py` proves with `--asm kernel.s`;
+  only `rjdiff`, which is a test and not a proof, runs the code object.
+- **Independent audit: assigned to a separate agent.** The audit checks the LLVM subset against
+  the LLVM specification and the gfx1250 model and timing rules against real hardware. The
+  trusted components and assumptions that it must cover are in "Scope that is not proved" below
+  and in `docs/support.md` and `docs/timing.md`. The result of the audit is not recorded here
+  yet.
 
 ## Scope that is not proved
 
