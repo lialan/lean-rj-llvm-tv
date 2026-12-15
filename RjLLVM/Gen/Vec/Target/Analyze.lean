@@ -245,9 +245,11 @@ def VAState.step (ps : List Param) (A : VAState) : VTI → Option VAState
     else none
   | .gstore _ S V R sz off =>
     (laneAcc ps A S V sz).bind fun (p, st) =>
-      (storeVal A R sz).map fun e =>
-        { A with accs := A.accs ++ [⟨p, .write, st, off, sz⟩],
-                 stores := A.stores ++ [⟨p, st, off, e⟩] }
+      (storeVal A R sz).bind fun e =>
+        if e.width = 8 * sz then
+          some { A with accs := A.accs ++ [⟨p, .write, st, off, sz⟩],
+                        stores := A.stores ++ [⟨p, st, off, e⟩] }
+        else none
   | .pkmax _ D a c =>
     match srcE ps A a, srcE ps A c with
     | some ea, some ec =>

@@ -494,8 +494,11 @@ theorem step_le {ps : List Param} {i : VTI} {A A' : VAState} (h : A.step ps i = 
   | gstore n S V R sz off =>
     simp only [VAState.step] at h
     obtain ⟨⟨p, st⟩, -, h⟩ := Option.bind_eq_some_iff.mp h
-    obtain ⟨e, -, rfl⟩ := Option.map_eq_some_iff.mp h
-    exact ⟨Nat.le_refl _, fun a ha => List.mem_append_left _ ha⟩
+    obtain ⟨e, -, h⟩ := Option.bind_eq_some_iff.mp h
+    split at h
+    · cases h
+      exact ⟨Nat.le_refl _, fun a ha => List.mem_append_left _ ha⟩
+    · cases h
   | pkmax n D a c =>
     simp only [VAState.step] at h
     split at h
@@ -673,7 +676,10 @@ theorem vstep_sound {ps : List Param} {M : Bytes} {s0 : WaveState cfg} {L : Layo
   | gstore n S V R sz off =>
     simp only [VAState.step] at h
     obtain ⟨⟨p, st⟩, hp, h⟩ := Option.bind_eq_some_iff.mp h
-    obtain ⟨e, he, rfl⟩ := Option.map_eq_some_iff.mp h
+    obtain ⟨e, he, h⟩ := Option.bind_eq_some_iff.mp h
+    split at h
+    case isFalse => cases h
+    cases h
     have hacc := hB.acc ⟨p, .write, st, off, sz⟩ (List.mem_append_right _ (List.mem_singleton_self _))
     obtain ⟨ha, hasc, hok⟩ := acc_pre (kd := .write) hR hp hacc
     refine ⟨⟨hasc, hok⟩, ⟨?_, ?_, fun j => ?_, fun r e' he' => ?_, ?_⟩⟩
