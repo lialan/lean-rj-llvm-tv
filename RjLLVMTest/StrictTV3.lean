@@ -51,7 +51,7 @@ theorem no_other_model {src : Source} {B : ByteArray} {e : String} {c : Contract
   decide +kernel
 
 /-- The shared model version changes with the assembly certificate type. -/
-theorem claim_version : ModelVersion.current.claim = 5 := rfl
+theorem claim_version : ModelVersion.current.claim = 6 := rfl
 
 /-- A certificate type of the claim of PR 07 (version 1, with the hypothesis `fidelity`) has no
 proof. -/

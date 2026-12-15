@@ -3,6 +3,7 @@ import LeanNanoLlvm.AST.Parser.Module
 import RjLLVM.LLVM.AttrPolicy
 import RjLLVM.Gen.Source.Access
 import RjLLVM.Gen.CFAccess
+import RjLLVM.Gen.Vec.Source.Analyze
 
 /-!
 # The checked module
@@ -19,7 +20,8 @@ The structure records:
 * the declarations the kernel calls, with their type and attributes;
 * the parameter layout (type, attributes, name) and the analysis results: the kernel class
   `cls` (`KernelClass`: the first analysis that accepts the definition: `srcAnalyze`, else
-  `srcAnalyzeX` with a nonempty list of definedness obligations `obls`, else `cfSrcAnalyze`),
+  `srcAnalyzeX` with a nonempty list of definedness obligations `obls`, else `cfSrcAnalyze`,
+  else the vector class `vSrcAnalyze` with its result `vSrc?`),
   the specification `spec` (for the control-flow class `cfSpec?` and its launch data
   `CFSpec.toEW`), and the actual accesses `accesses` (`srcAccesses` or `cfSrcAccesses`, loads
   with an unused result included);
@@ -42,7 +44,8 @@ The checks run in this order (so the first failing check gives the reason):
    return or parameter attribute but `immarg` on the `i1` operand of `llvm.abs.i32`, and function
    attributes that the policy accepts (`libDeclOk`; the conditions of `libOk` and `envOk`); an
    unused declaration of an ordinary function is accepted (irrelevant); no definition of an
-   `llvm.*` name;
+   `llvm.*` name; the vector min/max intrinsics `vecMMTexts` of the vector class have the
+   signature `<n x iw> (<n x iw>, <n x iw>)`;
 6. the parse (lean-nano-llvm), `dlOk`, the class (`srcAnalyze`, `srcAnalyzeX`, `cfSrcAnalyze`)
    and the accesses (`srcAccesses`, `cfSrcAccesses`);
 7. the obligations of the accepted attributes against the actual accesses and the contract's
@@ -52,7 +55,10 @@ The checks run in this order (so the first failing check gives the reason):
    flag is accepted only in the class whose analysis handles it (`flagClass`: `icmp samesign`
    in the control-flow class; `nsw`, `nuw`, `exact`, `disjoint` in the class with obligations,
    and in the control-flow class, whose analysis accepts an obligation only on ground operands
-   that it checks (`Obl.groundOk`)).
+   that it checks (`Obl.groundOk`)); in the vector class `align` and `dereferenceable` on a
+   parameter are checked against the canonical alignment and size of its buffer (`canonAlign`,
+   `canonSize`), and `initializes` holds only when a store of every work-item with stride 0
+   covers its bytes and the kernel reads nothing through the parameter.
 
 `widDeclOk` and `envOk` are the decidable facts about the parsed declaration and the module's
 function tables that `RjLLVM.LLVM.Projection` uses (`full_source_defined`,
@@ -108,10 +114,22 @@ def envOk (fns : AssocMap FunctionId Definition) (decls : AssocMap FunctionId De
 def bufTexts : List String :=
   ["llvm.amdgcn.raw.ptr.buffer.load.i32", "llvm.amdgcn.raw.ptr.buffer.store.i32"]
 
-/-- The names of `libNames`, as text. -/
+/-- The vector min/max intrinsics of the vector class, `(name, n, w)`:
+`llvm.{smax,smin,umax,umin}.v{2,3,4}i{8,16,32}` (`RjLLVM.Gen.Vec.Source.vmmName` accepts the
+calls of the analysed subset; a declaration of another one of the list is accepted unused). They
+are not in `libNames`: `envOk` (and `moduleOkB`) does not state that the module's tables leave
+them to the semantics. -/
+def vecMMSigs : List (String × Nat × Nat) :=
+  ["smax", "smin", "umax", "umin"].flatMap fun op => [2, 3, 4].flatMap fun n =>
+    [8, 16, 32].map fun w => (s!"llvm.{op}.v{n}i{w}", n, w)
+
+/-- The names of `vecMMSigs`. -/
+def vecMMTexts : List String := vecMMSigs.map (·.1)
+
+/-- The names of `libNames`, as text, and the vector intrinsics `vecMMTexts`. -/
 def libTexts : List String :=
   [MM.smin.name, MM.smax.name, MM.umin.name, MM.umax.name, "llvm.abs.i32", "llvm.prefetch.p1",
-   "llvm.amdgcn.global.prefetch", "llvm.amdgcn.s.prefetch.data.p1"] ++ bufTexts
+   "llvm.amdgcn.global.prefetch", "llvm.amdgcn.s.prefetch.data.p1"] ++ bufTexts ++ vecMMTexts
 
 /-- The prefetch intrinsics of `libTexts` (`pfArity`). -/
 def isPfText (name : String) : Bool :=
@@ -132,6 +150,9 @@ def libSig (name : String) : Option (String × List String × LlvmRetType × Lis
   else if name == "llvm.amdgcn.raw.ptr.buffer.store.i32" then
     some ("void", ["i32", "ptr addrspace(8)", "i32", "i32", "i32"], .void,
       [.int 32, .ptr 8, .int 32, .int 32, .int 32])
+  else if let some (_, n, w) := vecMMSigs.find? (·.1 == name) then
+    let t := s!"<{n} x i{w}>"
+    some (t, [t, t], .ret (.vector n (.int w)), [.vector n (.int w), .vector n (.int w)])
   else if libTexts.contains name then
     some ("i32", ["i32", "i32"], .ret (.int 32), [.int 32, .int 32])
   else none
@@ -166,18 +187,23 @@ inductive KernelClass where
   | obl
   /-- `cfSrcAnalyze`: control flow (`AsmClaimCF`). -/
   | cf
+  /-- `vSrcAnalyze`: straight-line vector loads, stores and operations on byte windows of every
+  work-item (`StrictAsmV`, `AsmClaimV`). -/
+  | vec
   deriving DecidableEq, Repr
 
 def KernelClass.name : KernelClass → String
   | .ew => "straight-line"
   | .obl => "straight-line with definedness obligations"
   | .cf => "control flow"
+  | .vec => "vector"
 
 /-- The short id of the class (`result.json`, `rjtv scan`). -/
 def KernelClass.id : KernelClass → String
   | .ew => "straight"
   | .obl => "obligations"
   | .cf => "controlFlow"
+  | .vec => "vector"
 
 /-- Why a module is outside the class. -/
 inductive Reject where
@@ -239,6 +265,10 @@ structure CheckedModule where
   obls : List Obl
   /-- The specification of the control-flow class (`cls = .cf`). -/
   cfSpec? : Option RjLLVM.Gen.CFG.CFSpec
+  /-- The result of the analysis of the vector class (`cls = .vec`). `spec` is then
+  `⟨params, out, .const 0⟩` and `accesses` the parameter and kind of each access of
+  `spec.accs`. -/
+  vSrc? : Option RjLLVM.Gen.Vec.Source.VSrc := none
   accesses : List Access
   attrs : List AttrRecord
 
@@ -513,12 +543,21 @@ intrinsic name")
         match RjLLVM.Gen.CFG.cfSrcAnalyze defn dl with
         | some csp => pure (.cf, csp.toEW, [], some csp)
         | none =>
+          if (RjLLVM.Gen.Vec.Source.vSrcAnalyze defn dl).isSome then
+            pure (.vec, (⟨[], 0, .const 0⟩ : EWSpec), [], none)
+          else
           throw (.unsupported s!"@{kernel} is not a kernel of the supported classes (the \
 straight-line class srcAnalyze, the class with definedness obligations srcAnalyzeX, the \
-control-flow class cfSrcAnalyze; docs/support.md)")
-  let accs? := match cfSp? with
-    | some csp => RjLLVM.Gen.CFG.cfSrcAccesses defn csp
-    | none => srcAccesses defn sp
+control-flow class cfSrcAnalyze, the vector class vSrcAnalyze; docs/support.md)")
+  let vSrc? := if cls == .vec then RjLLVM.Gen.Vec.Source.vSrcAnalyze defn dl else none
+  let sp : EWSpec := match vSrc? with
+    | some r => ⟨r.spec.params, r.out, .const 0⟩
+    | none => sp
+  let accs? := match cfSp?, vSrc? with
+    | some csp, _ => RjLLVM.Gen.CFG.cfSrcAccesses defn csp
+    | none, some r =>
+      some (r.spec.accs.map fun (a : RjLLVM.Gen.Vec.VAcc) => (⟨a.param, a.kind⟩ : Access))
+    | none, none => srcAccesses defn sp
   let some accs := accs? |
     throw (.unsupported s!"@{kernel}: no access list")
   for od in tl.entities do
@@ -579,12 +618,43 @@ intrinsics of the source analysis")
       if called.contains s!"llvm.amdgcn.{intr}" then
         throw (.undefined s!"@{kernel} calls llvm.amdgcn.{intr} and has the hint that it does \
 not: undefined behaviour (AMDGPUUsage)")
-    | .alignDvd4 a =>
-      unless a ≠ 0 && 4 % a == 0 do
-        throw (.unsupported s!"align {a}: the contract aligns the buffers to 4 bytes only")
-    | .derefLe128 n =>
-      unless n ≤ 128 do
-        throw (.unsupported s!"dereferenceable({n}): the contract's buffers have 128 bytes")
+    | .alignDvd4 k a =>
+      match vSrc? with
+      | some r =>
+        let ca := RjLLVM.Gen.Vec.Source.canonAlign r.aligns k
+        unless a ≠ 0 && ca % a == 0 do
+          throw (.unsupported s!"align {a} on parameter %{pname k}: the contract of the vector \
+class aligns the buffer to {ca} bytes (the largest alignment of its accesses), which {a} does not \
+divide")
+      | none =>
+        unless a ≠ 0 && 4 % a == 0 do
+          throw (.unsupported s!"align {a}: the contract aligns the buffers to 4 bytes only")
+    | .derefLe128 k n =>
+      match vSrc? with
+      | some r =>
+        let cs := RjLLVM.Gen.Vec.canonSize r.spec.accs k
+        unless n ≤ cs do
+          throw (.unsupported s!"dereferenceable({n}) on parameter %{pname k}: the contract of \
+the vector class gives the buffer {cs} bytes (the footprint of the 32 work-items)")
+      | none =>
+        unless n ≤ 128 do
+          throw (.unsupported s!"dereferenceable({n}): the contract's buffers have 128 bytes")
+    | .initializes k rs =>
+      let some r := vSrc? |
+        throw (.unsupported s!"initializes on parameter %{pname k}: accepted only in the vector \
+class; @{kernel} is in the {cls.name} class, where work-item l writes word l of a buffer, not \
+the bytes at the argument pointer")
+      if r.spec.accs.any (fun a => a.param == k && a.kind == .read) then
+        throw (.unsupported s!"initializes on parameter %{pname k}: the kernel also reads through \
+the parameter; the class does not check that the writes come first")
+      for (lo, hi) in rs do
+        let covered := r.spec.accs.any fun a =>
+          a.param == k && a.kind == .write && a.stride == 0 &&
+            decide ((a.off : Int) ≤ lo) && decide (hi ≤ ((a.off + a.size : Nat) : Int))
+        unless covered do
+          throw (.unsupported s!"initializes(({lo}, {hi})) on parameter %{pname k}: no store of \
+every work-item covers these bytes at the argument pointer (the stores of work-item l are at \
+stride * l + offset); the attribute is not a fact of the kernel for every work-item")
     | .rangeLanes lo hi =>
       unless lo == 0 && 32 ≤ hi && hi < 2 ^ 32 do
         throw (.unsupported s!"range(i32 {lo}, {hi}) on @{widText}: not the form range(i32 0, \
@@ -603,7 +673,7 @@ supported")
       unless isPtrAt sp.params k do
         throw (.unsupported s!"parameter %{pname k}: a pointer attribute on a scalar")
   return ⟨kernel, defn, dl, dlText, triple, cpu, features, declsP, params, cls, sp, kobls, cfSp?,
-    accs, recs⟩
+    vSrc?, accs, recs⟩
 
 /-- The permission of each buffer that the accesses need (the `access` field of the canonical
 contract). -/

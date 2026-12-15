@@ -25,7 +25,12 @@ The table (`classify`) covers the fields of the fixtures (`fixtures/*/input.ll`)
 list: `readonly`/`writeonly`, `noalias`, `memory(...)`, `noundef`, `range`, `align`, `inbounds`,
 `nneg`, the arithmetic flags, `volatile`/`atomic`, `nofree`, `captures`, `mustprogress`/
 `willreturn`/`nosync`/`nounwind`/`norecurse`, `target-cpu`/`target-features`, the `amdgpu-no-*`
-hints, and `range(i32 0, 1024)` on the declaration of `llvm.amdgcn.workitem.id.x`.
+hints, and `range(i32 0, 1024)` on the declaration of `llvm.amdgcn.workitem.id.x`. For the
+vector class (`RjLLVM.Gen.Vec.Source.vSrcAnalyze`): `initializes((lo, hi), ...)` on a pointer
+parameter (an obligation `initializes`, checked against the kernel's accesses), and the
+declarations of the vector min/max intrinsics (`llvm.{s,u}{min,max}.v<n>i<w>`, `libFn`). The
+alignment of a load or a store is no attribute: `vSrcAnalyze` records it and the certificate
+checks it against the contract (`alignOk`).
 -/
 
 namespace RjLLVM.AttrPolicy
@@ -51,7 +56,8 @@ inductive Pos where
   /-- A metadata attachment of an instruction of the kernel. -/
   | metadata
   /-- A function attribute of the declaration of the intrinsic `name` of the source analysis
-  (`llvm.{s,u}{min,max}.i32`, `llvm.abs.i32`; `RjLLVM.CheckedModule.libNames`). -/
+  (`llvm.{s,u}{min,max}.i32`, `llvm.abs.i32`; `RjLLVM.CheckedModule.libNames`; the vector
+  min/max intrinsics of `RjLLVM.CheckedModule.vecMMTexts`). -/
   | libFn (name : String)
   /-- An attribute of parameter `k` of the declaration of the intrinsic `name`. -/
   | libParam (name : String) (k : Nat)
@@ -119,10 +125,20 @@ inductive Obligation where
   | onlyWid
   /-- The kernel does not call `llvm.amdgcn.<intrinsic>`. -/
   | noCall (intrinsic : String)
-  /-- `4 % a = 0`: the contract's 4-byte alignment gives `align a`. -/
-  | alignDvd4 (a : Nat)
-  /-- `n ≤ 128`: the contract's 128-byte buffer gives `dereferenceable(n)`. -/
-  | derefLe128 (n : Nat)
+  /-- `align a` on pointer parameter `k`: the contract's alignment of the buffer gives it. In the
+  classes of 128-byte buffers: `4 % a = 0` (the buffers are 4-byte aligned). In the vector class:
+  `a` divides the canonical alignment of buffer `k` (`canonAlign`, the `align` of its contract
+  entry). -/
+  | alignDvd4 (k a : Nat)
+  /-- `dereferenceable(n)` on pointer parameter `k`: the contract's buffer has at least `n` bytes.
+  In the classes of 128-byte buffers: `n ≤ 128`. In the vector class: `n` is at most the canonical
+  size of buffer `k` (`canonSize`, the `size_bytes` of its contract entry). -/
+  | derefLe128 (k n : Nat)
+  /-- `initializes((lo, hi), ...)` on pointer parameter `k`: every work-item writes the bytes
+  `[lo, hi)` at the argument pointer before it reads them. Accepted only in the vector class, and
+  only when the attribute is a fact of the kernel for every work-item: a store of every work-item
+  to buffer `k` with stride 0 covers each range, and the kernel reads nothing through `k`. -/
+  | initializes (k : Nat) (ranges : List (Int × Int))
   /-- `range(i32 lo, hi)` contains every work-item ID of the launch (0 to 31). -/
   | rangeLanes (lo hi : Int)
   /-- The value of `"target-cpu"` is the contract's device (`gfx1250`). -/
@@ -206,8 +222,8 @@ semantics' buffer intrinsic is one memory access)"
   | _ => .unknown s!"the function attribute {a} of {name}"
 
 /-- A function attribute of the declaration of the intrinsic `name` (`llvm.{s,u}{min,max}.i32`,
-`llvm.abs.i32`): a fact about the intrinsic, which the semantics evaluates as a pure function of
-its operands. `nocreateundeforpoison` holds for the minimum and maximum (defined operands give a
+`llvm.abs.i32`, the vector min/max `llvm.{s,u}{min,max}.v<n>i<w>`, elementwise): a fact about
+the intrinsic, which the semantics evaluates as a pure function of its operands. `nocreateundeforpoison` holds for the minimum and maximum (defined operands give a
 defined result), not for `llvm.abs.i32` (`is_int_min_poison`). -/
 def classifyLibFn (name a : String) : Decision :=
   if isPfName name then classifyPfFn name a else
@@ -317,6 +333,24 @@ def rangeArgs? (a : String) : Option (Int × Int) := do
   | [lo, hi] => pure (← lo.toInt?, ← hi.toInt?)
   | _ => none
 
+/-- `initializes((lo1, hi1), (lo2, hi2), ...)` → `[(lo1, hi1), ...]`: a nonempty list of ranges
+with `lo < hi` each (else `none`). -/
+def initRanges? (a : String) : Option (List (Int × Int)) := do
+  let r ← Manifest.after? a "initializes("
+  guard (r.endsWith ")")
+  let inner := (r.dropEnd 1).toString
+  let rs ← (Manifest.pieces inner).mapM fun piece => do
+    guard (piece.startsWith "(" && piece.endsWith ")")
+    match (((piece.drop 1).dropEnd 1).toString.splitOn ",").map Manifest.trim with
+    | [lo, hi] =>
+      let lo ← lo.toInt?
+      let hi ← hi.toInt?
+      guard (lo < hi)
+      pure (lo, hi)
+    | _ => none
+  guard (!rs.isEmpty)
+  pure rs
+
 /-- A parameter attribute of the kernel, for parameter `k`. -/
 def classifyParam (k : Nat) (a : String) : Decision :=
   match a with
@@ -328,23 +362,34 @@ kernel reaches memory only through its parameters"
   | "writeonly" => .accept .modelled [.isPtr k, .noLoad k] "checked against the kernel's loads"
   | "nofree" => .accept .modelled [.onlyWid] "the kernel frees nothing (no call but the \
 work-item intrinsic)"
-  | "nocapture" => .accept .modelled [] "the kernel stores only i32 values and returns void: no \
-pointer escapes"
+  | "nocapture" => .accept .modelled [] "the kernel stores only integer values (i32; in the \
+vector class integer or float vectors) and returns void: no pointer escapes"
   | _ =>
     if a.startsWith "captures(" then
-      .accept .modelled [] "the kernel stores only i32 values and returns void: no pointer escapes"
+      .accept .modelled [] "the kernel stores only integer values (i32; in the vector class \
+integer or float vectors) and returns void: no pointer escapes"
     else if a.startsWith "align " then
       match (a.drop 6).toString.toNat? with
-      | some n => .accept .contract [.isPtr k, .alignDvd4 n] "the contract aligns every buffer to \
-4 bytes"
+      | some n => .accept .contract [.isPtr k, .alignDvd4 k n] "the contract aligns every buffer \
+(4 bytes; in the vector class the alignment of the buffer's contract entry, which a must divide)"
       | none => .unknown s!"the parameter attribute {a}"
     else if a.startsWith "dereferenceable_or_null(" then
       match argNat? a "dereferenceable_or_null(" with
-      | some n => .accept .contract [.isPtr k, .derefLe128 n] "the contract gives 128-byte buffers"
+      | some n => .accept .contract [.isPtr k, .derefLe128 k n] "the contract gives non-null \
+buffers of 128 bytes (in the vector class: of the buffer's size_bytes, which must be at least n)"
       | none => .unknown s!"the parameter attribute {a}"
     else if a.startsWith "dereferenceable(" then
       match argNat? a "dereferenceable(" with
-      | some n => .accept .contract [.isPtr k, .derefLe128 n] "the contract gives 128-byte buffers"
+      | some n => .accept .contract [.isPtr k, .derefLe128 k n] "the contract gives buffers of \
+128 bytes (in the vector class: of the buffer's size_bytes, which must be at least n)"
+      | none => .unknown s!"the parameter attribute {a}"
+    else if a.startsWith "initializes(" then
+      match initRanges? a with
+      | some rs => .accept .modelled [.isPtr k, .initializes k rs] "a fact of the kernel, checked \
+against its accesses (vector class only): every work-item stores to the covered bytes at the \
+argument pointer itself (a store with stride 0) and the kernel reads nothing through the \
+parameter. The parser drops the attribute; it is accepted only when it holds, so the source \
+without it has the same runs"
       | none => .unknown s!"the parameter attribute {a}"
     else if a.startsWith "range(" then
       .rejected s!"{a} on parameter {k}: the contract does not restrict the scalar arguments"
@@ -390,7 +435,8 @@ def classifyFlag (op f : String) : Decision :=
   match op, f with
   | "zext", "nneg" => .accept .modelled [] "the work-item ID is non-negative (conv_ok)"
   | "getelementptr", "inbounds" | "getelementptr", "nuw" | "getelementptr", "nusw" =>
-    .accept .modelled [] "the slot of work-item l is inside its 128-byte buffer (gep_val)"
+    .accept .modelled [] "the slot of work-item l is inside its 128-byte buffer (gep_val); in the \
+vector class inside its buffer of the contract (footOk, inBuf)"
   | "call", "tail" => .accept .modelled [] "the semantics models tail calls"
   | "add", "nsw" | "add", "nuw" | "sub", "nsw" | "sub", "nuw" | "mul", "nsw" | "mul", "nuw"
   | "shl", "nsw" | "shl", "nuw" | "lshr", "exact" | "ashr", "exact" | "or", "disjoint" =>

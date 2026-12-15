@@ -201,6 +201,14 @@ def flagWords : List String :=
    "tail", "musttail", "notail", "unordered", "monotonic", "acquire", "release", "acq_rel",
    "seq_cst", "weak"]
 
+/-- An integer vector type token `<n x iw>` (`w` 8, 16 or 32): the operand and result type of the
+vector min/max intrinsics of the vector class (`RjLLVM.Gen.Vec.Source`). -/
+def isIntVecTok (t : String) : Bool :=
+  t.startsWith "<" && t.endsWith ">" &&
+    match (((t.drop 1).dropEnd 1).toString.splitOn " ").filter (· ≠ "") with
+    | [n, "x", e] => n.toNat?.isSome && (e == "i8" || e == "i16" || e == "i32")
+    | _ => false
+
 def parseInst (n : Nat) (l : String) : Inst :=
   let t := trim l
   let ps := pieces t
@@ -234,10 +242,12 @@ def parseInst (n : Nat) (l : String) : Inst :=
     guard (trim args == "" || (pieces args).all fun arg =>
       match toks arg with
       | ["i32", _] | ["i1", _] | ["ptr", "addrspace(1)", _] | ["ptr", "addrspace(8)", _] => true
+      | [t, _] => isIntVecTok t
       | _ => false)
-    -- Supported intrinsics return i32 or void.
+    -- Supported intrinsics return i32, void or an integer vector (`<n x iw>`, one token).
     let preT := (toks pre).drop (markers.length + 1)
-    guard (preT.getLast? == some "i32" || preT.getLast? == some "void")
+    guard (preT.getLast? == some "i32" || preT.getLast? == some "void" ||
+      (preT.getLast?.map isIntVecTok).getD false)
     return (name, toks post, preT.dropLast)
   let (callee?, callAttrs, callPre) := match call? with
     | some (name, attrs, pre) => (some name, attrs, pre)

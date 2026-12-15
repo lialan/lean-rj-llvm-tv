@@ -13,7 +13,7 @@ import RjLLVM.Refinement.AsmExamples
 * The words are bound to the claim: words without the common prologue and `s_endpgm` have no
   proof, in any profile (`no_prologue_no_proof`).
 * The entry assumption is satisfiable for the registry words (`fill_entry_sat`).
-* The claim version is 5 (`claim_version`); a certificate type of claim version 2 (the assembly
+* The claim version is 6 (`claim_version`); a certificate type of claim version 2 (the assembly
   path with the hypothesis `fidelity`) has no proof (`no_old_claim`).
 * The module check of the registry source (`fill_module`), and the end-to-end corollaries
   against the module's own tables and layout (`fill_sync_module`, `add3_async_module`).
@@ -146,7 +146,7 @@ theorem no_prologue_no_proof {src : Source} {e : String} {c : ContractDesc} {p :
     | checkedAsync => obtain ⟨sp, -, -, -, body, hcode, -⟩ := h; exact key body hcode
 
 /-- The certificate checks the contract permissions of target loads. -/
-theorem claim_version : ModelVersion.current.claim = 5 := rfl
+theorem claim_version : ModelVersion.current.claim = 6 := rfl
 
 /-- A certificate type of claim version 4 has no proof. -/
 theorem no_claim_4 {src : Source} {code : Array (BitVec 32)} {e : String} {c : ContractDesc}
