@@ -194,6 +194,29 @@ I32_OPS = [
     ("bitop3_shared", "%mix = xor i32 %x, %s\n  %sh = shl i32 %mix, 8\n"
                       "  %sel = call i32 @llvm.umax.i32(i32 %sh, i32 %mix)\n"
                       "  %xx = xor i32 %sel, %mix\n  %r = and i32 %xx, %sel"),
+    # uniform scalar computations on %s (SALU code: s_bfe, s_and, s_lshl, s_max, ...)
+    ("s_bfe_u", "%t = lshr i32 %s, 4\n  %u = and i32 %t, 255\n  %r = add i32 %x, %u"),
+    ("s_bfe_i", "%t = shl i32 %s, 20\n  %u = ashr i32 %t, 24\n  %r = add i32 %x, %u"),
+    ("s_and_mask", "%u = and i32 %s, 33554431\n  %r = add i32 %x, %u"),
+    ("s_xor_mask", "%u = and i32 %s, 33554431\n  %r = xor i32 %x, %u"),
+    ("s_shl_add", "%t = shl i32 %s, 2\n  %u = add i32 %x, %t\n  %r = add i32 %u, 7"),
+    ("s_lshr", "%u = lshr i32 %s, 3\n  %r = add i32 %x, %u"),
+    ("s_ashr", "%u = ashr i32 %s, 3\n  %r = add i32 %x, %u"),
+    ("s_sub", "%u = sub i32 100, %s\n  %r = mul i32 %x, %u"),
+    ("s_or", "%u = or i32 %s, 6\n  %r = mul i32 %x, %u"),
+    ("s_xor", "%u = xor i32 %s, 1000\n  %r = mul i32 %x, %u"),
+    ("s_not", "%u = xor i32 %s, -1\n  %r = mul i32 %x, %u"),
+    ("s_andn", "%n = xor i32 %s, -1\n  %u = and i32 %n, 1000\n  %r = mul i32 %x, %u"),
+    ("s_smax", "%u = call i32 @llvm.smax.i32(i32 %s, i32 3)\n  %r = mul i32 %x, %u"),
+    ("s_smin", "%u = call i32 @llvm.smin.i32(i32 %s, i32 -3)\n  %r = mul i32 %x, %u"),
+    ("s_umin", "%u = call i32 @llvm.umin.i32(i32 %s, i32 1000)\n  %r = mul i32 %x, %u"),
+    ("s_umax", "%u = call i32 @llvm.umax.i32(i32 %s, i32 1000)\n  %r = mul i32 %x, %u"),
+    ("s_abs", "%u = call i32 @llvm.abs.i32(i32 %s, i1 false)\n  %r = mul i32 %x, %u"),
+    ("s_lshl2_add", "%t = shl i32 %s, 2\n  %u = add i32 %t, 1000\n  %r = mul i32 %x, %u"),
+    ("s_shl_v", "%u = shl i32 %s, %s\n  %r = add i32 %x, %u"),
+    ("s_chain", "%t = lshr i32 %s, 8\n  %u = and i32 %t, 4095\n  %v = shl i32 %u, 2\n"
+                "  %w = add i32 %v, 12\n  %r = mul i32 %x, %w"),
+    ("wgid_x", "%w = call i32 @llvm.amdgcn.workgroup.id.x()\n  %r = add i32 %x, %w"),
 ]
 
 # Memory forms: (name, element type of a/b, of out, body lines with %x, %y of the element type;
@@ -267,6 +290,8 @@ def kernel_text(name, body, ta="i32", tout="i32"):
         decls.append("declare void @llvm.amdgcn.flat.prefetch(ptr, i32)")
     if "@llvm.amdgcn.s.prefetch.data.p1" in body:
         decls.append("declare void @llvm.amdgcn.s.prefetch.data.p1(ptr addrspace(1), i32)")
+    if "@llvm.amdgcn.workgroup.id.x" in body:
+        decls.append("declare i32 @llvm.amdgcn.workgroup.id.x()")
     return f'''target datalayout = "{DL}"
 target triple = "amdgcn-amd-amdhsa"
 

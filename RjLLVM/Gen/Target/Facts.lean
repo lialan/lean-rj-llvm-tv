@@ -163,7 +163,7 @@ theorem vun_ok {b : BitVec 64} {code : Array (BitVec 32)} {k n D : Nat} {op : VU
     TI.Ok b code k (.vbin (.un op) n D a c) :=
   (instOk_unary hp hk hs hd hsz hf hkern hsalu op.mirror hbody hdst ha).w
 
-/-- **A SALU instruction without SCC write** (`instOk_salu`). -/
+/-- **A SALU instruction** (`instOk_salu`): the value into `sD`, SCC when the shape writes it. -/
 theorem salu_ok {b : BitVec 64} {code : Array (BitVec 32)} {k n D : Nat} {op : SOp}
     {a c : SrcK} {f : Cdna5.Form} {bd : WaveConfig → Cdna5.Inst → Body}
     {sp : Exec.Cdna5.Salu.Spec} {ops : List Operand.Cdna5.Opnd}
@@ -178,11 +178,9 @@ theorem salu_ok {b : BitVec 64} {code : Array (BitVec 32)} {k n D : Nat} {op : S
     (ha : SSrc (Exec.Cdna5.Salu.opAt ops 0) a)
     (hc : op.sh.twoSrc = true → SSrc (Exec.Cdna5.Salu.opAt ops 1) c)
     (hdst : op.sh.dstOf ops = some D) :
-    TI.Ok b code k (.vbin (.s op) n D a c) := by
-  have h := instOk_salu (b := b) (K := op.K) hp hk hs hd hsz hf hkern hbody hx hn hsh hmir op.mirror ha hc
-    hdst (by rw [op.hasD]; rfl)
-  rw [op.hasScc] at h
-  exact h.w
+    TI.Ok b code k (.vbin (.s op) n D a c) :=
+  (instOk_salu (b := b) (K := op.K) hp hk hs hd hsz hf hkern hbody hx hn hsh hmir op.mirror ha hc
+    hdst (by rw [op.hasD]; rfl)).w
 
 theorem vbin_ok {b : BitVec 64} {code : Array (BitVec 32)} {k n D : Nat} {op : VBin}
     {a c : SrcK} {f : Cdna5.Form} {bd : WaveConfig → Cdna5.Inst → Body} {name : String}
@@ -400,10 +398,22 @@ macro "tgt_fact_vun" : tactic => `(tactic| (
   case hdst => rfl
   case ha => tgt_src))
 
-/-- A source operand of a SALU instruction: an SGPR (`ssrcOf?`), or a constant. -/
+/-- `sSrc_sgpr` at the launch's register counts (`fillRegs`). -/
+theorem ssrc_sgpr {o : Operand.Cdna5.Opnd} {k : Nat} (h : ssrcOf? o = some k) : SSrc o (.sgpr k) :=
+  sSrc_sgpr h
+
+/-- `sSrc_const` at the launch's register counts (`fillRegs`): an inline constant or a 32-bit
+literal. -/
+theorem ssrc_const {o : Operand.Cdna5.Opnd} {v : BitVec 32}
+    (h : ∀ g : RjIsa.Operand.Loc → BitVec 64, (Operand.Cdna5.readScalar32P cfg o).run g = (v, [])) :
+    SSrc o (.const v) :=
+  sSrc_const h
+
+/-- A source operand of a SALU instruction: an SGPR (`ssrcOf?`), or a constant. The lemmas are
+the `fillRegs` forms: the macro expands outside this file, where `fillRegs` is not the instance. -/
 macro "tgt_ssrc" : tactic => `(tactic| first
-  | (refine sSrc_sgpr ?_; decide +kernel)
-  | (refine sSrc_const ?_; intro _; rfl))
+  | (refine ssrc_sgpr ?_; decide +kernel)
+  | (refine ssrc_const ?_; intro _; rfl))
 
 /-- The fact of one SALU instruction. -/
 macro "tgt_fact_salu" : tactic => `(tactic| (

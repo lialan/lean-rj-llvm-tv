@@ -117,12 +117,27 @@ body (§7.5; `isaCovered`, `isaAssumptions`, `isa_assumptions_split`, `EWChecked
 
 ## 3. The per-opcode timing table (C1.1)
 
-`tableVersion = "timing-table-4 (lean-rj-isa e9aa4820db64, rocjitsu e74d2436, LLVM dad0d102e174)"`.
-Version 4 adds the row of `v_bitop3_b32` (class 809, `valuRow`; encoding: lean-rj-isa
-`RjIsa/Exec/Families/Cdna5/Gen/VintIndex.lean:318`) to the rows of the coverage extension
-(`RjLLVM/Timing/Table.lean`, not repeated below). Version 3 changes no row; it records the new
-lean-rj-isa pin and the new fields of `EWCheckedAsync` (§7.5), which the certificate's
-`ModelVersion.timingTable` names.
+`tableVersion = "timing-table-5 (lean-rj-isa e9aa4820db64, rocjitsu e74d2436, LLVM dad0d102e174)"`.
+Version 3 changed no row; it recorded the new lean-rj-isa pin and the new fields of
+`EWCheckedAsync` (§7.5), which the certificate's `ModelVersion.timingTable` names. Two separate
+tables had the name version 4 (one with the `v_bitop3_b32` row, one with the SALU rows); version 5
+is the one table with all the rows below. Version 5 adds to version 3:
+
+* the body prefetches: the rows of 1507 `flat_prefetch_b8` and 288 `s_prefetch_data`, and the
+  new row of 1602 `global_prefetch_b8` (`prefetchRow`, below);
+* the row of `v_bitop3_b32` (class 809, `valuRow`; encoding: lean-rj-isa
+  `RjIsa/Exec/Families/Cdna5/Gen/VintIndex.lean:318`), with the rows of the coverage extension
+  (`RjLLVM/Timing/Table.lean`, not repeated below);
+* 27 rows (`saluSccRow`): the 32-bit SALU operations with an SCC write of
+  `RjLLVM.Gen.Target.SOp` (classes 189-192 `s_add/sub_co_u32/i32`, 196/198/200
+  `s_lshl_b32`/`s_lshr_b32`/`s_ashr_i32`, 202-205 `s_lshl{1..4}_add_u32`, 206-209
+  `s_min/max_i32/u32`, 210-224 `s_and/or/xor/nand/nor/xnor/and_not1/or_not1_b32`, 226/227
+  `s_bfe_u32/i32`, 30 `s_not_b32`, 21 `s_abs_i32`). Each one: SOP2 or SOP1 (+ literal), reads
+  `sA`, `sB` or constants, writes `sD` and SCC (STATUS bit 0) in the issue step, no counter, no
+  memory; evidence the class's line in the SALU index and its `Spec` (`outs` with `.scc`) in
+  `RjIsa/Exec/Families/Cdna5/Gen/Salu.lean`, `sWrites`/`wSalu` in
+  `RjIsa/Logic/Cdna5/Auto/Salu.lean:254-270`, and the ALU-path cells of `evAlu`. The register
+  summary (`RjLLVM.Timing.Reg`) has SCC (`.scc`, the STATUS cell) for these writes.
 The table covers every opcode of the kernel text of the six fixtures (`fill_i32`, `add3_i32`,
 `add3_i32_O0`, `xorsub_i32`, `shlor_i32`, `madd_i32`), the `s_code_end` padding and `s_nop`
 (the no-op of the mutants). `table_evidenced` proves that every cell has at least one source;

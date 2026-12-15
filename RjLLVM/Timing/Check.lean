@@ -662,6 +662,7 @@ def Reg.render : Reg → String
   | .v r => s!"v{r}"
   | .exec => "exec"
   | .mode => "mode"
+  | .scc => "scc"
 
 /-- A rule as text. -/
 def Rule.render : Rule → String

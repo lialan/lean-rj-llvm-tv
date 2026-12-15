@@ -292,8 +292,11 @@ fi
 # (srcAnalyze), the class with definedness obligations (srcAnalyzeX; the obligations are the
 # contract's precondition `pre`) and the control-flow class (cfSrcAnalyze). The contracts of the
 # control-flow fixtures are the ones in contracts/; a kernel with obligations has a field `pre`.
-cov="ifelse_i32 select_i32 uniform_i32 sum4_i32 sum_n_i32 prod_n_i32 add_nsw_i32 relu_i32 abs_i32 shlv_i32 minmax_i32 ordisj_i32 not_i32 lshrc_i32
+cov="ifelse_i32 select_i32 uniform_i32 sum4_i32 sum_n_i32 prod_n_i32 add_nsw_i32 relu_i32 abs_i32 shlv_i32 minmax_i32 ordisj_i32 not_i32 lshrc_i32 sbfe_i32 smaska_i32 sshl_i32 smax_i32
 bitop3_mux_i32 bitop3_mux_gisel_i32 bitop3_orand_i32 bitop3_orxor_i32 bitop3_andnot_i32 bitop3_shared_i32"
+# The uniform-scalar fixtures (SALU code on the scalar argument): each one also has a GlobalISel
+# build in fixtures/<name>_gi (the same input.ll, `llc -global-isel=1`).
+sal="sbfe_i32 smaska_i32 sshl_i32 smax_i32"
 for k in $cov; do
   expect "m_contract_$k" 0 - - contract --source "fixtures/$k/input.ll" --kernel "$k"
   cp "$tmp/m_contract_$k.log" "$tmp/$k.json"
@@ -309,7 +312,7 @@ done
 for kn in add_nsw_i32:1 abs_i32:1 shlv_i32:1 ordisj_i32:1 relu_i32:0 minmax_i32:0 not_i32:0 \
     lshrc_i32:0 ifelse_i32:0 select_i32:0 uniform_i32:0 sum4_i32:0 sum_n_i32:0 prod_n_i32:0 \
     bitop3_mux_i32:0 bitop3_mux_gisel_i32:0 bitop3_orand_i32:0 bitop3_orxor_i32:0 \
-    bitop3_andnot_i32:0 bitop3_shared_i32:0; do
+    bitop3_andnot_i32:0 bitop3_shared_i32:0 sbfe_i32:0 smaska_i32:0 sshl_i32:0 smax_i32:0; do
   n="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("pre", [])))' "$tmp/${kn%%:*}.json")"
   [ "$n" = "${kn##*:}" ] ||
     { echo "FAIL m_pre_${kn%%:*}: $n obligations in the contract, expected ${kn##*:}"; fails=$((fails + 1)); }
@@ -557,6 +560,23 @@ if [ "${RJTV_TEST_NO_PROOF:-0}" != 1 ]; then
       --source "fixtures/$k/input.ll" --asm "fixtures/$k/kernel.s" --kernel "$k" \
       --contract "$tmp/$k.json" --out "$tmp/n_${k}_checked-sync" --profile checked-sync
   done
+  # The GlobalISel builds of the uniform-scalar fixtures, at both levels.
+  for k in $sal; do
+    for p in checked-sync checked-async; do
+      expect "n_${k}_gi_$p" 0 - "$tmp/n_${k}_gi_$p" prove --source "fixtures/${k}_gi/input.ll" \
+        --asm "fixtures/${k}_gi/kernel.s" --kernel "$k" --contract "$tmp/$k.json" \
+        --out "$tmp/n_${k}_gi_$p" --profile "$p"
+    done
+  done
+  # The zero-offset bit-field extract (llvm/llvm-project#252368 before the fold): s_bfe_u32 with
+  # offset 0 and width 25 in place of s_and_b32 with 0x1ffffff. The same value: VERIFIED.
+  sed 's/s_and_b32 s0, s2, 0x1ffffff/s_bfe_u32 s0, s2, 0x190000/' fixtures/smaska_i32/kernel.s \
+    >"$tmp/smaska_bfe0.s"
+  grep -q "s_bfe_u32 s0, s2, 0x190000" "$tmp/smaska_bfe0.s" ||
+    { echo "FAIL n_smaska_bfe0: no s_bfe_u32 in the edited kernel.s"; fails=$((fails + 1)); }
+  expect n_smaska_bfe0 0 - "$tmp/n_smaska_bfe0" prove --source fixtures/smaska_i32/input.ll \
+    --asm "$tmp/smaska_bfe0.s" --kernel smaska_i32 --contract "$tmp/smaska_i32.json" \
+    --out "$tmp/n_smaska_bfe0" --profile checked-sync
   # result.json names the class and the obligations; the claim text states them.
   python3 - "$tmp/n_add_nsw_i32_checked-sync/result.json" <<'EOF2' ||
 import json, sys

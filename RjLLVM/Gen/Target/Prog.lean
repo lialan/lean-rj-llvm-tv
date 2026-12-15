@@ -8,6 +8,7 @@ import RjIsa.Logic.Cdna5.Auto.Lanes
 import RjIsa.Logic.Cdna5.Auto.Closer
 import RjIsa.Logic.Cdna5.Auto.Vint
 import RjIsa.Logic.Cdna5.Auto.SaluLanes
+import RjLLVM.Gen.Target.SaluFacts
 
 /-!
 # Elementwise kernels, target side: the body as a program
@@ -38,7 +39,7 @@ The supported instructions:
 | `vmov` | `v_mov_b32_e32 vD, src` |
 | `vbin (.bin _)` | `_e32` and `_e64` of `v_xor/and/or_b32`, `v_add/sub/subrev_nc_u32`, `v_lshlrev/lshrrev_b32`, `v_ashrrev_i32`, `v_min/max_i32/u32`; `v_mul_lo_u32` (`VBin`) |
 | `vbin (.un _)` | `v_not_b32_e32/e64`, `v_mov_b32_e64` (`VUn`; the second source is not read) |
-| `vbin (.s _)` | `s_mov_b32 sD, a`, `s_mul_i32 sD, a, b` (`SOp`; the destination is `sD`) |
+| `vbin (.s _)` | `s_mov_b32`, `s_mul_i32`, and the SALU operations with an SCC write: `s_add/sub_co_u32/i32`, the bitwise operations, the shifts, `s_bfe_u32/i32`, `s_min/max_i32/u32`, `s_lshl{1..4}_add_u32`, `s_not_b32`, `s_abs_i32` (`SOp`; the destination is `sD`) |
 
 The one-source VALU and the SALU operations are operations of `vbin` (`VOp`), not constructors of
 `TI`: the proofs of `RjLLVM.Refinement` match on the constructors of `TI`, and they treat each
@@ -796,12 +797,69 @@ end VTern
 
 /-! ## The SALU operations -/
 
-/-- The SALU operations without SCC write (`RjIsa.Logic.Cdna5.Auto.Salu`, shapes `s1`, `s2`). -/
+/-- The 32-bit SALU operations of shapes `s1`, `s1c`, `s2`, `s2c`
+(`RjIsa.Logic.Cdna5.Auto.Salu`): the value into `sD`, and SCC when the shape writes it
+(`SShape.hasScc`). The straight-line class reads no SCC: every operation here computes its value
+from `a` and `b` alone (`K_indep`). -/
 inductive SOp where
   /-- `s_mov_b32 sD, a`. -/
   | mov
   /-- `s_mul_i32 sD, a, b`. -/
   | mul
+  /-- `s_add_co_u32` (`s_add_u32`): `a + b`, SCC the carry. -/
+  | addU
+  /-- `s_add_co_i32` (`s_add_i32`): `a + b`, SCC the signed overflow. -/
+  | addI
+  /-- `s_sub_co_u32` (`s_sub_u32`): `a - b`, SCC the borrow. -/
+  | subU
+  /-- `s_sub_co_i32` (`s_sub_i32`): `a - b`, SCC the signed overflow. -/
+  | subI
+  /-- `s_and_b32`. -/
+  | and
+  /-- `s_or_b32`. -/
+  | or
+  /-- `s_xor_b32`. -/
+  | xor
+  /-- `s_nand_b32`: `~(a & b)`. -/
+  | nand
+  /-- `s_nor_b32`: `~(a | b)`. -/
+  | nor
+  /-- `s_xnor_b32`: `~(a ^ b)`. -/
+  | xnor
+  /-- `s_and_not1_b32` (`s_andn2_b32`): `a & ~b`. -/
+  | andn1
+  /-- `s_or_not1_b32` (`s_orn2_b32`): `a | ~b`. -/
+  | orn1
+  /-- `s_not_b32 sD, a`. -/
+  | not
+  /-- `s_abs_i32 sD, a`. -/
+  | abs
+  /-- `s_lshl_b32`: `a << (b & 31)`. -/
+  | lshl
+  /-- `s_lshr_b32`: `a >> (b & 31)`, logical. -/
+  | lshr
+  /-- `s_ashr_i32`: `a >> (b & 31)`, arithmetic. -/
+  | ashr
+  /-- `s_bfe_u32`: the unsigned field of `a` at offset `b[4:0]`, width `b[22:16]`. -/
+  | bfeU
+  /-- `s_bfe_i32`: the signed field. -/
+  | bfeI
+  /-- `s_min_i32`. -/
+  | minI
+  /-- `s_max_i32`. -/
+  | maxI
+  /-- `s_min_u32`. -/
+  | minU
+  /-- `s_max_u32`. -/
+  | maxU
+  /-- `s_lshl1_add_u32`: `(a << 1) + b`. -/
+  | lshl1Add
+  /-- `s_lshl2_add_u32`. -/
+  | lshl2Add
+  /-- `s_lshl3_add_u32`. -/
+  | lshl3Add
+  /-- `s_lshl4_add_u32`. -/
+  | lshl4Add
   deriving DecidableEq, Repr
 
 namespace SOp
@@ -809,48 +867,379 @@ namespace SOp
 def cls : SOp → Nat
   | .mov => 1
   | .mul => 232
+  | .addU => 189
+  | .subU => 190
+  | .addI => 191
+  | .subI => 192
+  | .lshl => 196
+  | .lshr => 198
+  | .ashr => 200
+  | .lshl1Add => 202
+  | .lshl2Add => 203
+  | .lshl3Add => 204
+  | .lshl4Add => 205
+  | .minI => 206
+  | .minU => 207
+  | .maxI => 208
+  | .maxU => 209
+  | .and => 210
+  | .or => 212
+  | .xor => 214
+  | .nand => 216
+  | .nor => 218
+  | .xnor => 220
+  | .andn1 => 222
+  | .orn1 => 224
+  | .bfeU => 226
+  | .bfeI => 227
+  | .not => 30
+  | .abs => 21
 
 def ofCls : Nat → Option SOp
   | 1 => some .mov
   | 232 => some .mul
+  | 189 => some .addU
+  | 190 => some .subU
+  | 191 => some .addI
+  | 192 => some .subI
+  | 196 => some .lshl
+  | 198 => some .lshr
+  | 200 => some .ashr
+  | 202 => some .lshl1Add
+  | 203 => some .lshl2Add
+  | 204 => some .lshl3Add
+  | 205 => some .lshl4Add
+  | 206 => some .minI
+  | 207 => some .minU
+  | 208 => some .maxI
+  | 209 => some .maxU
+  | 210 => some .and
+  | 212 => some .or
+  | 214 => some .xor
+  | 216 => some .nand
+  | 218 => some .nor
+  | 220 => some .xnor
+  | 222 => some .andn1
+  | 224 => some .orn1
+  | 226 => some .bfeU
+  | 227 => some .bfeI
+  | 30 => some .not
+  | 21 => some .abs
   | _ => none
+
+/-- The decoder classes of the operations (`ofCls`). -/
+def classes : List Nat :=
+  [1, 232, 189, 190, 191, 192, 196, 198, 200, 202, 203, 204, 205, 206, 207, 208, 209, 210, 212,
+   214, 216, 218, 220, 222, 224, 226, 227, 30, 21]
+
+theorem ofCls_cls : ∀ op : SOp, ofCls op.cls = some op := by
+  intro op; cases op <;> rfl
 
 def sh : SOp → SShape
   | .mov => .s1
   | .mul => .s2
+  | .not | .abs => .s1c
+  | _ => .s2c
 
 def m : SOp → RjArith.Mirror
   | .mov => RjArith.Api.rj_arith_s_mov_b32
   | .mul => RjArith.Api.rj_arith_s_mul_i32
+  | .addU => RjArith.Api.rj_arith_s_add_co_u32
+  | .addI => RjArith.Api.rj_arith_s_add_co_i32
+  | .subU => RjArith.Api.rj_arith_s_sub_co_u32
+  | .subI => RjArith.Api.rj_arith_s_sub_co_i32
+  | .and => RjArith.Api.rj_arith_s_and_b32
+  | .or => RjArith.Api.rj_arith_s_or_b32
+  | .xor => RjArith.Api.rj_arith_s_xor_b32
+  | .nand => RjArith.Api.rj_arith_s_nand_b32
+  | .nor => RjArith.Api.rj_arith_s_nor_b32
+  | .xnor => RjArith.Api.rj_arith_s_xnor_b32
+  | .andn1 => RjArith.Api.rj_arith_s_and_not1_b32
+  | .orn1 => RjArith.Api.rj_arith_s_or_not1_b32
+  | .not => RjArith.Api.rj_arith_s_not_b32
+  | .abs => RjArith.Api.rj_arith_s_abs_i32
+  | .lshl => RjArith.Api.rj_arith_s_lshl_b32
+  | .lshr => RjArith.Api.rj_arith_s_lshr_b32
+  | .ashr => RjArith.Api.rj_arith_s_ashr_i32
+  | .bfeU => RjArith.Api.rj_arith_s_bfe_u32
+  | .bfeI => RjArith.Api.rj_arith_s_bfe_i32
+  | .minI => RjArith.Api.rj_arith_s_min_i32
+  | .maxI => RjArith.Api.rj_arith_s_max_i32
+  | .minU => RjArith.Api.rj_arith_s_min_u32
+  | .maxU => RjArith.Api.rj_arith_s_max_u32
+  | .lshl1Add => RjArith.Api.rj_arith_s_lshl1_add_u32
+  | .lshl2Add => RjArith.Api.rj_arith_s_lshl2_add_u32
+  | .lshl3Add => RjArith.Api.rj_arith_s_lshl3_add_u32
+  | .lshl4Add => RjArith.Api.rj_arith_s_lshl4_add_u32
 
-/-- The result (`.1`) and SCC word (`.2`, not written) of the entry. -/
+/-- The result (`.1`) and SCC word (`.2`; not written by the shapes `s1`, `s2`) of the entry. -/
 def K : SOp → BitVec 32 → BitVec 32 → Bool → BitVec 32 × BitVec 32
   | .mov => fun a _ _ => (RjArith.Scalar.mov a, 0)
   | .mul => fun a b _ => (RjArith.Scalar.mulI32 a b, 0)
+  | .addU => fun a b _ => RjArith.Scalar.addCoU32 a b
+  | .addI => fun a b _ => RjArith.Scalar.addCoI32 a b
+  | .subU => fun a b _ => RjArith.Scalar.subCoU32 a b
+  | .subI => fun a b _ => RjArith.Scalar.subCoI32 a b
+  | .and => fun a b _ => RjArith.Scalar.andB a b
+  | .or => fun a b _ => RjArith.Scalar.orB a b
+  | .xor => fun a b _ => RjArith.Scalar.xorB a b
+  | .nand => fun a b _ => RjArith.Scalar.nandB a b
+  | .nor => fun a b _ => RjArith.Scalar.norB a b
+  | .xnor => fun a b _ => RjArith.Scalar.xnorB a b
+  | .andn1 => fun a b _ => RjArith.Scalar.andNot1B a b
+  | .orn1 => fun a b _ => RjArith.Scalar.orNot1B a b
+  | .not => fun a _ _ => RjArith.Scalar.notB a
+  | .abs => fun a _ _ => RjArith.Scalar.absI32 a
+  | .lshl => fun a b _ => RjArith.Scalar.lshl a b
+  | .lshr => fun a b _ => RjArith.Scalar.lshr a b
+  | .ashr => fun a b _ => RjArith.Scalar.ashr a b
+  | .bfeU => fun a b _ => RjArith.Scalar.bfeU a b
+  | .bfeI => fun a b _ => RjArith.Scalar.bfeI a b
+  | .minI => fun a b _ => RjArith.Scalar.minI32 a b
+  | .maxI => fun a b _ => RjArith.Scalar.maxI32 a b
+  | .minU => fun a b _ => RjArith.Scalar.minU32 a b
+  | .maxU => fun a b _ => RjArith.Scalar.maxU32 a b
+  | .lshl1Add => fun a b _ => RjArith.Scalar.lshlAdd 1 a b
+  | .lshl2Add => fun a b _ => RjArith.Scalar.lshlAdd 2 a b
+  | .lshl3Add => fun a b _ => RjArith.Scalar.lshlAdd 3 a b
+  | .lshl4Add => fun a b _ => RjArith.Scalar.lshlAdd 4 a b
 
 theorem mirror : ∀ op : SOp, MirrorS op.sh op.m op.K
   | .mov => mirrorS_s_mov_b32
   | .mul => mirrorS_s_mul_i32
+  | .addU => mirrorS_s_add_co_u32
+  | .addI => mirrorS_s_add_co_i32
+  | .subU => mirrorS_s_sub_co_u32
+  | .subI => mirrorS_s_sub_co_i32
+  | .and => mirrorS_s_and_b32
+  | .or => mirrorS_s_or_b32
+  | .xor => mirrorS_s_xor_b32
+  | .nand => mirrorS_s_nand_b32
+  | .nor => mirrorS_s_nor_b32
+  | .xnor => mirrorS_s_xnor_b32
+  | .andn1 => mirrorS_s_and_not1_b32
+  | .orn1 => mirrorS_s_or_not1_b32
+  | .not => mirrorS_s_not_b32
+  | .abs => mirrorS_s_abs_i32
+  | .lshl => mirrorS_s_lshl_b32
+  | .lshr => mirrorS_s_lshr_b32
+  | .ashr => mirrorS_s_ashr_i32
+  | .bfeU => mirrorS_s_bfe_u32
+  | .bfeI => mirrorS_s_bfe_i32
+  | .minI => mirrorS_s_min_i32
+  | .maxI => mirrorS_s_max_i32
+  | .minU => mirrorS_s_min_u32
+  | .maxU => mirrorS_s_max_u32
+  | .lshl1Add => mirrorS_s_lshl1_add_u32
+  | .lshl2Add => mirrorS_s_lshl2_add_u32
+  | .lshl3Add => mirrorS_s_lshl3_add_u32
+  | .lshl4Add => mirrorS_s_lshl4_add_u32
 
-theorem hasScc (op : SOp) : op.sh.hasScc = false := by cases op <;> rfl
 theorem hasD (op : SOp) : op.sh.hasD = true := by cases op <;> rfl
 
-/-- The value as an `LExpr` of the sources' values. -/
-def expr : SOp → LExpr → LExpr → LExpr
-  | .mov, a, _ => a
-  | .mul, a, b => .ac .mul a b
-
-theorem eval_expr (op : SOp) (a b : LExpr) (ρ : Env) (c : Bool) :
-    (op.expr a b).eval ρ = (op.K (a.eval ρ) (b.eval ρ) c).1 := by
+/-- **No operation reads SCC**: the result and the SCC word do not depend on the input SCC. -/
+theorem K_indep (op : SOp) (a b : BitVec 32) (c c' : Bool) : op.K a b c = op.K a b c' := by
   cases op <;> rfl
+
+/-- The value of `s_bfe_u32 a, v` for the constant `v` (`bfeW`, `extract_u`): 0 for an empty
+field, the shift alone for a field that reaches bit 31, the mask alone at offset 0. -/
+def bfeUE (a : LExpr) (v : Nat) : LExpr :=
+  let o := v % 32
+  let w := bfeW v
+  if w = 0 then .const 0
+  else if o + w = 32 then (if o = 0 then a else .lshr a o)
+  else if o = 0 then .ac .and a (.const (2 ^ w - 1))
+  else .ac .and (.lshr a o) (.const (2 ^ w - 1))
+
+/-- The value of `s_bfe_i32 a, v` for the constant `v` (`extract_i`): the field moved to the
+top, then shifted back arithmetically. -/
+def bfeIE (a : LExpr) (v : Nat) : LExpr :=
+  let o := v % 32
+  let w := bfeW v
+  let s := 32 - o - w
+  let inner := if s = 0 then a else .shl a s
+  if w = 0 then .const 0
+  else if w = 32 then inner
+  else .ashr inner (32 - w)
+
+/-- The value of `s_and_not1_b32 a, b`: `a & ~b`, or `(a & b) ^ a` when `a` is a constant, the
+form InstCombine gives to `and (xor b, -1), C`. -/
+def andn1E (a b : LExpr) : LExpr :=
+  match a with
+  | .const c => .ac .xor (.ac .and (.const c) b) (.const c)
+  | a => .ac .and a (.not b)
+
+/-- The value as an `LExpr` of the sources' values; `none` for a bit-field extract whose field
+operand is not a constant. -/
+def expr : SOp → LExpr → LExpr → Option LExpr
+  | .mov, a, _ => some a
+  | .mul, a, b => some (.ac .mul a b)
+  | .addU, a, b | .addI, a, b => some (.ac .add a b)
+  | .subU, a, b | .subI, a, b => some (.sub a b)
+  | .and, a, b => some (.ac .and a b)
+  | .or, a, b => some (.ac .or a b)
+  | .xor, a, b => some (.ac .xor a b)
+  | .nand, a, b => some (.not (.ac .and a b))
+  | .nor, a, b => some (.not (.ac .or a b))
+  | .xnor, a, b => some (.not (.ac .xor a b))
+  | .andn1, a, b => some (andn1E a b)
+  | .orn1, a, b => some (.ac .or a (.not b))
+  | .not, a, _ => some (.not a)
+  | .abs, a, _ => some (.ac .smax (.sub (.const 0) a) a)
+  | .lshl, a, b => some (BOp.shiftE .shl .shlv b a)
+  | .lshr, a, b => some (BOp.shiftE .lshr .lshrv b a)
+  | .ashr, a, b => some (BOp.shiftE .ashr .ashrv b a)
+  | .bfeU, a, .const v => if v < 2 ^ 32 then some (bfeUE a v) else none
+  | .bfeI, a, .const v => if v < 2 ^ 32 then some (bfeIE a v) else none
+  | .bfeU, _, _ | .bfeI, _, _ => none
+  | .minI, a, b => some (.ac .smin a b)
+  | .maxI, a, b => some (.ac .smax a b)
+  | .minU, a, b => some (.ac .umin a b)
+  | .maxU, a, b => some (.ac .umax a b)
+  | .lshl1Add, a, b => some (.ac .add (.shl a 1) b)
+  | .lshl2Add, a, b => some (.ac .add (.shl a 2) b)
+  | .lshl3Add, a, b => some (.ac .add (.shl a 3) b)
+  | .lshl4Add, a, b => some (.ac .add (.shl a 4) b)
+
+theorem ite_ult_umin (x y : BitVec 32) : (if x.ult y then x else y) = uminV x y := by
+  unfold uminV
+  simp only [BitVec.ult, BitVec.le_def, decide_eq_true_eq]
+  split <;> split <;> first | rfl | (exact BitVec.eq_of_toNat_eq (by omega)) | omega
+
+theorem ite_ult_umax (x y : BitVec 32) : (if y.ult x then x else y) = umaxV x y := by
+  unfold umaxV
+  simp only [BitVec.ult, BitVec.le_def, decide_eq_true_eq]
+  split <;> split <;> first | rfl | (exact BitVec.eq_of_toNat_eq (by omega)) | omega
+
+theorem bfeUE_eval (a : LExpr) {v : Nat} (hv : v < 2 ^ 32) (ρ : Env) :
+    (bfeUE a v).eval ρ = RjArith.Scalar.extract false (a.eval ρ) (BitVec.ofNat 32 v) := by
+  rw [extract_u _ hv]
+  unfold bfeUE
+  simp only
+  by_cases h0 : bfeW v = 0
+  · simp only [h0, ↓reduceIte]; rfl
+  · simp only [h0, ↓reduceIte]
+    by_cases h32 : v % 32 + bfeW v = 32
+    · simp only [h32, ↓reduceIte]
+      rw [lshr_mask_top _ _ _ h32]
+      by_cases ho : v % 32 = 0
+      · simp only [ho, ↓reduceIte]; simp
+      · simp only [ho, ↓reduceIte]; rfl
+    · simp only [h32, ↓reduceIte]
+      by_cases ho : v % 32 = 0
+      · simp only [ho, ↓reduceIte, BitVec.ushiftRight_zero]; rfl
+      · simp only [ho, ↓reduceIte]; rfl
+
+theorem bfeIE_eval (a : LExpr) {v : Nat} (hv : v < 2 ^ 32) (ρ : Env) :
+    (bfeIE a v).eval ρ = RjArith.Scalar.extract true (a.eval ρ) (BitVec.ofNat 32 v) := by
+  rw [extract_i _ hv]
+  unfold bfeIE
+  simp only
+  have hin : (if 32 - v % 32 - bfeW v = 0 then a else .shl a (32 - v % 32 - bfeW v)).eval ρ =
+      a.eval ρ <<< (32 - v % 32 - bfeW v) := by
+    split
+    · rename_i h; rw [h]; simp
+    · rfl
+  by_cases h0 : bfeW v = 0
+  · simp only [h0, ↓reduceIte]; rfl
+  · simp only [h0, ↓reduceIte]
+    by_cases h32 : bfeW v = 32
+    · simp only [h32, ↓reduceIte]
+      rw [h32] at hin; rw [hin]; simp
+    · simp only [h32, ↓reduceIte]
+      show (LExpr.eval ρ _).sshiftRight _ = _
+      rw [hin]
+
+theorem and_xor_self (x y : BitVec 32) : (x &&& y) ^^^ x = x &&& ~~~y := by
+  ext i hi
+  simp only [BitVec.getElem_xor, BitVec.getElem_and, BitVec.getElem_not]
+  cases x[i] <;> cases y[i] <;> rfl
+
+theorem andn1E_eval (a b : LExpr) (ρ : Env) :
+    (andn1E a b).eval ρ = a.eval ρ &&& ~~~(b.eval ρ) := by
+  unfold andn1E
+  split
+  · exact and_xor_self _ _
+  · rfl
+
+/-- **The result of each SALU operation is its `LExpr`.** -/
+theorem eval_expr {op : SOp} {a b e : LExpr} (h : op.expr a b = some e) (ρ : Env) (c : Bool) :
+    e.eval ρ = (op.K (a.eval ρ) (b.eval ρ) c).1 := by
+  cases op
+  case bfeU =>
+    cases b with
+    | const v =>
+      simp only [expr] at h
+      split at h
+      · rename_i hv
+        simp only [Option.some.injEq] at h
+        subst h
+        rw [bfeUE_eval a hv]
+        rfl
+      · cases h
+    | _ => simp [expr] at h
+  case bfeI =>
+    cases b with
+    | const v =>
+      simp only [expr] at h
+      split at h
+      · rename_i hv
+        simp only [Option.some.injEq] at h
+        subst h
+        rw [bfeIE_eval a hv]
+        rfl
+      · cases h
+    | _ => simp [expr] at h
+  all_goals simp only [expr, Option.some.injEq] at h; subst h
+  case mov | mul | addI | subU | subI | and | or | xor | nand | nor | xnor | orn1 | not =>
+    rfl
+  case andn1 =>
+    rw [andn1E_eval]; rfl
+  case addU =>
+    show _ = (RjArith.Scalar.addCoU32 _ _).1
+    rw [addCoU32_fst]; rfl
+  case abs =>
+    show smaxV _ _ = _
+    rw [K, absI32_fst]; rfl
+  case lshl =>
+    rw [BOp.shiftE_eval (G := fun x k => x <<< k) (fun _ _ _ => rfl) (fun _ _ _ => rfl)]
+    show _ = (RjArith.Scalar.lshl _ _).1
+    rw [lshl_fst]
+  case lshr =>
+    rw [BOp.shiftE_eval (G := fun x k => x >>> k) (fun _ _ _ => rfl) (fun _ _ _ => rfl)]
+    show _ = (RjArith.Scalar.lshr _ _).1
+    rw [lshr_fst]
+  case ashr =>
+    rw [BOp.shiftE_eval (G := fun x k => x.sshiftRight k) (fun _ _ _ => rfl) (fun _ _ _ => rfl)]
+    show _ = (RjArith.Scalar.ashr _ _).1
+    rw [ashr_fst]
+  case minI =>
+    show sminV _ _ = (if _ then _ else _)
+    unfold sminV sbias
+    rw [← ite_ult_umin, apply_ite (· ^^^ 0x80000000#32), xor_bias2, xor_bias2]
+    rfl
+  case maxI =>
+    show smaxV _ _ = (if _ then _ else _)
+    unfold smaxV sbias
+    rw [← ite_ult_umax, apply_ite (· ^^^ 0x80000000#32), xor_bias2, xor_bias2]
+    rfl
+  case minU =>
+    show uminV _ _ = (if _ then _ else _)
+    rw [← ite_ult_umin]
+  case maxU =>
+    show umaxV _ _ = (if _ then _ else _)
+    rw [← ite_ult_umax]
+  case lshl1Add | lshl2Add | lshl3Add | lshl4Add =>
+    show _ = (RjArith.Scalar.lshlAdd _ _ _).1
+    rw [lshlAdd_fst]; rfl
 
 end SOp
 
 /-! ## The ALU operations with at most two sources -/
 
 /-- The operation of `TI.vbin`: a two-source VALU operation into `vD`, a one-source VALU
-operation into `vD` (the second source is not read), or a SALU operation into `sD` without SCC
-write. -/
+operation into `vD` (the second source is not read), or a SALU operation into `sD` (and SCC
+when its shape writes it). -/
 inductive VOp where
   | bin (o : VBin)
   | un (o : VUn)
@@ -866,7 +1255,7 @@ abbrev VOp.subrev : VOp := .bin VBin.subrev
 def VOp.W (D : Nat) (a c : SrcK) : VOp → WaveState cfg → List Operand.Write
   | .bin o => wBinary D o.F a c
   | .un o => wUnary D o.F a
-  | .s o => wSalu (some D) false o.K a c
+  | .s o => wSalu (some D) o.sh.hasScc o.K a c
 
 /-! ## The instructions -/
 

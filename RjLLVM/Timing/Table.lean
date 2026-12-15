@@ -39,7 +39,7 @@ open RjIsa
 /-- The table's version: the table, the lean-rj-isa pin, the rocjitsu commit it mirrors and the
 LLVM commit of the fixtures. -/
 def tableVersion : String :=
-  "timing-table-4 (lean-rj-isa e9aa4820db64, rocjitsu e74d2436, LLVM dad0d102e174)"
+  "timing-table-5 (lean-rj-isa e9aa4820db64, rocjitsu e74d2436, LLVM dad0d102e174)"
 
 /-- One source of evidence for a cell. -/
 inductive Src where
@@ -360,6 +360,33 @@ def valuRow (cls : Nat) (name enc reads lines : String) : Row where
   ends := false
   endEv := evNoEnd
 
+/-- A 32-bit SALU instruction that writes `sD` and SCC (shapes `s1c`, `s2c` of
+`RjIsa.Logic.Cdna5.Auto.Salu`): its writes in the issue step. `lines` is the class's line in the
+SALU index, `spec` the lines of its `Spec` (sources, `outs` with `.scc`). -/
+def saluSccRow (cls : Nat) (name enc reads lines spec : String) : Row where
+  cls := cls
+  mnemonic := name
+  enc := enc
+  encEv := [.rj "RjIsa/Exec/Families/Cdna5/Gen/Salu.lean" lines]
+  reads := reads
+  writes := "sD, SCC (STATUS bit 0)"
+  regsEv := [.rj "RjIsa/Exec/Families/Cdna5/Gen/Salu.lean" spec,
+    .rj "RjIsa/Logic/Cdna5/Auto/Salu.lean" "254-270"]
+  capture := .none
+  captureEv := evAlu
+  counter := none
+  counterEv := evAlu
+  writeback := .issue
+  writebackEv := evAlu
+  mem := .none
+  memEv := evAlu
+  order := .na
+  orderEv := evNoOrder
+  wait := none
+  waitEv := evNoWait
+  ends := false
+  endEv := evNoEnd
+
 /-! ## The rows -/
 
 def table : List Row :=
@@ -508,6 +535,34 @@ def table : List Row :=
       writeback := .issue, writebackEv := evAlu, mem := .none, memEv := evAlu
       order := .na, orderEv := evNoOrder, wait := none, waitEv := evNoWait
       ends := false, endEv := evNoEnd },
+    -- SALU with SCC write (`SOp`, shapes `s1c`, `s2c`).
+    saluSccRow 189 "s_add_co_u32" "SOP2 (+ literal)" "sA, sB (or constants)" "2400" "1417-1426",
+    saluSccRow 190 "s_sub_co_u32" "SOP2 (+ literal)" "sA, sB (or constants)" "2401" "1428-1437",
+    saluSccRow 191 "s_add_co_i32" "SOP2 (+ literal)" "sA, sB (or constants)" "2402" "1439-1448",
+    saluSccRow 192 "s_sub_co_i32" "SOP2 (+ literal)" "sA, sB (or constants)" "2403" "1450-1459",
+    saluSccRow 196 "s_lshl_b32" "SOP2 (+ literal)" "sA, sB (or constants)" "2407" "1494-1503",
+    saluSccRow 198 "s_lshr_b32" "SOP2 (+ literal)" "sA, sB (or constants)" "2409" "1516-1525",
+    saluSccRow 200 "s_ashr_i32" "SOP2 (+ literal)" "sA, sB (or constants)" "2411" "1538-1547",
+    saluSccRow 202 "s_lshl1_add_u32" "SOP2 (+ literal)" "sA, sB (or constants)" "2413" "1560-1569",
+    saluSccRow 203 "s_lshl2_add_u32" "SOP2 (+ literal)" "sA, sB (or constants)" "2414" "1571-1580",
+    saluSccRow 204 "s_lshl3_add_u32" "SOP2 (+ literal)" "sA, sB (or constants)" "2415" "1582-1591",
+    saluSccRow 205 "s_lshl4_add_u32" "SOP2 (+ literal)" "sA, sB (or constants)" "2416" "1593-1602",
+    saluSccRow 206 "s_min_i32" "SOP2 (+ literal)" "sA, sB (or constants)" "2417" "1604-1613",
+    saluSccRow 207 "s_min_u32" "SOP2 (+ literal)" "sA, sB (or constants)" "2418" "1615-1624",
+    saluSccRow 208 "s_max_i32" "SOP2 (+ literal)" "sA, sB (or constants)" "2419" "1626-1635",
+    saluSccRow 209 "s_max_u32" "SOP2 (+ literal)" "sA, sB (or constants)" "2420" "1637-1646",
+    saluSccRow 210 "s_and_b32" "SOP2 (+ literal)" "sA, sB (or constants)" "2421" "1648-1657",
+    saluSccRow 212 "s_or_b32" "SOP2 (+ literal)" "sA, sB (or constants)" "2423" "1670-1679",
+    saluSccRow 214 "s_xor_b32" "SOP2 (+ literal)" "sA, sB (or constants)" "2425" "1692-1701",
+    saluSccRow 216 "s_nand_b32" "SOP2 (+ literal)" "sA, sB (or constants)" "2427" "1714-1723",
+    saluSccRow 218 "s_nor_b32" "SOP2 (+ literal)" "sA, sB (or constants)" "2429" "1736-1745",
+    saluSccRow 220 "s_xnor_b32" "SOP2 (+ literal)" "sA, sB (or constants)" "2431" "1758-1767",
+    saluSccRow 222 "s_and_not1_b32" "SOP2 (+ literal)" "sA, sB (or constants)" "2433" "1780-1789",
+    saluSccRow 224 "s_or_not1_b32" "SOP2 (+ literal)" "sA, sB (or constants)" "2435" "1802-1811",
+    saluSccRow 226 "s_bfe_u32" "SOP2 (+ literal)" "sA, sB (or constants)" "2437" "1824-1833",
+    saluSccRow 227 "s_bfe_i32" "SOP2 (+ literal)" "sA, sB (or constants)" "2438" "1835-1844",
+    saluSccRow 30 "s_not_b32" "SOP1 (+ literal)" "sS (or a constant)" "2308" "333-342",
+    saluSccRow 21 "s_abs_i32" "SOP1 (+ literal)" "sS (or a constant)" "2299" "234-243",
     { cls := 232, mnemonic := "s_mul_i32", enc := "SOP2 (+ literal)",
       encEv := [.rj "RjIsa/Exec/Families/Cdna5/Gen/Salu.lean" "2443"]
       reads := "sA, sB (or constants)", writes := "sD"

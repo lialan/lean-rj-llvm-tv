@@ -64,12 +64,14 @@ local notation "cfg" => @WaveConfig.gfx1250R RjLLVM.ISA.fillRegs
 
 /-! ## Registers -/
 
-/-- A register of the summary: one SGPR dword, one VGPR (all lanes), EXEC (both halves) or MODE. -/
+/-- A register of the summary: one SGPR dword, one VGPR (all lanes), EXEC (both halves), MODE or
+SCC (the STATUS cell, whose bit 0 is SCC). -/
 inductive Reg where
   | s (k : Nat)
   | v (r : Nat)
   | exec
   | mode
+  | scc
   deriving DecidableEq, Repr
 
 /-- The cells of a register. -/
@@ -78,6 +80,7 @@ def Reg.Has : Reg → Cell → Prop
   | .v r, x => ∃ l, x = .vgpr r l
   | .exec, x => x = .execLo ∨ x = .execHi
   | .mode, x => x = .mode
+  | .scc, x => x = .status
 
 /-- Two waves agree on a register: on each of its cells. -/
 def Reg.Agree (s s' : WaveState cfg) (r : Reg) : Prop :=
@@ -117,7 +120,7 @@ def _root_.RjLLVM.Gen.Target.TI.wr : TI → List Reg
   | .smov D _ => [.s D, .s (D + 1)]
   | .vmov _ D _ => [.v D]
   | .vbin (.un _) _ D _ _ => [.v D]
-  | .vbin (.s _) _ D _ _ => [.s D]
+  | .vbin (.s op) _ D _ _ => .s D :: (if op.sh.hasScc then [.scc] else [])
   | .vbin (.bin _) _ D _ _ => [.v D]
   | .vtern _ _ D _ _ _ => [.v D]
   | .lload _ D _ _ => [.v D]
@@ -217,11 +220,19 @@ theorem _root_.RjLLVM.Gen.Target.TI.ws_sub (i : TI) (s : WaveState cfg) (M : Byt
       obtain ⟨l, -, -, he⟩ := mem_writeSet_vWrites h
       exact ⟨.v D, by simp [TI.wr], l, Operand.Loc.cell.inj he⟩
     | s op =>
-      simp only [TI.ws, VOp.W, wSalu, sWrites, writeSet, List.flatMap_cons, List.flatMap_nil, Write.word,
-        Write.locs, List.cons_append, List.nil_append, List.append_nil, List.mem_cons,
-        Operand.Loc.cell.injEq, List.not_mem_nil, or_false, Bool.false_eq_true, ↓reduceIte] at h
-      subst h
-      exact ⟨.s D, by simp [TI.wr], rfl⟩
+      simp only [TI.ws, VOp.W, wSalu, sWrites, writeSet, List.flatMap_cons, List.flatMap_nil,
+        Write.word, Write.locs, List.cons_append, List.nil_append, List.mem_cons,
+        Operand.Loc.cell.injEq] at h
+      rcases h with h | h
+      · subst h
+        exact ⟨.s D, by simp [TI.wr], rfl⟩
+      · cases hc : op.sh.hasScc
+        · simp [hc] at h
+        · simp only [hc, ↓reduceIte, Operand.writeSccW, List.flatMap_cons, List.flatMap_nil,
+            Write.locs, List.mem_cons, Operand.Loc.cell.injEq, List.not_mem_nil, or_false,
+            List.append_nil] at h
+          subst h
+          exact ⟨.scc, by simp [TI.wr, hc], rfl⟩
     | bin op =>
       obtain ⟨l, -, -, he⟩ := mem_writeSet_vWrites h
       exact ⟨.v D, by simp [TI.wr], l, Operand.Loc.cell.inj he⟩
@@ -363,11 +374,9 @@ theorem _root_.RjLLVM.Gen.Target.TI.ws_dep (i : TI) {s s' : WaveState cfg} {M M'
       funext l
       rw [srcV_congr (fun r h => hr r (by simp [TI.rd, h])) l]
     | s op =>
-      have hK : ∀ x y (c c' : Bool), (op.K x y c).1 = (op.K x y c').1 := by
-        intro x y c c'; cases op <;> rfl
-      simp only [TI.ws, VOp.W, wSalu, sWrites, Bool.false_eq_true, ↓reduceIte, List.append_nil]
+      simp only [TI.ws, VOp.W, wSalu]
       rw [srcV_congr (fun r h => hr r (by simp [TI.rd, h])) 0,
-        srcV_congr (fun r h => hr r (by simp [TI.rd, h])) 0, hK _ _ (sccOf s) (sccOf s')]
+        srcV_congr (fun r h => hr r (by simp [TI.rd, h])) 0, op.K_indep _ _ (sccOf s) (sccOf s')]
     | bin op =>
       have he : Reg.exec.Agree s s' := hr _ (by simp [TI.rd])
       simp only [TI.ws, VOp.W, wBinary, execOf_congr he]

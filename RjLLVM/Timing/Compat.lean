@@ -47,15 +47,19 @@ open RjLLVM.Timing
 
 /-! ## The classes of the target analysis -/
 
+/-- The ALU classes that `classify` accepts: the waits and no-ops (the prefetches included),
+`s_mov_b64`, the VALU classes of the fixtures and of the coverage extension (`v_bitop3_b32`
+included), and the SALU classes of `SOp` (`SOp.classes`). -/
+def aluClasses : List Nat :=
+  [171, 175, 141, 143, 173, 1602, 1507, 288, 2, 292, 589, 599, 836, 837, 810, 750, 755, 597, 753,
+   598, 754, 587, 748, 588, 749, 957, 584, 745, 585, 746, 586, 747, 577, 738, 578, 739, 579, 740,
+   580, 741, 338, 665, 619, 839, 818, 838, 824, 825, 776, 850, 849, 852, 851, 790, 789, 809] ++
+  SOp.classes
+
 /-- The classes that `classify` accepts, with the kind of the `TI` that it gives. -/
 def tiClasses : List (Nat × Kind) :=
-  [(171, .alu), (175, .alu), (141, .alu), (143, .alu), (173, .alu), (1602, .alu), (1507, .alu),
-   (288, .alu), (2, .alu), (292, .alu),
-   (589, .alu), (599, .alu), (836, .alu), (837, .alu), (810, .alu), (1539, .load),
-   (1545, .store), (263, .load), (264, .load), (265, .load), (266, .load), (268, .load)] ++
-  ([750, 755, 597, 753, 598, 754, 587, 748, 588, 749, 957, 584, 745, 585, 746, 586, 747, 577, 738,
-    578, 739, 579, 740, 580, 741, 338, 665, 619, 839, 818, 838, 824, 825, 776, 850, 849, 852, 851,
-    790, 789, 809, 1, 232].map fun c => (c, Kind.alu))
+  [(1539, .load), (1545, .store), (263, .load), (264, .load), (265, .load), (266, .load),
+   (268, .load)] ++ aluClasses.map fun c => (c, Kind.alu)
 
 /-- The class `c` can give the instruction `t`. -/
 def _root_.RjLLVM.Gen.Target.TI.clsOk (c : Nat) (t : TI) : Bool := (c, t.kind) ∈ tiClasses
@@ -65,17 +69,10 @@ theorem smemCnt_cls {c cnt : Nat} (h : smemCnt c = some cnt) :
   unfold smemCnt at h
   split at h <;> simp_all
 
-theorem alu_mem {c : Nat} {t : TI} (hk : t.kind = .alu)
-    (hc : c ∈ [171, 175, 141, 143, 173, 1602, 1507, 288, 2, 292, 589, 599, 836, 837, 810, 750, 755,
-      597, 753, 598, 754, 587, 748, 588, 749, 957, 584, 745, 585, 746, 586, 747, 577, 738, 578,
-      739, 579, 740, 580, 741, 338, 665, 619, 839, 818, 838, 824, 825, 776, 850, 849, 852, 851,
-      790, 789, 809, 1, 232]) :
+theorem alu_mem {c : Nat} {t : TI} (hk : t.kind = .alu) (hc : c ∈ aluClasses) :
     t.clsOk c = true := by
-  simp only [TI.clsOk, hk, tiClasses]
-  simp only [List.mem_cons, List.mem_nil_iff, or_false] at hc
-  rcases hc with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h |
-    h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h |
-    h | h | h | h | h | h | h | h | h | h | h | h | h | h <;> subst h <;> decide
+  simp only [TI.clsOk, hk, tiClasses, decide_eq_true_eq]
+  exact List.mem_append_right _ (List.mem_map_of_mem hc)
 
 theorem bind_alu {α : Type} {o : Option α} {f : α → Option TI} {t : TI}
     (hf : ∀ x u, f x = some u → u.kind = .alu) (h : o.bind f = some t) : t.kind = .alu := by
@@ -88,9 +85,9 @@ theorem classify_clsOk {d : Decode.Cdna5.DecodedInst} {n : Nat} {t : TI}
     (h : classify d n = some t) (hb : d.cls ≠ 1393 ∧ d.cls ≠ 1399) : t.clsOk d.cls = true := by
   unfold classify at h
   split at h
-  case h_61 => rename_i hc; exact absurd hc hb.1
-  case h_62 => rename_i hc; exact absurd hc hb.2
-  case h_63 =>
+  case h_88 => rename_i hc; exact absurd hc hb.1
+  case h_89 => rename_i hc; exact absurd hc hb.2
+  case h_90 =>
     simp only at h
     cases hcnt : smemCnt d.cls with
     | none => simp [hcnt] at h
@@ -101,14 +98,14 @@ theorem classify_clsOk {d : Decode.Cdna5.DecodedInst} {n : Nat} {t : TI}
         rcases smemCnt_cls hcnt with hc | hc | hc | hc | hc <;>
           simp [hc, TI.clsOk, TI.kind, tiClasses]
       · cases h
-  case h_59 =>
+  case h_86 =>
     rename_i hc
     rw [hc]
     simp only at h
     split at h
     · cases h; simp [TI.clsOk, TI.kind, tiClasses]
     · cases h
-  case h_60 =>
+  case h_87 =>
     rename_i hc
     rw [hc]
     simp only at h
@@ -119,11 +116,22 @@ theorem classify_clsOk {d : Decode.Cdna5.DecodedInst} {n : Nat} {t : TI}
     rename_i hc
     rw [hc]
     refine alu_mem ?_ (by decide)
-    cases t <;> first
-      | rfl
-      | (simp_all [Option.bind_eq_some_iff, SOp.ofCls, VUn.ofCls, VBin.ofCls, VTern.ofCls, SOp.sh,
-          RjIsa.Logic.Cdna5.Auto.SShape.twoSrc]; done)
-      | (rw [hc] at h; split at h <;> simp_all [Option.bind_eq_some_iff])
+    -- the four binds of the SALU and two-source VALU arms end in `some (.vbin ..)`
+    first
+      | (refine bind_alu (fun _ _ h => ?_) h; refine bind_alu (fun _ _ h => ?_) h
+         refine bind_alu (fun _ _ h => ?_) h; refine bind_alu (fun _ _ h => ?_) h
+         cases h; rfl)
+      -- the SALU arm: three binds, then the second source or the constant 0
+      | (refine bind_alu (fun _ _ h => ?_) h; refine bind_alu (fun _ _ h => ?_) h
+         refine bind_alu (fun _ _ h => ?_) h
+         simp only at h
+         split at h
+         · exact bind_alu (fun _ _ h => by cases h; rfl) h
+         · cases h; rfl)
+      | (cases t <;> first
+          | rfl
+          | (simp_all [Option.bind_eq_some_iff, VUn.ofCls, VTern.ofCls]; done)
+          | (rw [hc] at h; split at h <;> simp_all [Option.bind_eq_some_iff]))
 
 /-! ## The table rows of the classes -/
 
@@ -332,7 +340,7 @@ theorem opMatch_compat {d : DI} {t : TI} {e : Eff} (hw : d.Wf) (hm : opMatch d t
       have hc := hw.2 i hop
       exact compat_of_row (by rw [hop]; intro _ h; cases h) (fun _ h => by simp [TI.rd] at h)
         (fun _ h => by simp [TI.wr] at h)
-        (fun _ hr => fit_of_clsOk (by simp [hc, TI.clsOk, TI.kind, tiClasses]) hr) he
+        (fun _ hr => fit_of_clsOk (by simp [hc, TI.clsOk, TI.kind, tiClasses, aluClasses]) hr) he
     · cases hm
   · cases hm
 
