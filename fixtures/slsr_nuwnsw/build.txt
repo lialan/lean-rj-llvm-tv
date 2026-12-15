@@ -1,0 +1,12 @@
+Regression fixture: llvm/llvm-project#249147 (SLSR), kernel slsr_nuwnsw, base O3-sdag.
+Copied from the pr_check cache (scripts/pr_check.py --pr 249147):
+  input.ll: kernels/slsr_nuwnsw/input.ll
+  kernel.s, kernel.hsaco, kernel.dis, contract.json: kernels/slsr_nuwnsw/base/O3-sdag/
+llvm: base bdea32bf8d8a73776eda532fd5b46d20d5a5849f (llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -mattr=+wavefrontsize32 -O3)
+The body has v_dual_add_nc_u32 v2, 16, v1 :: v_dual_add_nc_u32 v3, 32, v1 (VOPD). Level 1 (checked-sync): a buffer-resource kernel.
+sha256:
+  64297f5d6ddbbe8db4eb89b33a2c7d1536d59a98155c1bfdf96682f8a1b9d200  input.ll
+  7505c8fe393520300eb1e931c40dc3224995da8aa17e7d7989cb2641a14bef08  kernel.s
+  ea1c3d7f77e05f70940c874b588b3b6132c9024de81e619e4a30bd846dd1c59e  kernel.hsaco
+  2a48b6052b6b507107731afae876b82576e6a5f4c0fca54e4d3f1ed75c518004  kernel.dis
+  6ea7a921774879d863eb8750d1de73a7d28c92aa28c075b76b7d77b366f0690b  contract.json

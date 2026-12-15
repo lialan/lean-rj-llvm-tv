@@ -241,4 +241,53 @@ def t_spf_no_loadwaitText : Array (BitVec 32) :=
   #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xBF850001#32, 0xF4102080#32, 0xF8000010#32, 0xF4104100#32, 0xF8000000#32, 0xBFC70000#32, 0xF404C001#32, 0xF8000000#32, 0xBF850001#32, 0xEE050006#32, 0x00010001#32, 0x00000000#32, 0xEE050002#32, 0x00010002#32, 0x00000000#32, 0xBF800000#32, 0x4A020302#32, 0xEE068004#32, 0x00810000#32, 0x00000000#32, 0xBFB00000#32]
 
 theorem t_spf_no_loadwait : timing t_spf_no_loadwaitText = Verdict.reject 23 [{ rule := Rule.readPending, reg := some (Reg.v 1), against := some 16 }, { rule := Rule.writePending, reg := some (Reg.v 1), against := some 16 }, { rule := Rule.readPending, reg := some (Reg.v 2), against := some 19 }] := by kernel_rfl
+
+/-! ## VOPD pairs in the body (`v_dual_*`, timing table row 0) -/
+
+/-- The fixture `vopd_i32`: two VOPD pairs (`v_dual_lshlrev_b32 :: v_dual_min_i32`, `v_dual_sub_nc_u32 :: v_dual_max_i32`) after `s_wait_loadcnt 0`. Entry 0x1600. -/
+def fx_vopd_i32Text : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xBF850001#32, 0xF4104100#32, 0xF8000000#32, 0xF4102080#32, 0xF8000010#32, 0xBFC70000#32, 0xBF850001#32, 0xEE050006#32, 0x00010001#32, 0x00000000#32, 0xEE050002#32, 0x00010002#32, 0x00000000#32, 0xBFC00000#32, 0xCF458083#32, 0x00010101#32, 0x04000203#32, 0xBF870091#32, 0xCF517103#32, 0x00040101#32, 0x01000202#32, 0x32020282#32, 0xBF870001#32, 0x3A020302#32, 0xEE068004#32, 0x00810000#32, 0x00000000#32, 0xBFB00000#32]
+
+theorem fx_vopd_i32 : timing fx_vopd_i32Text = Verdict.ok := by kernel_rfl
+
+theorem fx_vopd_i32_safe : ∃ ds P, decodeText fx_vopd_i32Text = .ok ds ∧ effects ds = .ok P ∧
+    checkOk P = true ∧ ScoreboardSafe P :=
+  timing_sound (by simp [timingOk, fx_vopd_i32])
+
+/-- The fixture `vopd_bitop_i32_gisel` (GlobalISel): two VOPD pairs, one with `v_dual_bitop2_b32`. Entry 0x1600. -/
+def fx_vopd_bitop_i32_giselText : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xBF850001#32, 0xF4104100#32, 0xF8000000#32, 0xF4102080#32, 0xF8000010#32, 0xBFC70000#32, 0xBF850001#32, 0xEE050006#32, 0x00010001#32, 0x00000000#32, 0xEE050002#32, 0x00010002#32, 0x00000000#32, 0xBFC00000#32, 0xCF516101#32, 0x00020087#32, 0x02000203#32, 0xBF870091#32, 0xCF452084#32, 0x00010103#32, 0x02400201#32, 0x4C020302#32, 0xEE068004#32, 0x00810000#32, 0x00000000#32, 0xBFB00000#32]
+
+theorem fx_vopd_bitop_i32_gisel : timing fx_vopd_bitop_i32_giselText = Verdict.ok := by kernel_rfl
+
+theorem fx_vopd_bitop_i32_gisel_safe : ∃ ds P, decodeText fx_vopd_bitop_i32_giselText = .ok ds ∧ effects ds = .ok P ∧
+    checkOk P = true ∧ ScoreboardSafe P :=
+  timing_sound (by simp [timingOk, fx_vopd_bitop_i32_gisel])
+
+/-- The fixture `vopd_lit_i32`: one VOPD pair with an SGPR source in both halves. Entry 0x1600. -/
+def fx_vopd_lit_i32Text : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xBF850001#32, 0xF4104100#32, 0xF8000000#32, 0xF4102080#32, 0xF8000010#32, 0xBFC70000#32, 0xBF850001#32, 0xEE050006#32, 0x00010001#32, 0x00000000#32, 0xEE050002#32, 0x00010002#32, 0x00000000#32, 0xBE8000FF#32, 0x00012345#32, 0xBFC00000#32, 0xCF410000#32, 0x00010000#32, 0x02000201#32, 0xBF870001#32, 0x3A020302#32, 0xEE068004#32, 0x00810000#32, 0x00000000#32, 0xBFB00000#32]
+
+theorem fx_vopd_lit_i32 : timing fx_vopd_lit_i32Text = Verdict.ok := by kernel_rfl
+
+theorem fx_vopd_lit_i32_safe : ∃ ds P, decodeText fx_vopd_lit_i32Text = .ok ds ∧ effects ds = .ok P ∧
+    checkOk P = true ∧ ScoreboardSafe P :=
+  timing_sound (by simp [timingOk, fx_vopd_lit_i32])
+
+/-- The fixture `pfst_add_i32`: a VOPD pair (`v_dual_add_nc_u32 :: v_dual_lshlrev_b32`) and a `global_prefetch_b8` next to the store. Entry 0x1600. -/
+def fx_pfst_add_i32Text : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xBF850001#32, 0xF4104100#32, 0xF8000000#32, 0xF4102080#32, 0xF8000010#32, 0xBFC70000#32, 0xBF850001#32, 0xEE050006#32, 0x00010001#32, 0x00000000#32, 0xEE050002#32, 0x00010002#32, 0x00000000#32, 0xBFC00000#32, 0xCF411102#32, 0x00010082#32, 0x02000001#32, 0xEE068004#32, 0x00810000#32, 0x00000000#32, 0xEE174004#32, 0x00000000#32, 0x00020002#32, 0xBFB00000#32]
+
+theorem fx_pfst_add_i32 : timing fx_pfst_add_i32Text = Verdict.ok := by kernel_rfl
+
+theorem fx_pfst_add_i32_safe : ∃ ds P, decodeText fx_pfst_add_i32Text = .ok ds ∧ effects ds = .ok P ∧
+    checkOk P = true ∧ ScoreboardSafe P :=
+  timing_sound (by simp [timingOk, fx_pfst_add_i32])
+
+/-- `vopd_i32`: `s_wait_loadcnt 0` at 0x1650 replaced by `s_nop 0`: the first VOPD pair reads the loads' results early, `v1` in both halves and `v2` in the Y half. Entry 0x1600. -/
+def t_vopd_no_loadwaitText : Array (BitVec 32) :=
+  #[0xB9800641#32, 0x00000001#32, 0xBEC00180#32, 0x7E000000#32, 0xEE174040#32, 0x00040000#32, 0x00000000#32, 0xBF850001#32, 0xF4104100#32, 0xF8000000#32, 0xF4102080#32, 0xF8000010#32, 0xBFC70000#32, 0xBF850001#32, 0xEE050006#32, 0x00010001#32, 0x00000000#32, 0xEE050002#32, 0x00010002#32, 0x00000000#32, 0xBF800000#32, 0xCF458083#32, 0x00010101#32, 0x04000203#32, 0xBF870091#32, 0xCF517103#32, 0x00040101#32, 0x01000202#32, 0x32020282#32, 0xBF870001#32, 0x3A020302#32, 0xEE068004#32, 0x00810000#32, 0x00000000#32, 0xBFB00000#32]
+
+theorem t_vopd_no_loadwait : timing t_vopd_no_loadwaitText = Verdict.reject 21 [{ rule := Rule.readPending, reg := some (Reg.v 1), against := some 14 }, { rule := Rule.readPending, reg := some (Reg.v 1), against := some 14 }, { rule := Rule.readPending, reg := some (Reg.v 2), against := some 17 }] := by kernel_rfl
+
 end RjLLVMTest.Timing

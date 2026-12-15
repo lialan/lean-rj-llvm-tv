@@ -121,11 +121,11 @@ prove_case() {
   job "prove_$1" prove_case_run "$@"
 }
 prove_case_run() {
-  local name="$1" tgt="$2" src="$3" kernel="$4" con="$5" want="$6"
+  local name="$1" tgt="$2" src="$3" kernel="$4" con="$5" want="$6" prof="${7:-}"
   local opt=--target
   case "$tgt" in *.s) opt=--asm ;; esac
   "$rjtv" prove --source "$src" "$opt" "$tgt" --kernel "$kernel" --contract "$con" \
-    --out "$tmp/prove_$name" >"$tmp/prove_$name.log" 2>&1
+    ${prof:+--profile "$prof"} --out "$tmp/prove_$name" >"$tmp/prove_$name.log" 2>&1
   local got=$?
   local msg
   msg="$(head -n 1 "$tmp/prove_$name.log")"
@@ -557,6 +557,65 @@ if [ "${RJTV_REGRESS_NO_PROOF:-0}" != 1 ]; then
 fi
 elif [ "${RJTV_REGRESS_NO_PROOF:-0}" != 1 ]; then
   fail buffer_mutants "no pinned llvm-mc (scripts/llvm-mc.pin; RJTV_LLVM_MC or LLVM_BIN)"
+fi
+
+# 6e. VOPD (v_dual_*): mutants of the VOPD fixtures. kernel.s: the two halves exchange their
+# operations (the destinations stay), the pair split into two instructions so that the Y half
+# reads the X half's new value, a wrong destination, a wrong inline constant, a wrong BITOP2
+# table, a wrong VOPD literal (both halves share it), a wrong SGPR source. None is VERIFIED: a
+# wrong program is UNKNOWN (2), before Lean. slsr_nuwnsw (a buffer kernel) runs at level 1
+# (checked-sync). With proofs: the pair with its halves exchanged whole (the same program: both
+# halves read before either writes) and a form with the VOPD literal are VERIFIED.
+if python3 -I scripts/asm_words.py --asm "$fill/kernel.s" --kernel fill_i32 >/dev/null 2>&1; then
+for k in vopd_i32 vopd_bitop_i32_gisel vopd_lit_i32; do
+  "$rjtv" contract --source "fixtures/$k/input.ll" --kernel "$k" >"$tmp/m/$k.json" 2>/dev/null ||
+    fail "contract_$k" "rjtv contract failed"
+done
+python3 - "$tmp/m" <<'EOF4'
+import sys
+d = sys.argv[1]
+def mut(k, name, pairs):
+    src = open(f"fixtures/{k}/kernel.s").read()
+    for old, new in pairs:
+        assert src.count(old) == 1, (k, name, old)
+        src = src.replace(old, new, 1)
+    open(f"{d}/{name}.s", "w").write(src)
+A = "v_dual_lshlrev_b32 v3, 3, v1 :: v_dual_min_i32 v4, v1, v2"
+B = "v_dual_sub_nc_u32 v2, v3, v4 :: v_dual_max_i32 v1, v1, v2"
+S = "v_dual_add_nc_u32 v2, 16, v1 :: v_dual_add_nc_u32 v3, 32, v1"
+P = "v_dual_add_nc_u32 v1, s0, v1 :: v_dual_add_nc_u32 v2, s0, v2"
+V = ".amdhsa_next_free_vgpr 3"
+mut("vopd_i32", "vopd_swap_ops", [(A, "v_dual_lshlrev_b32 v4, 3, v1 :: v_dual_min_i32 v3, v1, v2")])
+mut("vopd_i32", "vopd_y_new", [(B, "v_sub_nc_u32_e32 v2, v3, v4\n\tv_max_i32_e32 v1, v1, v2")])
+mut("vopd_i32", "vopd_y_src", [(B, "v_dual_sub_nc_u32 v2, v3, v4 :: v_dual_max_i32 v1, v1, v3")])
+mut("vopd_i32", "vopd_dst", [(A, "v_dual_lshlrev_b32 v3, 3, v1 :: v_dual_min_i32 v0, v1, v2")])
+mut("vopd_i32", "vopd_const", [(A, "v_dual_lshlrev_b32 v3, 4, v1 :: v_dual_min_i32 v4, v1, v2")])
+mut("vopd_bitop_i32_gisel", "vopd_table", [("bitop3:0x40", "bitop3:0x50")])
+mut("slsr_nuwnsw", "vopd_slsr_const", [(S, "v_dual_add_nc_u32 v2, 20, v1 :: v_dual_add_nc_u32 v3, 32, v1")])
+mut("slsr_nuwnsw", "vopd_slsr_swap_ok", [(S, "v_dual_add_nc_u32 v3, 32, v1 :: v_dual_add_nc_u32 v2, 16, v1")])
+L = "v_dual_mov_b32 v3, {0} :: v_dual_add_nc_u32 v2, {0}, v2\n\tv_add_nc_u32_e32 v1, v3, v1"
+mut("vopd_lit_i32", "vopd_lit_ok", [(P, L.format("0x12345")), (V, ".amdhsa_next_free_vgpr 4")])
+mut("vopd_lit_i32", "vopd_lit_wrong", [(P, L.format("0x12346")), (V, ".amdhsa_next_free_vgpr 4")])
+mut("vopd_lit_i32", "vopd_sgpr", [(P, "v_dual_add_nc_u32 v1, s1, v1 :: v_dual_add_nc_u32 v2, s0, v2")])
+EOF4
+for m in vopd_swap_ops vopd_y_new vopd_y_src vopd_dst vopd_const; do
+  prove_case "$m" "$tmp/m/$m.s" fixtures/vopd_i32/input.ll vopd_i32 "$tmp/m/vopd_i32.json" 2
+done
+prove_case vopd_table "$tmp/m/vopd_table.s" fixtures/vopd_bitop_i32_gisel/input.ll vopd_bitop_i32_gisel \
+  "$tmp/m/vopd_bitop_i32_gisel.json" 2
+for m in vopd_lit_wrong vopd_sgpr; do
+  prove_case "$m" "$tmp/m/$m.s" fixtures/vopd_lit_i32/input.ll vopd_lit_i32 "$tmp/m/vopd_lit_i32.json" 2
+done
+prove_case vopd_slsr_const "$tmp/m/vopd_slsr_const.s" fixtures/slsr_nuwnsw/input.ll slsr_nuwnsw \
+  fixtures/slsr_nuwnsw/contract.json 2 checked-sync
+if [ "${RJTV_REGRESS_NO_PROOF:-0}" != 1 ]; then
+  prove_case vopd_lit_ok "$tmp/m/vopd_lit_ok.s" fixtures/vopd_lit_i32/input.ll vopd_lit_i32 \
+    "$tmp/m/vopd_lit_i32.json" 0
+  prove_case vopd_slsr_swap_ok "$tmp/m/vopd_slsr_swap_ok.s" fixtures/slsr_nuwnsw/input.ll slsr_nuwnsw \
+    fixtures/slsr_nuwnsw/contract.json 0 checked-sync
+fi
+elif [ "${RJTV_REGRESS_NO_PROOF:-0}" != 1 ]; then
+  fail vopd_mutants "no pinned llvm-mc (scripts/llvm-mc.pin; RJTV_LLVM_MC or LLVM_BIN)"
 fi
 
 # The results of the rjtv prove jobs.

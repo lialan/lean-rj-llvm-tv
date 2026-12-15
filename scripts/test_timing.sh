@@ -55,9 +55,14 @@ cases=(
   "t_pf_late_loadwait|pf_add_i32|m|reject|0x1660|readPending:v2@0x1648 writePending:v2@0x1648 readPending:v3@0x1654|s_wait_loadcnt 0 moved after v_add_nc_u32"
   "t_spf_no_kmwait|spf_add_i32|m|reject|0x1640|readPending:s6@0x1628 readPending:s7@0x1628|s_wait_kmcnt 0 removed: the load (not s_prefetch_data) is rejected"
   "t_spf_no_loadwait|spf_add_i32|m|reject|0x165c|readPending:v1@0x1640 writePending:v1@0x1640 readPending:v2@0x164c|s_wait_loadcnt 0 removed"
+  "vopd_i32|vopd_i32|-|ok|||fixture (two v_dual_* pairs in the body)"
+  "vopd_bitop_i32_gisel|vopd_bitop_i32_gisel|-|ok|||fixture (GlobalISel; v_dual_bitop2_b32)"
+  "vopd_lit_i32|vopd_lit_i32|-|ok|||fixture (a v_dual_* pair with an SGPR source)"
+  "pfst_add_i32|pfst_add_i32|-|ok|||fixture (a v_dual_* pair and a prefetch next to the store)"
+  "t_vopd_no_loadwait|vopd_i32|m|reject|0x1654|readPending:v1@0x1638 readPending:v2@0x1644|s_wait_loadcnt 0 removed: the VOPD pair reads v1 and v2 (its Y half) early"
 )
 
-for fx in add3_i32 add3_i32_O0 pf_add_i32 spf_add_i32; do
+for fx in add3_i32 add3_i32_O0 pf_add_i32 spf_add_i32 vopd_i32; do
   names=()
   for c in "${cases[@]}"; do
     IFS='|' read -r name fixture src _ <<<"$c"

@@ -129,6 +129,11 @@ MUTANTS = {
         # s_nop 0 in place of s_wait_loadcnt 0 before v_add and the store
         "t_spf_no_loadwait": [(0x1658, "s_wait_loadcnt 0x0", NOP, "s_nop 0")],
     },
+    "vopd_i32": {
+        # s_nop 0 in place of s_wait_loadcnt 0: the first VOPD pair (v_dual_lshlrev_b32 ::
+        # v_dual_min_i32) reads the loads' results v1 (both halves) and v2 (the Y half) early
+        "t_vopd_no_loadwait": [(0x1650, "s_wait_loadcnt 0x0", NOP, "s_nop 0")],
+    },
     "add3_i32_O0": {
         # s_nop 0 in place of s_wait_xcnt 0: s_load_b64 s[2:3] overwrites the address of three
         # outstanding loads

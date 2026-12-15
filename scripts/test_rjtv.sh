@@ -308,6 +308,17 @@ for k in $cov; do
   cp "$tmp/m_contract_$k.log" "$tmp/$k.json"
 done
 cfk="ifelse_i32 select_i32 uniform_i32 sum4_i32 sum_n_i32 prod_n_i32"
+# The VOPD fixtures (v_dual_* pairs in the body): SelectionDAG and GlobalISel builds, the
+# prefetch fixture pfst_add_i32 and the regression slsr_nuwnsw (llvm/llvm-project#249147, base
+# O3-sdag; its contract.json is the one of rjtv contract).
+vopdk="vopd_i32 vopd_bitop_i32_gisel vopd_lit_i32 pfst_add_i32"
+for k in $vopdk slsr_nuwnsw; do
+  expect "m_contract_$k" 0 - - contract --source "fixtures/$k/input.ll" --kernel "$k"
+  cp "$tmp/m_contract_$k.log" "$tmp/$k.json"
+done
+python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])) == json.load(open(sys.argv[2])) else 1)' \
+  "$tmp/slsr_nuwnsw.json" fixtures/slsr_nuwnsw/contract.json ||
+  { echo "FAIL m_contract_slsr_nuwnsw: not the contract of fixtures/slsr_nuwnsw/contract.json"; fails=$((fails + 1)); }
 bufk="bufld_i32 bufcopy_i32 bufslsr_i32 bufld_i32_gisel bufcopy_i32_gisel bufslsr_i32_gisel"
 for k in $cfk; do
   python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])) == json.load(open(sys.argv[2])) else 1)' \
@@ -599,6 +610,17 @@ if [ "${RJTV_TEST_NO_PROOF:-0}" != 1 ]; then
   job n_smaska_bfe0 expect n_smaska_bfe0 0 - "$tmp/n_smaska_bfe0" prove --source fixtures/smaska_i32/input.ll \
     --asm "$tmp/smaska_bfe0.s" --kernel smaska_i32 --contract "$tmp/smaska_i32.json" \
     --out "$tmp/n_smaska_bfe0" --profile checked-sync
+  # VOPD (v_dual_*): the VOPD fixtures at both levels; slsr_nuwnsw (a buffer kernel) at level 1.
+  for k in $vopdk; do
+    for p in checked-sync checked-async; do
+      job "n_${k}_$p" expect "n_${k}_$p" 0 - "$tmp/n_${k}_$p" prove --source "fixtures/$k/input.ll" \
+        --asm "fixtures/$k/kernel.s" --kernel "$k" --contract "$tmp/$k.json" \
+        --out "$tmp/n_${k}_$p" --profile "$p"
+    done
+  done
+  job n_slsr_nuwnsw_checked-sync expect n_slsr_nuwnsw_checked-sync 0 - "$tmp/n_slsr_nuwnsw_checked-sync" \
+    prove --source fixtures/slsr_nuwnsw/input.ll --asm fixtures/slsr_nuwnsw/kernel.s --kernel slsr_nuwnsw \
+    --contract fixtures/slsr_nuwnsw/contract.json --out "$tmp/n_slsr_nuwnsw_checked-sync" --profile checked-sync
   # The checks below read the certificates of the jobs above.
   job_join
   # result.json names the class and the obligations; the claim text states them.
