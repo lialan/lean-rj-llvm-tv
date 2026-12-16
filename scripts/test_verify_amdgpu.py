@@ -640,6 +640,230 @@ define amdgpu_kernel void @f(ptr addrspace(1) %ptr, ptr addrspace(1) %out) {
             (bad,) = verifier.cases("", text.replace(old, new))
             self.assertIsNone(bad[3])
 
+    def test_selector_split(self):
+        before = fixture("v_mov_b32_e32 v0, v0").replace("amdgcn", "amdgpu9.00")
+        after = """; RUN: llc -mtriple=amdgpu9.00 -global-isel=0 < %s | FileCheck --check-prefix=DAG %s
+; RUN: llc -mtriple=amdgpu9.00 -global-isel=1 -global-isel-abort=1 -verify-machineinstrs < %s | FileCheck --check-prefix=GI %s
+define i32 @f(i32 %x) {
+; DAG-LABEL: f:
+; DAG-NEXT: v_mov_b32_e32 v0, v0
+; GI-LABEL: f:
+; GI-NEXT: v_and_b32_e32 v0, -1, v0
+  ret i32 %x
+}
+"""
+        (case,) = verifier.cases(before, after)
+        self.assertEqual(case[:3], ("f", 2, "added"))
+        self.assertIsNotNone(case[3])
+        for old, new in [
+            ("amdgpu9.00", "amdgpu6.00"),
+            ("ret i32 %x", "ret i32 1"),
+            ("GI-NEXT", "OTHER-NEXT"),
+            ("v_mov_b32_e32 v0, v0", "v_mov_b32_e32 v0, v1"),
+        ]:
+            with self.assertRaises(ValueError):
+                list(verifier.cases(before, after.replace(old, new)))
+
+    def test_mulhi_legalization(self):
+        text = """; RUN: llc -mtriple=amdgpu9.00 -global-isel=0 -debug-only=legalizedag -o /dev/null < %s 2>&1 | FileCheck %s
+define i32 @f(i32 %x, i32 %y) {
+; CHECK: replacing: {{.*}} = llvm.amdgcn.mulhi.i24
+; CHECK-NEXT: with: {{.*}} = AMDGPUISD::MULHI_I24
+  %p = call i32 @llvm.amdgcn.mulhi.i24(i32 %x, i32 %y)
+  ret i32 %p
+}
+"""
+        (case,) = verifier.cases("", text)
+        self.assertIn("factor24 true", case[3][-1][1])
+        for old, new in [
+            ("MULHI_I24", "MULHI_U24"),
+            ("CHECK-NEXT", "CHECK"),
+            ("ret i32 %p", "ret i32 %x"),
+            ("%y)\n", "%x)\n"),
+        ]:
+            (bad,) = verifier.cases("", text.replace(old, new))
+            self.assertIsNone(bad[3])
+
+    def test_minmax_tracking(self):
+        raw = """bb.0:
+liveins: $vgpr0, $vgpr1, $vgpr2
+%x:_(s32) = COPY $vgpr0
+%y:_(s32) = COPY $vgpr1
+%z:_(s32) = COPY $vgpr2
+%a:_(s32) = G_SEXT_INREG %x, 8
+%b:_(s32) = G_SEXT_INREG %y, 8
+%c:_(s32) = G_SEXT_INREG %z, 16
+%m:_(s32) = G_AMDGPU_UMAX3 %a, %b, %c"""
+        checks = [
+            f"%{reg}:_ KnownBits:{'?' * 32} SignBits:{bits} IsKnownNeverZero:0"
+            for reg, bits in zip("xyzabcm", (1, 1, 1, 25, 25, 17, 17))
+        ]
+        good = verifier.mir_minmax(raw.splitlines(), checks)
+        stronger = checks[:-1] + [checks[-1].replace("17", "25")]
+        self.check_proofs(
+            [good],
+            [
+                verifier.mir_minmax(raw.splitlines(), stronger),
+                verifier.mir_minmax(
+                    raw.replace("%b, %c", "%b, %z").splitlines(), checks
+                ),
+            ],
+        )
+        for old, new in [("%b, %c", "%b, %q"), ("UMAX3", "UMAX"), ("%c:", "%a:")]:
+            with self.assertRaises(ValueError):
+                verifier.mir_minmax(raw.replace(old, new).splitlines(), checks)
+        with self.assertRaises(ValueError):
+            verifier.mir_minmax(raw.splitlines(), checks[::-1])
+
+    def test_mulhi_tracking(self):
+        raw = """bb.0:
+liveins: $vgpr0, $vgpr1
+%x:_(s32) = COPY $vgpr0
+%y:_(s32) = COPY $vgpr1
+%p:_(s32) = G_INTRINSIC intrinsic(@llvm.amdgcn.mulhi.i24), %x(s32), %y(s32)
+$vgpr0 = COPY %p"""
+        checks = [
+            f"%{reg}:_ KnownBits:{'?' * 32} SignBits:{bits} IsKnownNeverZero:0"
+            for reg, bits in zip("xyp", (1, 1, 17))
+        ]
+        pair = verifier.mir_mulhi(raw.splitlines(), checks)
+        self.assertIn("signedHigh", verifier.theorem("case1", pair))
+        for change in ["17", "IsKnownNeverZero:0", "?"]:
+            bad = checks[:2] + [checks[-1].replace(change, "1", 1)]
+            with self.assertRaises(ValueError):
+                verifier.mir_mulhi(raw.splitlines(), bad)
+        with self.assertRaises(ValueError):
+            verifier.mir_mulhi(raw.replace("%y(s32)", "%x(s32)").splitlines(), checks)
+
+    def test_mulhi_lds(self):
+        ir = """define i32 @f(i32 %x, i32 %y) {
+%a = call i32 @llvm.amdgcn.mulhi.u24(i32 %x, i32 %y)
+%b = add i32 %a, 64
+%p = inttoptr i32 %b to ptr addrspace(3)
+%v = load i32, ptr addrspace(3) %p
+ret i32 %v
+}"""
+        ops = """v_mul_hi_u32_u24_e32 v0, v0, v1
+s_mov_b32 m0, -1
+ds_read_b32 v0, v0 offset:64"""
+
+        def extract(source, output):
+            return verifier.mulhi_address(source.splitlines(), output.splitlines())[-1]
+
+        pair = extract(ir, ops)
+        self.assertIn("apply ldsBase", verifier.theorem("case1", pair))
+        self.check_proofs([pair], [extract(ir, ops.replace("64", "68"))])
+        for old, new in [("v0 offset", "v1 offset"), ("64", "65536"), ("-1", "0")]:
+            with self.assertRaises(ValueError):
+                extract(ir, ops.replace(old, new))
+        with self.assertRaises(ValueError):
+            extract(ir.replace("addrspace(3)", "addrspace(1)"), ops)
+
+    def test_mul_store_inputs(self):
+        ops = """s_load_dwordx2 s[0:1], s[8:9], 0x0
+v_and_b32_e32 v0, 3, v0
+v_mul_i32_i24_e32 v0, -5, v0
+v_and_b32_e32 v0, 0xffffffe0, v0
+v_ashrrev_i32_e32 v1, 31, v0
+v_lshlrev_b64 v[0:1], 2, v[0:1]
+s_waitcnt lgkmcnt(0)
+v_mov_b32_e32 v2, s0
+v_mov_b32_e32 v3, s1
+v_add_co_u32_e32 v0, vcc, v2, v0
+v_addc_co_u32_e32 v1, vcc, v3, v1, vcc
+v_mov_b32_e32 v2, 0
+global_store_dword v[0:1], v2, off
+s_endpgm"""
+        inputs = verifier.mul_store_inputs(ops.splitlines())
+        self.assertEqual(inputs[:2], ("(s0)", "(s1)"))
+        self.assertNotEqual(
+            inputs,
+            verifier.mul_store_inputs(ops.replace("v3, s1", "v3, s0").splitlines()),
+        )
+        for old, new in [
+            ("v2, off", "v3, off"),
+            ("v2, 0", "v2, 1"),
+            ("v1, vcc, v3", "v1, vcc, v4"),
+        ]:
+            with self.assertRaises(ValueError):
+                verifier.mul_store_inputs(ops.replace(old, new).splitlines())
+
+    def test_kernel_block_count(self):
+        text = """; RUN: opt -mtriple=amdgpu-amd-amdhsa -S -passes=amdgpu-lower-kernel-attributes,instcombine %s | FileCheck %s
+define i32 @f() #0 {
+; CHECK-LABEL: define i32 @f(
+; CHECK-SAME: ) #[[ATTR0:[0-9]+]] {
+; CHECK-NEXT: [[ENTRY:.*:]]
+; CHECK-NEXT: [[P:%.*]] = call dereferenceable(256) ptr addrspace(4) @llvm.amdgcn.implicitarg.ptr()
+; CHECK-NEXT: [[N:%.*]] = load i32, ptr addrspace(4) [[P]], align 4, !invariant.load [[META0]], !noundef [[META0]]
+; CHECK-NEXT: ret i32 [[N]]
+entry:
+  %d = call ptr addrspace(4) @llvm.amdgcn.dispatch.ptr()
+  %a = getelementptr i8, ptr addrspace(4) %d, i32 12
+  %grid = load i32, ptr addrspace(4) %a, align 4
+  %p = call ptr addrspace(4) @llvm.amdgcn.implicitarg.ptr()
+  %n = load i32, ptr addrspace(4) %p, align 4
+  %g = call i32 @llvm.amdgcn.workgroup.id.x()
+  %c = icmp ult i32 %g, %n
+  %off = select i1 %c, i64 12, i64 18
+  %b = getelementptr i8, ptr addrspace(4) %p, i64 %off
+  %s = load i16, ptr addrspace(4) %b, align 2
+  %z = zext i16 %s to i32
+  %q = udiv i32 %grid, %z
+  ret i32 %q
+}
+attributes #0 = { "uniform-work-group-size" }
+"""
+        (case,) = verifier.cases("", text)
+        self.assertIn("layout :", verifier.theorem("case1", case[3][-1]))
+        partial = text.replace(" #0 {", " {").replace(
+            "@f(\n; CHECK-SAME: ) #[[ATTR0:[0-9]+]] {", "@f() {"
+        )
+        for bad in [
+            partial,
+            text.replace("i32 12", "i32 16"),
+            text.replace("%grid, %z", "%n, %z"),
+        ]:
+            (case,) = verifier.cases("", bad)
+            self.assertIsNone(case[3])
+
+    def test_kernel_group_size(self):
+        text = """; RUN: opt -mtriple=amdgpu-amd-amdhsa -S -passes=amdgpu-lower-kernel-attributes,instcombine,infer-alignment %s | FileCheck -check-prefix=GCN %s
+define amdgpu_kernel void @f(ptr addrspace(1) %out) #0 {
+; GCN-LABEL: @f(
+; GCN-NEXT: [[P:%.*]] = tail call dereferenceable(256) ptr addrspace(4) @llvm.amdgcn.implicitarg.ptr()
+; GCN-NEXT: [[A:%.*]] = getelementptr inbounds nuw i8, ptr addrspace(4) [[P]], i64 12
+; GCN-NEXT: [[S:%.*]] = load i16, ptr addrspace(4) [[A]], align 4, !range [[RNG1:![0-9]+]]
+; GCN-NEXT: store i16 [[S]], ptr addrspace(1) [[OUT:%.*]], align 2
+; GCN-NEXT: ret void
+  %g = tail call i32 @llvm.amdgcn.workgroup.id.x()
+  %p = tail call ptr addrspace(4) @llvm.amdgcn.implicitarg.ptr()
+  %n = load i32, ptr addrspace(4) %p, align 4
+  %c = icmp ult i32 %g, %n
+  %off = select i1 %c, i64 12, i64 18
+  %a = getelementptr inbounds i8, ptr addrspace(4) %p, i64 %off
+  %s = load i16, ptr addrspace(4) %a, align 2
+  store i16 %s, ptr addrspace(1) %out
+  ret void
+}
+attributes #0 = { "uniform-work-group-size" }
+; GCN: [[RNG1]] = !{i16 1, i16 1025}
+"""
+        (case,) = verifier.cases("", text)
+        self.assertIn("active :", verifier.theorem("case1", case[3][-1]))
+        self.assertEqual(list(verifier.cases(text, text.replace("RNG1", "RNG3"))), [])
+        for old, new in [
+            ("uniform-work-group-size", "other"),
+            (" #0 {", " {"),
+            ("i64 18", "i64 20"),
+            ("[[P]], i64 12", "[[P]], i64 14"),
+            ("[[A]], align", "[[P]], align"),
+            ("icmp ult", "icmp ule"),
+            ("1025", "1024"),
+        ]:
+            (bad,) = verifier.cases("", text.replace(old, new))
+            self.assertIsNone(bad[3])
+
     def test_wrong_immediate(self):
         before = fixture("s_bfe_u32 s0, s0, 0x10000")
         proofs = {}
