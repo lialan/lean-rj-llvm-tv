@@ -979,6 +979,48 @@ body: |
                     check,
                 )
 
+    def test_sgpr_rename(self):
+        def kernel(dst, lo, hi, addr="s[4:5]", store="s[0:1]"):
+            ops = [
+                f"s_load_b64 {dst}, {addr}, 0x24 nv",
+                "s_wait_kmcnt 0x0",
+                f"v_permlane16_b32 v0, v0, {lo}, {hi}",
+                f"global_store_b32 v1, v0, {store}",
+                "s_endpgm",
+            ]
+            return (
+                "; RUN: llc -mtriple=amdgpu13.10 < %s | FileCheck %s\n"
+                "define amdgpu_kernel void @f() {\n"
+                "; CHECK-LABEL: f:\n; CHECK: ; %bb.0:\n"
+                + "".join(f"; CHECK-NEXT: {op}\n" for op in ops)
+                + "  ret void\n}"
+            )
+
+        before = kernel("s[4:5]", "s4", "s5")
+        after = kernel("s[6:7]", "s6", "s7")
+
+        def compare(new):
+            (row,) = verifier.cases(before, new)
+            self.assertEqual(row[2], "sgpr_rename")
+            return row[3]
+
+        self.check_proofs(
+            [compare(after)[-1]],
+            [
+                compare(kernel("s[6:7]", "s4", "s5"))[-1],
+                compare(kernel("s[6:7]", "s7", "s6"))[-1],
+                compare(kernel("s[6:7]", "s6", "s7", addr="s[6:7]"))[-1],
+                compare(kernel("s[6:7]", "s6", "s7", store="s[6:7]"))[-1],
+            ],
+        )
+        for bad in (
+            after.replace("0x24", "0x28"),
+            after.replace("s[6:7]", "s[6:8]"),
+            after.replace("CHECK-NEXT", "CHECK", 1),
+            after.replace("v0, s6", "v1, s6"),
+        ):
+            self.assertIsNone(compare(bad))
+
     def test_mir_xcnt(self):
         load = "$sgpr0 = S_LOAD_DWORD_IMM $sgpr0_sgpr1, 0, 0 :: (dereferenceable invariant load (s32))"
         store = "BUFFER_STORE_DWORD_VBUFFER_OFFEN $vgpr0, $vgpr1, $sgpr4_sgpr5_sgpr6_sgpr7, $sgpr8, 0, 0, 0, implicit $exec :: (store (s32))"

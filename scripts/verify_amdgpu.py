@@ -34,6 +34,17 @@ set_option maxHeartbeats 2000000
 # Keep the verifier usable directly from stdin. Lean checks these supporting
 # lemmas against the pinned model together with the extracted goals.
 LEMMAS = """
+-- A step observes inputs and then copies words in parallel from the old state.
+-- Fresh instruction results occupy immutable slots beyond the register bank.
+private def wordTrace (initial : Nat → BitVec 32)
+    (steps : List (List Nat × List (Nat × Nat))) : List (BitVec 32) :=
+  let step := fun (state : (Nat → BitVec 32) × List (BitVec 32)) (op : List Nat × List (Nat × Nat)) =>
+    let (regs, seen) := state
+    let (reads, copies) := op
+    let next := copies.foldl (fun f (dst, src) r => if r = dst then regs src else f r) regs
+    (next, reads.map regs ++ seen)
+  (steps.foldl step (initial, [])).2
+
 private def toIntRtz (x : Exact) : Int :=
   let mag := (roundMag .towardZero x.neg x.sig x.exp 0).1
   if x.neg then -(mag : Int) else mag
@@ -2164,6 +2175,75 @@ def lds_addresses(lines):
     return tuple(f"(v0 + {base}) + {extra}" for base, extra in sorted(reads, key=sum))
 
 
+def contiguous_checks(block, prefixes, fn, end="s_endpgm"):
+    directives = [
+        (m[2] or "", m[3])
+        for line in block.splitlines()
+        if (m := re.fullmatch(r"\s*;\s*([\w-]+?)(-LABEL|-NEXT|-NOT)?:\s*(.*)", line))
+        and m[1] in prefixes
+    ]
+    require(
+        len(directives) >= 3
+        and directives[0] == ("-LABEL", fn + ":")
+        and directives[1][0] == ""
+        and re.fullmatch(r"; %bb\.0:(?: ; %[\w.]+)?", directives[1][1])
+        and all(
+            k == "-NEXT" and v and not v.startswith(";") for k, v in directives[2:-1]
+        )
+        and directives[-1] == ("-NEXT", end),
+        "incomplete single-block checks",
+    )
+
+
+def scalar_trace(ops):
+    # Keep vector destinations, operands and instruction order fixed. Record
+    # each scalar read before installing the new words of a load or lane read.
+    shape, steps = [], []
+    require(ops[-1:] == ["s_endpgm"], "missing kernel exit")
+    for i, line in enumerate(ops[:-1]):
+        op = line.split()[0]
+        load = re.fullmatch(r"s_load_b(32|64|96|128)", op)
+        require("<" not in line, "invalid scalar operand")
+        words = []
+
+        def record(m):
+            group = register_words(m[0])
+            words.extend(int(r[1:]) for r in group)
+            return f"s<{len(group)}>"
+
+        shape.append(re.sub(r"\bs(?:\d+\b|\[\d+:\d+\])", record, line))
+        require(all(r < 106 for r in words), "special scalar register")
+        count = 0
+        if load:
+            count = int(load[1]) // 32
+            pattern = rf"{op} s<{count}>, s<2>, 0x[0-9a-f]+ nv"
+        elif op in ("v_readfirstlane_b32", "s_mov_b32"):
+            count = 1
+            pattern = r"(?:v_readfirstlane_b32 s<1>, v\d+|s_mov_b32 s<1>, 0x[0-9a-f]+)"
+        else:
+            pattern = (
+                r"s_(?:clause|wait_kmcnt) 0x[0-9a-f]+|v_mov_b32_e32 v\d+, (?:s<1>|0)"
+                r"|v_and_b32_e32 v\d+, 0x[0-9a-f]+, v\d+|v_bfe_u32 v\d+, v\d+, \d+, \d+"
+                r"|v_dual_mov_b32 v\d+, (?:0|s<1>) :: v_dual_(?:mov_b32 v\d+, s<1>"
+                r"|bitop2_b32 v\d+, s<1>, v\d+ bitop3:0x[0-9a-f]+)"
+                r"|v_permlanex?16_b32 v\d+, v\d+, s<1>, s<1>(?: op_sel:\[[01],[01]\])?"
+                r"|global_store_b(?:32 v\d+, v\d+|64 v\d+, v\[\d+:\d+\]), s<2>"
+            )
+        require(re.fullmatch(pattern, shape[-1]), "unsupported scalar dataflow")
+        if words:
+            # Slots above the physical register range name shared, independent results.
+            defs = tuple((r, 256 + 4 * i + j) for j, r in enumerate(words[:count]))
+            steps.append((tuple(words[count:]), defs))
+    return shape, tuple(steps)
+
+
+def scalar_rename(a, b):
+    left, src = scalar_trace(a)
+    right, dst = scalar_trace(b)
+    require(left == right and src != dst, "not a scalar rename")
+    return a, b, "scalar operand words", ("trace", src, dst)
+
+
 def compare_slices(a, b):
     if any(line.startswith("ds_read_b64_tr_b16 ") for line in b):
         left, right = map(lds_addresses, (a, b))
@@ -2925,6 +3005,19 @@ def added(body, b):
 
 
 def theorem(name, pair):
+    if pair[0] == "trace":
+
+        def steps(trace):
+            return ",\n       ".join(
+                f"({list(reads)}, {list(copies)})" for reads, copies in trace
+            )
+
+        return f"""
+theorem {name} (initial : Nat → BitVec 32) :
+    wordTrace initial [{steps(pair[1])}] =
+    wordTrace initial [{steps(pair[2])}] := by rfl
+#print axioms {name}
+"""
     if pair[0] == "xcnt":
         steps = ",\n       ".join(
             f"({list(reads)}, {list(writes)}, {str(wait).lower()})"
@@ -4104,6 +4197,19 @@ def cases(before, after, output=None):
                 if "-debug-only=legalizedag " in runs[line][0]:
                     kind = "dag_mulhi"
                     result = dag_mulhi(ir, body, new)
+                elif (
+                    kind == "changed"
+                    and "-mtriple=amdgpu13.10 " in runs[line][0]
+                    and ir[0].startswith("define amdgpu_kernel ")
+                    and any(x.startswith("global_store_b") for x in b)
+                    and any(
+                        x.startswith(("v_permlane16_", "v_permlanex16_")) for x in b
+                    )
+                ):
+                    kind = "sgpr_rename"
+                    contiguous_checks(old[fn], base, fn)
+                    contiguous_checks(body, new, fn)
+                    result = scalar_rename(a, b)
                 elif split and a and "global_store_dword" in " ".join(b):
                     kind = "mul_store"
                     result = (
@@ -5804,6 +5910,10 @@ def render_comment(template, base, head, totals, revision):
         "wave": (
             "wave atomic deltas",
             "We proved the update and any returned prefix values for serialized active lanes. We assume a common address, correct population and rank, election and broadcast. This excludes concurrency and memory-model refinement.",
+        ),
+        "sgpr_rename": (
+            "scalar register renames",
+            "We compared scalar input words at every use in matched GFX13 kernels assuming shared instruction results and completed loads. This excludes scheduling and memory timing.",
         ),
         "mir_xcnt": (
             "GFX1250 scalar address waits",
