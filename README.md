@@ -381,6 +381,11 @@ The `kind` column identifies the property proved. Each check has a limited scope
   It assumes the HSA argument layout, completed loads and the same VMEM
   result in the first and current active lanes. It does not establish
   uniformity, memory ordering, other descriptor words or the final store.
+* `av_load` checks GFX1250 and GFX1310 scalar address pairs and four words
+  broadcast after a global 128-bit load. GFX1250 must wait for XCNT before
+  overwriting either address word. The model assumes identical address-add
+  results for identical inputs and shared first-active-lane data. It excludes
+  memory behavior, earlier loop execution and the return ABI.
 * `buffer_loop` compares GFX1250 buffer load inputs and the first EXEC
   update. It tracks scalar address words pending an XCNT wait, follows
   index and descriptor reuse, and matches result packing or a dependent

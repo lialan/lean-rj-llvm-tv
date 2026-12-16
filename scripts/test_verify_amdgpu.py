@@ -1162,6 +1162,50 @@ body: |
             with self.assertRaises(ValueError):
                 rename(before, [x.replace(old, new) for x in after])
 
+    def test_av_load(self):
+        def program(start, late):
+            wait = "s_wait_xcnt 0x0"
+            return [
+                "global_load_b128 v[0:3], v0, s[0:1] offset:128",
+                "s_wait_loadcnt 0x0",
+                *([] if late else [wait]),
+                *(f"v_readfirstlane_b32 s{start + i}, v{i}" for i in range(4)),
+                *([wait] if late else []),
+                *(
+                    f"v_dual_mov_b32 v{i}, s{start + i} :: v_dual_mov_b32 v{i + 1}, s{start + i + 1}"
+                    for i in (0, 2)
+                ),
+                "s_set_pc_i64 s[30:31]",
+            ]
+
+        before = program(0, False)
+        after = program(2, True)
+
+        def compare(ops):
+            return verifier.av_load(before, ops, True)[-1]
+
+        self.check_proofs(
+            [compare(after)],
+            [
+                compare([op.replace(old, new) for op in after])
+                for old, new in (
+                    ("v0, s2", "v0, s3"),
+                    ("s5, v3", "s5, v2"),
+                    ("s3, v1", "s2, v1"),
+                )
+            ],
+        )
+        for bad in (
+            program(0, True),
+            after[:5] + after[6:],
+            after[:1] + after[2:],
+            [after[0].replace("128", "64", 1), *after[1:]],
+            [after[0].replace("offset:128", "offset:64"), *after[1:]],
+            [after[0].replace("s[0:1]", "s[4:5]"), *after[1:]],
+        ):
+            with self.assertRaises(ValueError):
+                compare(bad)
+
     def test_buffer_loop(self):
         def kernel(mask, setup):
             ops = [

@@ -2202,6 +2202,59 @@ def contiguous_checks(block, prefixes, fn, end="s_endpgm", *, loop=False):
     )
 
 
+def av_load_trace(ops, xcnt):
+    loads = [i for i, op in enumerate(ops) if op.startswith("global_load_b128 ")]
+    require(len(loads) == 1, "expected one global load")
+    i = loads[0]
+    load = re.fullmatch(
+        r"global_load_b128 v\[0:3\], v0, (s\[0:1\]|s\[4:5\])"
+        r"((?: offset:-?\d+)?(?: scope:SCOPE_(?:SYS|DEV|SE))?)",
+        ops[i],
+    )
+    require(load and ops[i + 1 : i + 2] == ["s_wait_loadcnt 0x0"], "unexpected AV load")
+    addr = tuple(int(r[1:]) for r in register_words(load[1]))
+    prefix = ops[:i]
+    steps = []
+    # The same carry chain can move to a different pair. Slots 256 and 257
+    # denote its shared low and high results for equal inputs.
+    if len(prefix) >= 2 and prefix[-2:] == [
+        f"s_add_co_u32 s{addr[0]}, s0, s2",
+        f"s_add_co_ci_u32 s{addr[1]}, s1, s3",
+    ]:
+        prefix = prefix[:-2]
+        steps.extend([((0, 2), ((addr[0], 256),)), ((1, 3), ((addr[1], 257),))])
+    steps.append((addr, ()))
+    tail = ops[i + 2 :]
+    require(tail.count("s_wait_xcnt 0x0") == int(xcnt), "unexpected XCNT count")
+    pending = set(addr) if xcnt else set()
+    # Slots 260..263 are the four words of the first active lane.
+    for op in tail[:-3]:
+        if op == "s_wait_xcnt 0x0":
+            pending.clear()
+            continue
+        read = re.fullmatch(r"v_readfirstlane_b32 s([0-5]), v([0-3])", op)
+        require(read and int(read[1]) not in pending, "unsafe AV lane read")
+        steps.append(((), ((int(read[1]), 260 + int(read[2])),)))
+    require(
+        len(tail) == 7 + int(xcnt) and tail[-1] == "s_set_pc_i64 s[30:31]",
+        "incomplete AV return",
+    )
+    for j, op in zip((0, 2), tail[-3:-1]):
+        move = re.fullmatch(
+            rf"v_dual_mov_b32 v{j}, s([0-5]) :: v_dual_mov_b32 v{j + 1}, s([0-5])", op
+        )
+        require(move, "unexpected AV return move")
+        steps.append((tuple(map(int, move.groups())), ()))
+    return (prefix, load[2]), tuple(steps)
+
+
+def av_load(a, b, xcnt):
+    left, src = av_load_trace(a, xcnt)
+    right, dst = av_load_trace(b, xcnt)
+    require(left == right, "changed AV load prefix or modifiers")
+    return a, b, "load address and broadcast words", ("trace", src, dst)
+
+
 def buffer_loop_inputs(ops):
     # Follow the first visit through the backedge test. The two kernarg loads
     # have fixed addresses. Reserve s100..s103 and s104 for their results.
@@ -4842,6 +4895,18 @@ def cases(before, after, output=None):
                     result = dag_mulhi(ir, body, new)
                 elif (
                     kind == "changed"
+                    and "@llvm.amdgcn.av.load.b128." in body
+                    and re.search(r"-mtriple=amdgpu(?:12\.50|13\.10) ", runs[line][0])
+                    and any(x.startswith("v_readfirstlane_b32 ") for x in b)
+                ):
+                    kind = "av_load"
+                    for block, prefixes in ((old[fn], base), (body, new)):
+                        contiguous_checks(
+                            block, prefixes, fn, "s_set_pc_i64 s[30:31]", loop=True
+                        )
+                    result = av_load(a, b, "-mtriple=amdgpu12.50 " in runs[line][0])
+                elif (
+                    kind == "changed"
                     and "-mtriple=amdgpu12.50 " in runs[line][0]
                     and ir[0].startswith("define amdgpu_kernel ")
                     and re.search(
@@ -6801,6 +6866,10 @@ def render_comment(template, base, head, totals, revision):
         "tensor": (
             "tensor descriptor inserts",
             "We checked the inserted descriptor word and any mixed-use XOR input assuming uniform VMEM results and the HSA argument layout. This excludes other words and memory effects.",
+        ),
+        "av_load": (
+            "128-bit global load broadcasts",
+            "We checked scalar addresses, GFX1250 XCNT protection and four broadcast words given shared address-add and first-lane results. This excludes memory behavior and ABI correctness.",
         ),
         "buffer_loop": (
             "GFX1250 buffer load loops",
