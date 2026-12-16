@@ -357,8 +357,25 @@ as `DIR/<full SHA>/<relative test path>.<RUN line>.txt`. Paths are relative to
 trusts the provenance of these files and skips PR comment generation in this
 mode. Missing output leaves checks that depend on it `UNKNOWN`.
 
+For the three new MIR test shapes below, `--llc-output` needs only the head
+revision. It also checks that the target triple and every instruction in the
+emitted MIR bodies agree with the expectations after resolving virtual register
+names. Without this option the checks use FileCheck expectations alone.
+
 The `kind` column identifies the property proved. Each check has a limited scope.
 
+* `mir_xcnt` checks GFX1250 scalar address waits with XNACK. For a sequence
+  of scalar loads or a buffer store, it tracks pending address, descriptor and
+  offset words across writes and a single successor. It requires `S_WAIT_XCNT 0`
+  immediately before each conflicting definition and rejects redundant waits
+  in this model. It excludes mixed pipelines, other counters and hardware timing.
+* `mir_add_co` checks the availability of the selected `V_ADD_CO_U32` encoding
+  after operand folding. The model permits e32 on GFX9 and e64 on GFX9–13.
+  It excludes operand constraints, carry arithmetic and relocation handling.
+* `mir_lo256` checks a spill-free GFX1250 copy chain with eight simultaneously
+  live 32-register tuples and one result restricted to v0–v255. The tuples
+  must be disjoint, avoid the result and fit within v0–v511, with at least
+  one starting above v255. It excludes spill costs and allocator heuristics.
 * `mir_wait` checks the placement of GFX12 `VA_VDST(0)` immediately before a
   global load or store with a read-after-write, write-after-read or write-after-write
   conflict with inline assembly in expert scheduling mode. It checks absence for

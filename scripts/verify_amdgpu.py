@@ -2925,6 +2925,42 @@ def added(body, b):
 
 
 def theorem(name, pair):
+    if pair[0] == "xcnt":
+        steps = ",\n       ".join(
+            f"({list(reads)}, {list(writes)}, {str(wait).lower()})"
+            for reads, writes, wait in pair[1]
+        )
+        return f"""
+theorem {name} :
+    (let ops : List (List Nat × List Nat × Bool) :=
+       [{steps}]
+     let step := fun (state : List Nat × Bool) (op : List Nat × List Nat × Bool) =>
+       let (pending, ok) := state
+       let (reads, writes, wait) := op
+       let conflict := writes.any (pending.contains ·)
+       (reads ++ (if wait then [] else pending), ok && (wait == conflict))
+     (ops.foldl step ([], true)).2 = true) := by decide
+#print axioms {name}
+"""
+    if pair[0] == "add_co":
+        _, gfx, bits = pair
+        return f"""
+theorem {name} :
+    (let encodings : List Nat := if {gfx} = 9 then [32, 64] else [64]
+     {bits} ∈ encodings) := by decide
+#print axioms {name}
+"""
+    if pair[0] == "lo256":
+        _, low, wide = pair
+        return f"""
+theorem {name} :
+    (let starts : List Nat := {list(wide)}
+     {low} < 256 ∧
+     (∀ v ∈ starts, v + 32 ≤ 512 ∧ ({low} < v ∨ v + 32 ≤ {low})) ∧
+     starts.Pairwise (fun a b => a + 32 ≤ b ∨ b + 32 ≤ a) ∧
+     (starts.any (256 ≤ ·)) = true) := by decide
+#print axioms {name}
+"""
     if pair[0] == "shuffle":
         _, wave, lhs, rhs = pair
         return f"""
@@ -5196,6 +5232,235 @@ def clause_cases(after, blocks):
                 ), ""
 
 
+def mir_xcnt(ops):
+    # One memory pipeline per trace. A branch to the sole successor does
+    # not clear the pending address reads. Only XCNT(0) clears them here.
+    ops = [re.sub(r"\b(?:renamable|killed) ", "", op) for op in ops]
+    require(
+        ops
+        and re.fullmatch(
+            r"S_ENDPGM 0(?:, implicit \$(?:sgpr\d+(?:_sgpr\d+)*|vcc_lo|vcc_hi))+",
+            ops[-1],
+        ),
+        "missing program end",
+    )
+    sgpr = r"\$sgpr\d+"
+    pair = sgpr + r"_sgpr\d+"
+    quad = pair + r"_sgpr\d+_sgpr\d+"
+    load = r", 0, 0 :: \(dereferenceable invariant load \(s"
+    forms = [
+        rf"{pair} = IMPLICIT_DEF",
+        rf"(?:{sgpr}|\$vcc_(?:lo|hi)) = S_MOV_B32 \d+",
+        rf"{sgpr} = S_ADD_I32 {sgpr}, \d+, implicit-def dead \$scc",
+        rf"{sgpr} = S_LOAD_DWORD_IMM {pair}{load}32\)\)",
+        rf"{pair} = S_LOAD_DWORDX2_IMM {pair}{load}64\)\)",
+        rf"{quad} = S_BUFFER_LOAD_DWORDX4_SGPR_IMM {quad}, {sgpr}{load}128\)\)",
+        rf"BUFFER_STORE_DWORD_VBUFFER_OFFEN \$vgpr\d+, \$vgpr\d+, {quad}, {sgpr}, "
+        r"0, 0, 0, implicit \$exec :: \(store \(s32\)\)",
+    ]
+
+    def words(text):
+        regs = []
+        for operand in re.findall(r"\$sgpr\d+(?:_sgpr\d+)*", text):
+            group = list(map(int, re.findall(r"sgpr(\d+)", operand)))
+            require(
+                group == list(range(group[0], group[0] + len(group))),
+                "noncontiguous SGPR tuple",
+            )
+            regs.extend(group)
+        return tuple(regs)
+
+    events = []
+    wait = False
+    pipelines = set()
+    for op in ops[:-1]:
+        if op == "S_WAIT_XCNT 0":
+            require(not wait, "duplicate XCNT wait")
+            wait = True
+            continue
+        if op in (
+            "S_WAIT_LOADCNT_DSCNT .Loadcnt_0_Dscnt_0",
+            "S_WAIT_KMCNT 0",
+            "S_NOP 0",
+            "S_BRANCH %bb.1",
+        ):
+            require(
+                not wait and (not op.startswith("S_WAIT") or not pipelines),
+                "unexpected wait placement",
+            )
+            continue
+        require(
+            any(re.fullmatch(pattern, op) for pattern in forms),
+            "unsupported scalar address trace",
+        )
+        dest, _, inst = op.rpartition(" = ")
+        reads = ()
+        if inst.startswith(("S_LOAD_", "S_BUFFER_LOAD_", "BUFFER_STORE_")):
+            reads = words(inst)
+            pipelines.add(inst.startswith("S_"))
+        events.append((reads, words(dest), wait))
+        wait = False
+    require(not wait and len(pipelines) == 1, "unsupported XCNT window")
+    return "xcnt", tuple(events)
+
+
+def mir_lo256(src, dst):
+    # All eight 1024-bit copies are used together, while the add result
+    # stays live through the final S_ENDPGM. One copy may be coalesced.
+    def group(start):
+        return "$" + "_".join(f"vgpr{i}" for i in range(start, start + 32))
+
+    wide = r"(\$vgpr(\d+)(?:_vgpr\d+){31})"
+    add = "V_ADD_U32_e32 $vgpr32, $vgpr33, implicit $exec"
+    uses = "S_NOP 0" + "".join(f", implicit %{i}" for i in range(1, 9))
+    require(
+        src
+        == [f"%0:vreg_1024 = COPY {group(0)}", f"%c:vgpr_32_lo256 = {add}"]
+        + [f"%{i}:vreg_1024 = COPY %0" for i in range(1, 9)]
+        + [uses] * 3
+        + ["S_ENDPGM 0, implicit %c"],
+        "unsupported Lo256 live ranges",
+    )
+    ops = [re.sub(r"\b(?:renamable|killed) ", "", op) for op in dst]
+    require(len(ops) == 13, "unexpected copy or spill")
+    result = re.fullmatch(r"\$vgpr(\d+) = " + re.escape(add), ops[1])
+    require(
+        result and ops[-1] == f"S_ENDPGM 0, implicit $vgpr{result[1]}",
+        "changed Lo256 definition or use",
+    )
+    starts = []
+    for op in [ops[0], *ops[2:-4]]:
+        source = group(starts[0] if starts else 0)
+        copy = re.fullmatch(wide + " = COPY " + re.escape(source), op)
+        require(copy and copy[1] == group(int(copy[2])), "invalid wide copy")
+        starts.append(int(copy[2]))
+    require(starts[0] > 33, "copy clobbers live inputs or overlaps source")
+    use = "S_NOP 0" + "".join(f", implicit {group(v)}" for v in starts[1:] + starts[:1])
+    require(ops[-4:-1] == [use] * 3, "changed wide uses")
+    return "lo256", int(result[1]), tuple(starts)
+
+
+def mir_add_co(src, dst, gfx):
+    # Check opcode availability only. Operand constraints and the value
+    # of the carry are separate obligations.
+    require(
+        gfx in (9, 10, 11, 12, 13)
+        and sum(" = V_ADD_CO_U32_e64 " in op for op in src) == 1
+        and any(" = S_MOV_B64 target-flags(amdgpu-abs64) @" in op for op in src),
+        "expected global address and carry add",
+    )
+    adds = [op for op in dst if "V_ADD_CO_U32" in op]
+    require(len(adds) == 1, "expected one carry add")
+    add = re.search(r" = V_ADD_CO_U32_e(32|64) ", adds[0])
+    require(add, "unknown carry add encoding")
+    return "add_co", gfx, int(add[1])
+
+
+def allocation_cases(after, documents, output):
+    def body(doc):
+        parts = re.split(r"^body:[ \t]*\|[ \t]*$", doc, flags=re.M)
+        require(len(parts) == 2, "missing MIR body")
+        return [
+            s.strip()
+            for s in parts[1].splitlines()
+            if s.strip() and not s.lstrip().startswith((";", "#"))
+        ]
+
+    blocks = documents(after)
+    require(
+        blocks and not re.search(r'"target-(cpu|features)"', after),
+        "missing MIR functions or target overrides",
+    )
+    for line, run in enumerate(after.splitlines(), 1):
+        if not run.startswith("# RUN: "):
+            continue
+        cmd = run.removeprefix("# RUN: ")
+        prefix = "CHECK"
+        fold = re.fullmatch(
+            r"llc -mtriple=amdgpu(9\.00|10\.30|11\.00|12\.00|13\.10) "
+            r"-mattr=\+wavefrontsize64 -run-pass=si-fold-operands -o - %s \| FileCheck %s",
+            cmd,
+        )
+        if fold:
+            kind = "mir_add_co"
+        elif cmd == (
+            "llc -mtriple=amdgcn -mcpu=gfx1250 -run-pass=greedy,virt-reg-rewriter "
+            "-verify-machineinstrs -o - %s | FileCheck %s"
+        ):
+            kind = "mir_lo256"
+        else:
+            anti = re.fullmatch(
+                r"llc -mtriple=amdgpu12\.50-amd-amdhsa -passes=amdgpu-pre-ra-optimizations,"
+                r"greedy,virt-reg-rewriter,post-RA-hazard-rec,si-insert-waitcnts "
+                r"-amdgpu-anti-hints-rules=(scalar-addr-war|none) %s -o - \| FileCheck %s "
+                r"--check-prefix=(CHECK|NOAH)",
+                cmd,
+            )
+            require(anti, "unsupported allocation run")
+            prefix = anti[2]
+            kind = "mir_xcnt"
+        triple = cmd.split()[1].removeprefix("-mtriple=")
+        if output:
+            text = output(line)[-1]
+            require(
+                re.findall(r'^  target triple = "(.+)"$', text, re.M) == [triple],
+                "wrong MIR output target",
+            )
+            actual = documents(text)
+            require(blocks.keys() == actual.keys(), "different MIR functions")
+        for name, doc in blocks.items():
+            try:
+                raw = body(doc)
+                checks = re.findall(rf"^[ \t]*; {prefix}(-[\w-]+|): +(.+)$", doc, re.M)
+                require(
+                    len(checks) >= 2
+                    and checks[0] == ("-LABEL", "name: " + name)
+                    and checks[1][0] == ""
+                    and all(k == "-NEXT" for k, _ in checks[2:]),
+                    "incomplete allocation checks",
+                )
+                expected = [op for _, op in checks[1:] if op != "{{  $}}"]
+                if not expected or expected[0] != "bb.0:":
+                    expected.insert(0, "bb.0:")
+                if fold:
+                    require(
+                        len(expected) > 2
+                        and expected[1].startswith("liveins: ")
+                        and not any(
+                            op.startswith(("bb.", "successors:", "liveins:"))
+                            for op in expected[2:]
+                        ),
+                        "unsupported carry add block",
+                    )
+                    expected[2:] = mir_operations(expected[2:])
+                if output:
+                    require(
+                        expected == body(actual[name]), "llc differs from MIR checks"
+                    )
+                src = [op for op in raw if not op.startswith("liveins: ")]
+                dst = [op for op in expected if not op.startswith("liveins: ")]
+                if kind == "mir_xcnt" and "S_BRANCH %bb.1" in dst:
+                    i = dst.index("S_BRANCH %bb.1")
+                    require(
+                        dst[1] == "successors: %bb.1(0x80000000)"
+                        and dst[i + 1 : i + 2] == ["bb.1:"],
+                        "unsupported XCNT successor",
+                    )
+                    del dst[i + 1], dst[1]
+                require(src[:1] == dst[:1] == ["bb.0:"], "missing entry block")
+                src, dst = src[1:], dst[1:]
+                if fold:
+                    pair = mir_add_co(src, dst, int(fold[1].split(".")[0]))
+                elif kind == "mir_lo256":
+                    pair = mir_lo256(src, dst)
+                else:
+                    pair = mir_xcnt(dst)
+            except ValueError as e:
+                yield name, line, kind, None, str(e)
+            else:
+                yield name, line, kind, (src, dst, triple, pair), ""
+
+
 def mir_cases(before, after, output=None):
     def documents(text):
         docs = re.findall(r"^---[ \t]*\n(.*?)^\.\.\.", text, re.M | re.S)
@@ -5215,6 +5480,12 @@ def mir_cases(before, after, output=None):
         return re.findall(r"^# RUN: (.+)$", text, re.M)
 
     commands = runs(after)
+    if not before and any(
+        "greedy,virt-reg-rewriter" in cmd or "-run-pass=si-fold-operands " in cmd
+        for cmd in commands
+    ):
+        yield from allocation_cases(after, documents, output)
+        return
     ordered = (
         "llc -mtriple=amdgpu12.50 -amdgpu-expert-scheduling-mode"
         " -run-pass=si-insert-waitcnts %s -o - | FileCheck %s"
@@ -5534,6 +5805,18 @@ def render_comment(template, base, head, totals, revision):
             "wave atomic deltas",
             "We proved the update and any returned prefix values for serialized active lanes. We assume a common address, correct population and rank, election and broadcast. This excludes concurrency and memory-model refinement.",
         ),
+        "mir_xcnt": (
+            "GFX1250 scalar address waits",
+            "We checked XCNT(0) placement against pending SGPR address reads within one memory pipeline. This assumes XNACK and excludes timing and allocation quality.",
+        ),
+        "mir_add_co": (
+            "carry add encodings",
+            "We checked V_ADD_CO_U32 opcode availability for the selected targets. This excludes operand legality and arithmetic.",
+        ),
+        "mir_lo256": (
+            "Lo256 allocations",
+            "We checked a spill-free allocation for a live low VGPR and eight disjoint wide tuples. This excludes spill weight calculations and other live ranges.",
+        ),
         "mir_ordered": (
             "GFX1250 DS waits",
             "We checked VA_VDST thresholds for conflicting VALU accesses on the modeled paths. This assumes same-pipeline completion order, ordered wide XDL writes and correct event classification. It excludes hardware timing and other counters.",
@@ -5772,9 +6055,9 @@ def main():
             extract = mir_cases if path.endswith(".mir") else cases
 
             def read_output(line):
+                revisions = (head,) if extract is mir_cases and not before else (base, head)
                 files = [
-                    args.llc_output / sha / f"{label}.{line}.txt"
-                    for sha in (base, head)
+                    args.llc_output / sha / f"{label}.{line}.txt" for sha in revisions
                 ]
                 require(
                     not Path(label).is_absolute()

@@ -979,6 +979,106 @@ body: |
                     check,
                 )
 
+    def test_mir_xcnt(self):
+        load = "$sgpr0 = S_LOAD_DWORD_IMM $sgpr0_sgpr1, 0, 0 :: (dereferenceable invariant load (s32))"
+        store = "BUFFER_STORE_DWORD_VBUFFER_OFFEN $vgpr0, $vgpr1, $sgpr4_sgpr5_sgpr6_sgpr7, $sgpr8, 0, 0, 0, implicit $exec :: (store (s32))"
+        wait = "S_WAIT_XCNT 0"
+        end = "S_ENDPGM 0, implicit $sgpr0"
+
+        def trace(*ops):
+            return verifier.mir_xcnt([*ops, end])
+
+        def mov(n):
+            return f"renamable $sgpr{n} = S_MOV_B32 1"
+
+        self.check_proofs(
+            [
+                trace(load, mov(2)),
+                trace(load, wait, mov(1)),
+                trace(store, wait, mov(7), mov(8)),
+            ],
+            [
+                trace(load, "S_BRANCH %bb.1", mov(1)),
+                trace(load, wait, mov(2)),
+                trace(store, mov(8)),
+            ],
+        )
+        for ops in ([load, store], [load, "S_WAIT_XCNT 1"], [load, wait]):
+            with self.assertRaises(ValueError):
+                trace(*ops)
+
+    def test_mir_add_co(self):
+        mov = "%1:sreg_64 = S_MOV_B64 target-flags(amdgpu-abs64) @g"
+        add = "%2:vgpr_32, %3:sreg_64_xexec = V_ADD_CO_U32_e64 %1.sub0, %0.sub0, 0, implicit $exec"
+        src = [mov, add]
+        narrow = [
+            mov,
+            "%2:vgpr_32 = V_ADD_CO_U32_e32 %1.sub0, %0.sub0, implicit-def $vcc, implicit $exec",
+        ]
+        self.check_proofs(
+            [verifier.mir_add_co(src, narrow, 9), verifier.mir_add_co(src, src, 10)],
+            [verifier.mir_add_co(src, narrow, 10)],
+        )
+        with self.assertRaises(ValueError):
+            verifier.mir_add_co(src, src + narrow, 10)
+
+    def test_mir_add_co_output(self):
+        run = "# RUN: llc -mtriple=amdgpu10.30 -mattr=+wavefrontsize64 -run-pass=si-fold-operands -o - %s | FileCheck %s"
+        ops = [
+            "liveins: $vgpr0",
+            "%0:sreg_64 = S_MOV_B64 target-flags(amdgpu-abs64) @g",
+            "%1:vgpr_32, %2:sreg_64_xexec = V_ADD_CO_U32_e64 %0.sub0, $vgpr0, 0, implicit $exec",
+        ]
+        header = "---\nname: f\nbody: |\n  bb.0:\n"
+        checks = (
+            "    ; CHECK-LABEL: name: f\n    ; CHECK: "
+            + "\n    ; CHECK-NEXT: ".join(ops)
+        )
+        body = "".join("    " + op + "\n" for op in ops) + "...\n"
+        source = run + "\n" + header + checks + "\n" + body
+        output = '  target triple = "amdgpu10.30"\n' + header + body
+
+        def extract(text):
+            (row,) = verifier.mir_cases("", source, lambda line: [text])
+            return row
+
+        self.assertEqual(extract(output)[3][-1], ("add_co", 10, 64))
+        self.assertIsNone(extract(output.replace("e64", "e32"))[3])
+        with self.assertRaisesRegex(ValueError, "target"):
+            extract(output.replace("10.30", "11.00"))
+
+    def test_mir_lo256(self):
+        def group(start):
+            return "$" + "_".join(f"vgpr{i}" for i in range(start, start + 32))
+
+        add = "V_ADD_U32_e32 $vgpr32, $vgpr33, implicit $exec"
+        uses = "S_NOP 0" + "".join(f", implicit %{i}" for i in range(1, 9))
+        src = [f"%0:vreg_1024 = COPY {group(0)}", f"%c:vgpr_32_lo256 = {add}"]
+        src += [f"%{i}:vreg_1024 = COPY %0" for i in range(1, 9)]
+        src += [uses] * 3 + ["S_ENDPGM 0, implicit %c"]
+
+        def allocation(low, upper):
+            wide = [group(i) for i in range(32, 256, 32)]
+            dst = [f"{group(upper)} = COPY {group(0)}", f"$vgpr{low} = {add}"]
+            dst += [f"{v} = COPY {group(upper)}" for v in wide]
+            use = "S_NOP 0" + "".join(f", implicit {v}" for v in wide + [group(upper)])
+            return dst + [use] * 3 + [f"S_ENDPGM 0, implicit $vgpr{low}"]
+
+        good = allocation(0, 256)
+        self.check_proofs(
+            [verifier.mir_lo256(src, good)],
+            [
+                verifier.mir_lo256(src, allocation(*regs))
+                for regs in [(288, 256), (32, 256), (0, 240), (0, 481)]
+            ],
+        )
+        for bad in [
+            good + ["SI_SPILL_V32_SAVE"],
+            good[:-1] + ["S_ENDPGM 0, implicit $vgpr1"],
+        ]:
+            with self.assertRaises(ValueError):
+                verifier.mir_lo256(src, bad)
+
     def test_ordered_wait(self):
         mov = "$vgpr30 = V_MOV_B32_e32 $vgpr31, implicit $exec"
         trans = "$vgpr32 = V_EXP_F32_e32 $vgpr29, implicit $mode, implicit $exec"
