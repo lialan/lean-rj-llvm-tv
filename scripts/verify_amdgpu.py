@@ -18,6 +18,7 @@ REG = r"(?:s|v|ttmp)[0-9]+"
 IMPORTS = """import RjArith.Int.Mul
 import RjArith.Int.MinMax
 import RjArith.Float.Narrow
+import RjArith.Float.Round
 import RjArith.Scalar.Integer
 import RjArith.Scalar.Boolean
 import RjArith.Scalar.Shift
@@ -33,6 +34,13 @@ set_option maxHeartbeats 2000000
 # Keep the verifier usable directly from stdin. Lean checks these supporting
 # lemmas against the pinned model together with the extracted goals.
 LEMMAS = """
+private def toIntRtz (x : Exact) : Int :=
+  let mag := (roundMag .towardZero x.neg x.sig x.exp 0).1
+  if x.neg then -(mag : Int) else mag
+
+private def toHalf (x : Int) : BitVec 16 :=
+  (round .f16 {} ⟨x < 0, x.natAbs, 0⟩).bits
+
 -- A write supplies the new FP16_OVFL bit. Record the bit at each read.
 private def ovflReads (bit : BitVec 1) : List (Option (BitVec 1)) → List (BitVec 1)
   | [] => []
@@ -518,6 +526,8 @@ def parse(text):
         prefixes = re.findall(r"--?check-prefix(?:es)?=([\w,-]+)", fc)
         require(prefixes or "prefix" not in fc, "unsupported FileCheck prefixes")
         runs[i] = (cmd, set(",".join(prefixes or ["CHECK"]).split(",")))
+    prefixes = set().union(*(ps for _, ps in runs.values()))
+    labels = re.compile(r"^\s*;\s*([\w-]+)-LABEL:[ \t]*(.*)$", re.M)
     for match in re.finditer(r"^define [^\n]*?@([\w.$-]+)\(.*?^}", text, re.M | re.S):
         # Some hand-written checks immediately precede the definition.
         start = text.rfind("\n\n", 0, match.start())
@@ -531,7 +541,9 @@ def parse(text):
             )
             else ""
         ) + match[0]
-        for label in re.findall(r"^\s*;\s*[\w-]+-LABEL:[ \t]*(.*)$", block, re.M):
+        for prefix, label in labels.findall(block):
+            if prefix not in prefixes:
+                continue
             require(
                 label.strip().removeprefix("{{^}}").removesuffix("{{.*$}}")
                 in (match[1] + ":", "@" + match[1]),
@@ -542,11 +554,18 @@ def parse(text):
     require(
         len(blocks) == len(re.findall(r"^\s*define\s", text, re.M)), "unparsed function"
     )
+
+    # Inactive prefixes can label disabled tests outside any definition.
+    # Active labels must still belong to a parsed function.
+    def active_labels(body):
+        return sum(key in prefixes for key, _ in labels.findall(body))
+
     require(
-        text.count("-LABEL:") == sum(b.count("-LABEL:") for b in blocks.values()),
+        text.count("-LABEL:") == len(labels.findall(text))
+        and active_labels(text) == sum(map(active_labels, blocks.values())),
         "unmatched FileCheck label",
     )
-    for prefix in sorted(set().union(*(ps for _, ps in runs.values()))):
+    for prefix in sorted(prefixes):
         # Ignore dummy checks generated solely to consume unused prefixes.
         dummy = re.escape("{{.*}}")
         pattern = rf"^\s*;\s*{re.escape(prefix)}(?:-[A-Z0-9-]+)?:(?![ \t]*{dummy}\s*$)"
@@ -2727,6 +2746,50 @@ def theorem(name, pair):
             binder += " (limit : full.toNat ≤ 1024)"
             goals.append("1 ≤ full.toNat ∧ full.toNat < 1025")
             proofs = ["  rw [ite_eq_left active]", "  omega"]
+    if assumptions and assumptions[0] == "fptoint":
+        signed = assumptions[1]
+
+        def in_range(n):
+            limit = 1 << (n - 1 if signed else n)
+            return f"({-limit if signed else 0} ≤ toIntRtz x ∧ toIntRtz x < {limit})"
+
+        binder = "(v0 : BitVec 32) (x : Exact)"
+        if width != 1:
+            binder += " (high : BitVec 16)"
+        binder += f"""
+    (_finite : Format.f16.decode (v0.setWidth 16) = .finite x)
+    (defined : {in_range(width)})"""
+        goals.insert(0, in_range(16))
+        trim = (
+            ""
+            if width == 1
+            else f"""  rw [← BitVec.setWidth_setWidth_of_le _ (show {width} ≤ 16 by decide),
+    BitVec.setWidth_append_eq_right]
+"""
+        )
+        proofs = [
+            "  omega",
+            trim
+            + """  apply BitVec.toNat_inj.mp
+  simp [BitVec.toNat_ofInt]
+  all_goals omega""",
+        ]
+    if assumptions and assumptions[0] == "inttofp":
+        binder = "(v0 : BitVec 32)"
+        step = (
+            """  have h (y : BitVec 8) : (y.signExtend 32).setWidth 16 = y.signExtend 16 := by
+    ext i hi
+    simp [BitVec.getElem_signExtend, BitVec.msb_eq_getLsbD_last, show i < 32 by omega]
+  rw [h, BitVec.toInt_signExtend_of_le (by decide)]"""
+            if assumptions[1]
+            else """  rw [BitVec.toNat_and, show (255#16).toNat = 2^8 - 1 by rfl, Nat.and_two_pow_sub_one_eq_mod]
+  simp"""
+        )
+        proofs = ["  apply congrArg toHalf\n" + step]
+    if assumptions == ["round"]:
+        proofs = [
+            "  simp [BitVec.and_or_distrib_right, BitVec.and_assoc]" for _ in goals
+        ]
     if assumptions == ["minmax"]:
         for i, (goal, result) in enumerate(zip(lhs, rhs)):
             prefix = "  "
@@ -3967,6 +4030,168 @@ def mode_paths(raw, expected):
     return ("List (BitVec 1)", *map(tuple, zip(*pairs)))
 
 
+def mir_half(src, dst):
+    # The source specifies only the low bits of an ANYEXT result.
+    first = "%0:_(i32) = COPY $vgpr0"
+    if src[0] == first:
+        m = re.fullmatch(
+            r"%2:_\(i(\d+)\) = (G_FPTO[SU]I) %1", src[2] if len(src) > 2 else ""
+        )
+        require(m and 1 <= int(m[1]) <= 16, "unsupported FP-to-int width")
+        width, op = int(m[1]), m[2]
+        tail = (
+            ["S_ENDPGM 0, implicit %2"]
+            if width == 1
+            else ["%3:_(i32) = G_ANYEXT %2", "$vgpr0 = COPY %3"]
+        )
+        require(
+            src == [first, "%1:_(f16) = G_TRUNC %0", src[2], *tail],
+            "unsupported FP-to-int use",
+        )
+        tail = (
+            ["%3:_(i1) = G_TRUNC %2(i16)", "S_ENDPGM 0, implicit %3(i1)"]
+            if width == 1
+            else ["%3:_(i32) = G_ANYEXT %2(i16)", "$vgpr0 = COPY %3(i32)"]
+        )
+        require(
+            dst
+            == [
+                first,
+                "%1:_(f16) = G_TRUNC %0(i32)",
+                f"%2:_(i16) = {op} %1(f16)",
+                *tail,
+            ],
+            "unmatched FP-to-int conversion",
+        )
+        result = "BitVec.ofInt 16 (toIntRtz x)"
+        if width != 1:
+            result = "high ++ " + result
+        return (
+            width,
+            f"BitVec.ofInt {width} (toIntRtz x)",
+            f"({result}).setWidth {width}",
+            "fptoint",
+            op == "G_FPTOSI",
+        )
+
+    first = "%0:_(s32) = COPY $vgpr0"
+    signed = any("G_SITOFP" in x for x in src)
+    op = "G_SITOFP" if signed else "G_UITOFP"
+    require(
+        src
+        == [
+            first,
+            "%1:_(s8) = G_TRUNC %0",
+            f"%2:_(f16) = {op} %1",
+            "%3:_(s32) = G_ANYEXT %2",
+            "$vgpr0 = COPY %3",
+        ],
+        "unsupported int-to-FP use",
+    )
+    if signed:
+        seq = ["%1:_(s32) = G_SEXT_INREG %0, 8", "%2:_(s16) = G_TRUNC %1(s32)"]
+        arg = "(((v0.setWidth 8).signExtend 32).setWidth 16).toInt"
+    else:
+        seq = [
+            "%1:_(s16) = G_TRUNC %0(s32)",
+            "%2:_(s16) = G_CONSTANT i16 255",
+            "%3:_(s16) = G_AND %1, %2",
+        ]
+        arg = "(v0.setWidth 16 &&& 255#16).toNat"
+    i = len(seq)
+    require(
+        dst
+        == [
+            first,
+            *seq,
+            f"%{i + 1}:_(f16) = {op} %{i}(s16)",
+            f"%{i + 2}:_(s32) = G_ANYEXT %{i + 1}(f16)",
+            f"$vgpr0 = COPY %{i + 2}(s32)",
+        ],
+        "unmatched int-to-FP conversion",
+    )
+    cast = "toInt" if signed else "toNat"
+    return 16, f"toHalf (v0.setWidth 8).{cast}", f"toHalf {arg}", "inttofp", signed
+
+
+def mir_round(raw, checks, dst):
+    # A partial CHECK-NOT only supports a claim about the preceding write.
+    # For a complete path also check FP16_OVFL at each consumer.
+    require(
+        raw[:1] == ["bb.0:"] and not any(x.startswith("bb.") for x in raw[1:]),
+        "unsupported MODE blocks",
+    )
+    src = mir_operations(raw)
+    partial = ("-LABEL", "bb.0:") in checks
+    if partial:
+        require(
+            len(src) == 3
+            and src[0].startswith("S_SETREG_IMM32_B32 ")
+            and src[0].endswith(", implicit-def $mode, implicit $mode")
+            and " = V_FRACT_F64_e32 " in src[1]
+            and src[2] == "S_ENDPGM 0"
+            and checks
+            == [
+                ("-LABEL", "bb.0:"),
+                ("", src[0].split(", implicit")[0]),
+                ("-NOT", "S_SETREG_IMM32_B32"),
+                ("", "S_ENDPGM"),
+            ],
+            "unmatched denormal checks",
+        )
+        ops = src[:1]
+        reads = [(12, 0)]
+    else:
+        require(
+            len(raw) == 6
+            and raw[1].startswith("liveins:")
+            and checks[:2] == [("", raw[1]), ("-NEXT", "{{  $}}")]
+            and len(checks) == len(dst) + 2
+            and all(k == "-NEXT" for k, _ in checks[1:]),
+            "incomplete MODE checks",
+        )
+        ops = dst
+        require(
+            [x.split(" = ")[-1].split()[0] for x in src]
+            == [
+                "V_CVT_PK_FP8_F32_sat_fake16_e64",
+                "V_MUL_F32_e32",
+                "V_ADD_F64_pseudo_e64",
+                "S_SETPC_B64_return",
+            ],
+            "unsupported MODE consumers",
+        )
+        require(
+            ops[-1] == src[-1]
+            and [x for x in ops if not x.startswith("S_SETREG_IMM32_B32 ")]
+            == [x.replace("_sat_", "_") for x in src],
+            "changed MODE consumers",
+        )
+        overflow = 1 << 23
+        reads = [(overflow, overflow), (overflow, 0), (overflow | 12, 0), (overflow, 0)]
+
+    state = "(v0 &&& ~~~12#32)"  # DP_ROUND is RNE on entry.
+    required, observed = [], []
+    for line in ops:
+        if line.startswith("S_SETREG_IMM32_B32 "):
+            m = re.fullmatch(
+                r"S_SETREG_IMM32_B32 (\d+), (1473|2177|2305), implicit-def \$mode, implicit \$mode",
+                line,
+            )
+            require(m, "unsupported MODE write")
+            value, encoding = map(int, m.groups())
+            start, width = (encoding >> 6) & 31, (encoding >> 11) + 1
+            require(value < 1 << width, "MODE immediate too large")
+            mask = ((1 << width) - 1) << start
+            state = f"(({state} &&& ~~~{mask}#32) ||| {value << start}#32)"
+            if not partial:
+                continue
+        mask, value = reads[len(observed)]
+        required.append(f"{value}#32")
+        observed.append(f"({state} &&& {mask}#32)")
+    return 32, tuple(required), tuple(observed), "round"
+
+
 def tracking_fact(reg, bits="?" * 32, sign=1, nz=0):
     return f"{reg}:_ KnownBits:{bits} SignBits:{sign} IsKnownNeverZero:{nz}"
 
@@ -4084,14 +4309,26 @@ def mir_cases(before, after):
         )
         return blocks
 
-    # For new mode tests, compare saturating pseudos to the checked code.
-    # An edit to an existing test may concern a different MODE field.
-    ovfl = (
-        not before
-        and "V_CVT_PK_" in after
-        and re.search(
-            r"^# RUN: llc -mtriple=amdgpu13\.10 -passes=si-mode-register ", after, re.M
+    def runs(text):
+        return re.findall(r"^# RUN: (.+)$", text, re.M)
+
+    commands = runs(after)
+    mode = "llc -mtriple=amdgpu13.10 -passes=si-mode-register %s -o - | FileCheck %s"
+    ovfl = not before and commands == [mode] and "V_CVT_PK_" in after
+    rounding = (
+        bool(before)
+        and commands
+        and all(
+            cmd == mode
+            or re.fullmatch(
+                r"llc -mtriple=amdgpu9\.00 -(?:passes=|run-pass )si-mode-register +%s -o - \| FileCheck %s",
+                cmd,
+            )
+            for cmd in commands
         )
+    )
+    half = "-run-pass=legalizer " in after and re.search(
+        r"\bG_(?:FPTO[SU]I|[SU]ITOFP)\b", after
     )
     tracking = (
         "# RUN: llc -mtriple=amdgpu9.00 -passes='print<gisel-value-tracking>' %s -filetype=null 2>&1 | FileCheck %s"
@@ -4100,25 +4337,40 @@ def mir_cases(before, after):
     if (
         not tracking
         and not ovfl
+        and not rounding
+        and not half
         and not re.search(r"\b(?:G_[US]BFX|V_CMPX_\w+)\b", after)
     ):
         raise ValueError("MIR outside proof")
     old, blocks = documents(before), documents(after)
 
-    def runs(text):
-        return re.findall(r"^# RUN: (.+)$", text, re.M)
-
     require(
-        runs(after) and (not before or runs(before) == runs(after)),
+        commands and (not before or runs(before) == commands),
         "unsupported MIR RUN change",
     )
     prefixes = set()
-    for run in runs(after):
+    for run in commands:
         require(run.startswith("llc ") and "| FileCheck " in run, "unsupported MIR run")
         prefix = re.findall(r"--?check-prefix=([\w-]+)", run)
         require(prefix or "prefix" not in run, "unsupported MIR prefixes")
         prefixes.update(prefix or ["CHECK"])
-    require(not (ovfl or tracking) or len(runs(after)) == 1, "multiple MIR runs")
+    require(not (ovfl or tracking) or len(commands) == 1, "multiple MIR runs")
+    if half:
+        # Only the GFX8 expectation may change. Do not merge two targets.
+        require(
+            prefixes in ({"SI", "VI"}, {"GFX6", "GFX8"}),
+            "unsupported legalizer targets",
+        )
+        early, late = ("SI", "VI") if "VI" in prefixes else ("GFX6", "GFX8")
+        require(
+            commands
+            == [
+                f"llc -mtriple=amdgpu{arch}-mesa-mesa3d -run-pass=legalizer %s -o - | FileCheck -check-prefix={key} %s"
+                for arch, key in [("6.00", early), ("8.03", late)]
+            ],
+            "unsupported legalizer runs",
+        )
+        prefixes.remove(early)
     require(len(prefixes) == 1, "multiple MIR check prefixes")
     prefix = prefixes.pop()
     require(
@@ -4131,6 +4383,10 @@ def mir_cases(before, after):
         kind = (
             ("mir_mulhi" if "@llvm.amdgcn.mulhi." in body else "mir_minmax")
             if tracking
+            else "mir_half"
+            if half
+            else "mir_round"
+            if rounding
             else "mir_ovfl"
             if ovfl
             else "mir_exec"
@@ -4154,7 +4410,7 @@ def mir_cases(before, after):
                 checks
                 and checks[0]
                 == ("-LABEL", ("name: @" if tracking else "name: ") + name)
-                and all(k in ("", "-NEXT") for k, _ in checks[1:]),
+                and (rounding or all(k in ("", "-NEXT") for k, _ in checks[1:])),
                 "missing or unsupported MIR checks",
             )
             expected = [" ".join(x.split()) for _, x in checks[1:]]
@@ -4169,6 +4425,28 @@ def mir_cases(before, after):
                     if kind == "mir_mulhi"
                     else mir_minmax(raw, expected)
                 )
+            elif kind == "mir_half":
+
+                def unchanged(doc):
+                    return re.sub(
+                        rf"^\s*[;#] {prefix}(?:-NEXT)?: .+\n", "", doc, flags=re.M
+                    )
+
+                require(
+                    name in old
+                    and unchanged(old[name]) == unchanged(body)
+                    and raw[:2] == ["bb.0:", "liveins: $vgpr0"]
+                    and raw[2:] == src
+                    and checks[1] == ("", "liveins: $vgpr0")
+                    and all(k == "-NEXT" for k, _ in checks[2:])
+                    and len(expected) == len(dst) + 2
+                    and expected[1] == "{{ $}}",
+                    "changed source or incomplete legalizer checks",
+                )
+                pair = mir_half(src, dst)
+            elif kind == "mir_round":
+                pair = mir_round(raw, checks[1:], dst)
+                expected = [prefix + k + ": " + line for k, line in checks[1:]]
             elif kind == "mir_ovfl":
                 pair = mode_paths(raw, expected)
             elif kind == "mir_exec":
@@ -4293,6 +4571,14 @@ def render_comment(template, base, head, totals, revision):
         "ovfl": (
             "overflow modes",
             "We checked only MODE bit 23 at FP operations, calls and return, given a clear entry bit and an arbitrary bit after calls. This excludes data results.",
+        ),
+        "mir_half": (
+            "MIR half conversions",
+            "We checked the GFX8 expectations against the source MIR on defined inputs using finite FP16 decoding and truncation toward zero or nearest-even integer-to-half rounding. ANYEXT constrains only the original low bits. This excludes exceptions and hardware behavior.",
+        ),
+        "mir_round": (
+            "MIR rounding fields",
+            "We assumed RNE at entry. For a partial negative check we proved only preservation of MODE bits 3:2 by the specified write. For a complete path we checked those bits at F64 and bit 23 at the listed consumers.",
         ),
         "mir_ovfl": (
             "MIR overflow modes",

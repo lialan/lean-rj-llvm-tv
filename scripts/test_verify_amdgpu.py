@@ -447,6 +447,135 @@ ret float %r
             [verifier.compare_slices(a, b)[1][-1], mad("|v0|")], [mad("-|v0|")]
         )
 
+    def test_active_labels(self):
+        text = fixture("s_endpgm") + "\n; UNUSED-LABEL: other:\n"
+        verifier.parse(text)
+        with self.assertRaises(ValueError):
+            verifier.parse(text.replace("UNUSED", "CHECK"))
+        with self.assertRaises(ValueError):
+            verifier.parse(text.replace("UNUSED", "; CHECK"))
+
+    def test_mir_rounding(self):
+        run = "# RUN: llc -mtriple=amdgpu9.00 -passes=si-mode-register %s -o - | FileCheck %s\n"
+        doc = """---
+# CHECK-LABEL: name: f
+# CHECK-LABEL: bb.0:
+# CHECK: S_SETREG_IMM32_B32 3, 2305
+# CHECK-NOT: S_SETREG_IMM32_B32
+# CHECK: S_ENDPGM
+name: f
+body: |
+  bb.0:
+    liveins: $vgpr1_vgpr2
+    S_SETREG_IMM32_B32 3, 2305, implicit-def $mode, implicit $mode
+    $vgpr1_vgpr2 = V_FRACT_F64_e32 killed $vgpr1_vgpr2, implicit $mode, implicit $exec
+    S_ENDPGM 0
+...
+"""
+
+        def extract(body):
+            (case,) = verifier.mir_cases(run, run + body)
+            return case[3]
+
+        self.assertIsNone(extract(doc.replace("CHECK-NOT", "CHECK")))
+        self.assertIsNone(extract(doc.replace("2305", "2177", 1)))
+        self.check_proofs(
+            [extract(doc)[-1]], [extract(doc.replace("2305", "2177"))[-1]]
+        )
+
+    def test_mir_rounding_after_saturation(self):
+        write = "S_SETREG_IMM32_B32 {}, 1473, implicit-def $mode, implicit $mode"
+        raw = """bb.0:
+liveins: $vgpr0, $vgpr1, $vgpr2, $vgpr3, $sgpr30_sgpr31
+$vgpr6 = V_CVT_PK_FP8_F32_sat_fake16_e64 0, $vgpr0, 0, $vgpr1, undef $vgpr6, 0, implicit $mode, implicit $exec
+$vgpr4 = V_MUL_F32_e32 $vgpr0, $vgpr1, implicit $mode, implicit $exec
+$vgpr0_vgpr1 = V_ADD_F64_pseudo_e64 0, $vgpr0_vgpr1, 0, $vgpr2_vgpr3, 0, 0, implicit $mode, implicit $exec
+S_SETPC_B64_return $sgpr30_sgpr31, implicit $vgpr4, implicit $vgpr0_vgpr1, implicit $vgpr6""".splitlines()
+        dst = [write.format(1), raw[2].replace("_sat_", "_"), write.format(0), *raw[3:]]
+
+        def extract(ops):
+            checks = [("", raw[1]), ("-NEXT", "{{  $}}")] + [
+                ("-NEXT", op) for op in ops
+            ]
+            return verifier.mir_round(raw, checks, ops)
+
+        with self.assertRaises(ValueError):
+            extract(dst[:-1])
+        self.check_proofs(
+            [extract(dst)],
+            [
+                extract(dst[:2] + dst[3:]),
+                extract(dst[:3] + [write.format(1).replace("1473", "2177")] + dst[3:]),
+            ],
+        )
+
+    def test_mir_half(self):
+        text = """# RUN: llc -mtriple=amdgpu6.00-mesa-mesa3d -run-pass=legalizer %s -o - | FileCheck -check-prefix=SI %s
+# RUN: llc -mtriple=amdgpu8.03-mesa-mesa3d -run-pass=legalizer %s -o - | FileCheck -check-prefix=VI %s
+---
+name: f
+body: |
+  bb.0:
+    liveins: $vgpr0
+    ; SI-LABEL: name: f
+    ; SI: liveins: $vgpr0
+    ; VI-LABEL: name: f
+    ; VI: liveins: $vgpr0
+    ; VI-NEXT: {{  $}}
+    ; VI-NEXT: [[A:%[0-9]+]]:_(i32) = COPY $vgpr0
+    ; VI-NEXT: [[B:%[0-9]+]]:_(f16) = G_TRUNC [[A]](i32)
+    ; VI-NEXT: [[C:%[0-9]+]]:_(i16) = G_FPTOUI [[B]](f16)
+    ; VI-NEXT: [[D:%[0-9]+]]:_(i32) = G_ANYEXT [[C]](i16)
+    ; VI-NEXT: $vgpr0 = COPY [[D]](i32)
+    %0:_(i32) = COPY $vgpr0
+    %1:_(f16) = G_TRUNC %0
+    %2:_(i9) = G_FPTOUI %1
+    %3:_(i32) = G_ANYEXT %2
+    $vgpr0 = COPY %3
+...
+"""
+        before = text.replace("G_ANYEXT [[C]](i16)", "G_ANYEXT [[C]](i8)")
+
+        def extract(after):
+            (case,) = verifier.mir_cases(before, after)
+            return case[3]
+
+        self.assertIsNone(
+            extract(text.replace("SI: liveins: $vgpr0", "SI: liveins: $vgpr1"))
+        )
+        self.assertIsNone(extract(text.replace("G_FPTOUI", "G_FPTOSI", 1)))
+        self.assertIsNone(extract(text.replace("[[C]]", "[[B]]")))
+        pair = extract(text)[-1]
+        self.assertIn("high ++", pair[2])
+        self.check_proofs(
+            [pair],
+            [
+                (
+                    pair[0],
+                    pair[1],
+                    pair[2].replace("toIntRtz x", "toIntRtz x + 1"),
+                    *pair[3:],
+                )
+            ],
+        )
+
+    def test_mir_int_to_half(self):
+        src = """%0:_(s32) = COPY $vgpr0
+%1:_(s8) = G_TRUNC %0
+%2:_(f16) = G_UITOFP %1
+%3:_(s32) = G_ANYEXT %2
+$vgpr0 = COPY %3""".splitlines()
+        dst = """%0:_(s32) = COPY $vgpr0
+%1:_(s16) = G_TRUNC %0(s32)
+%2:_(s16) = G_CONSTANT i16 255
+%3:_(s16) = G_AND %1, %2
+%4:_(f16) = G_UITOFP %3(s16)
+%5:_(s32) = G_ANYEXT %4(f16)
+$vgpr0 = COPY %5(s32)""".splitlines()
+        with self.assertRaises(ValueError):
+            verifier.mir_half(src, [x.replace("255", "127") for x in dst])
+        self.check_proofs([verifier.mir_half(src, dst)], [])
+
     def test_mir_range(self):
         before = """---
 name: last_bit
