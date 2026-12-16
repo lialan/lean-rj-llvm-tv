@@ -691,6 +691,124 @@ body: |
         with self.assertRaisesRegex(ValueError, "live"):
             verifier.exec_save(save, ["s_mov_b32 s2, 0"] + tail[2:])
 
+    def test_lds_output(self):
+        read = "ds_read_b64_tr_b16 v[0:1], v1"
+        addr = "v_or_b32_e32 v1, 0x10000, v0"
+        asm = f"f:\n  v_and_b32_e32 v0, 0x3f0, v0\n  {addr}\n  {read}\n.Lfunc_end0:\n"
+        before = fixture(read).replace(
+            "llc -mtriple=amdgcn", "llc -global-isel=0 -mtriple=amdgpu9.50"
+        )
+        after = before.replace("], v1", "], v2")
+
+        def compare(right):
+            (row,) = verifier.cases(before, after, lambda line: (asm, right))
+            return row[3]
+
+        self.assertIsNone(next(verifier.cases(before, after))[3])
+        right = asm.replace("v1", "v2")
+        for bad in (
+            asm,
+            right + right,
+            right.replace("v_or", "v_xor"),
+            right.replace("0x10000, v0", "0x10000, v5"),
+        ):
+            self.assertIsNone(compare(bad))
+        self.check_proofs(
+            [compare(right)[-1]], [compare(right.replace("0x10000", "0x10001"))[-1]]
+        )
+
+    def test_exec_output(self):
+        run = "# RUN: llc -mtriple=amdgpu10.30 -mattr=+wavefrontsize64 -run-pass=si-optimize-exec-masking %s -o - | FileCheck --check-prefixes=GCN,GFX1030 %s"
+        block = "name: f\nbody: |\n  bb.0:\n    liveins: $vgpr0, $vgpr1, $sgpr2\n"
+        check = "V_CMPX_LT_F32_nosdst_e64 0, 1, 2"
+        write = "    $vgpr1 = V_WRITELANE_B32 0, $sgpr2, $vgpr1\n"
+        before = f"""{run}
+---
+# GCN-LABEL: name: f
+# GFX1030: S_MOV_B64
+# GFX1030-NEXT: {check}
+{block}    $sgpr0_sgpr1 = V_CMP_LT_F32_e64 0, 1, 2, $vgpr0, 0, implicit $mode, implicit $exec
+{write}    $sgpr2_sgpr3 = COPY $exec, implicit-def $exec
+    $sgpr2_sgpr3 = S_AND_B64 $sgpr2_sgpr3, $sgpr0_sgpr1, implicit-def dead $scc
+    $exec = S_MOV_B64_term $sgpr2_sgpr3
+...
+"""
+        after = before.replace(
+            "GFX1030: S_MOV_B64\n# GFX1030-NEXT:", "GFX1030-NOT: S_MOV_B64\n# GFX1030:"
+        )
+        mov = "    $sgpr2_sgpr3 = S_MOV_B64 $exec\n"
+        left = f"---\n{block}{write}{mov}    {check}, $vgpr0, 0, implicit-def $exec, implicit $mode, implicit $exec\n...\n"
+        right = left.replace(mov, "")
+        with self.assertRaisesRegex(ValueError, "prefixes"):
+            list(verifier.mir_cases(before, after))
+
+        def compare(a, b):
+            (row,) = verifier.mir_cases(before, after, lambda line: (a, b))
+            return row[3]
+
+        self.assertIsNotNone(compare(left, right))
+        for old, new in (
+            (left, left),
+            (left, right.replace(write, "")),
+            (
+                left.replace("2, $vgpr0", "2, $vgpr1"),
+                right.replace("2, $vgpr0", "2, $vgpr1"),
+            ),
+            (left, right.replace("...", "    S_ENDPGM 0, implicit $sgpr2\n...")),
+        ):
+            self.assertIsNone(compare(old, new))
+        for bad in (
+            write.replace("$vgpr1", "$vgpr0"),
+            write.replace("$sgpr2", "$sgpr0"),
+        ):
+            with self.assertRaises(ValueError):
+                verifier.exec_output(
+                    before.replace(write, bad),
+                    left.replace(write, bad),
+                    right.replace(write, bad),
+                    check,
+                )
+
+    def test_mir_clause(self):
+        store = (
+            "SCRATCH_STORE_DWORD_ST $vgpr0, 0, 0, implicit $exec, implicit $flat_scr"
+        )
+        src = [store, "S_NOP 0", store.replace(", 0,", ", 8,", 1)]
+        bundle = "BUNDLE implicit $vgpr0, implicit $exec, implicit $flat_scr {"
+        dst = [bundle, "S_CLAUSE 2", *src, "}"]
+        run = "# RUN: llc -mtriple=amdgpu12.00 -passes=si-insert-hard-clauses"
+        check = " %s -o - | FileCheck %s -check-prefix=GFX12"
+        text = (
+            run
+            + check
+            + "\n"
+            + run
+            + " -amdgpu-hard-clause-length-limit=4"
+            + check
+            + "-4\n"
+        )
+        text += "---\nname: f\nbody: |\n  bb.0:\n    liveins: $vgpr0\n"
+        for key in ("GFX12", "GFX12-4"):
+            text += f"    ; {key}-LABEL: name: f\n    ; {key}: liveins: $vgpr0\n"
+            text += "".join(f"    ; {key}-NEXT: {op}\n" for op in ["{{  $}}", *dst])
+        text += "".join(f"    {op}\n" for op in src) + "...\n"
+        rows = list(verifier.mir_cases("", text))
+        self.assertEqual([(r[1], r[3][-1][-1]) for r in rows], [(1, 32), (2, 4)])
+        self.assertIsNone(
+            next(verifier.mir_cases("", text.replace("-NEXT:", ":", 1)))[3]
+        )
+        for bad in (dst[:-1], dst[1:], [*dst[:2], *src[1:], "}"]):
+            with self.assertRaises(ValueError):
+                verifier.mir_clause(src, bad, 4)
+        self.check_proofs(
+            [r[3][-1] for r in rows],
+            [
+                verifier.mir_clause(src, dst, 2),
+                verifier.mir_clause(src, [bundle, "S_CLAUSE 1", *src, "}"], 4),
+                verifier.mir_clause(src[::-1], dst, 4),
+            ],
+        )
+
     def test_mir_exec(self):
         src = [
             "$vcc = V_CMP_GT_U32_e64 $sgpr0, $vgpr0, implicit $exec",

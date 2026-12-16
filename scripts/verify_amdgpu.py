@@ -1900,6 +1900,42 @@ def changed(a, b):
     return compare_slices(a, b)[1]
 
 
+def lds_output(text, fn, expected):
+    # Recover the unfiltered address computations. Start with a single
+    # shared live-in and reject unknown writes through the final LDS read.
+    blocks = re.findall(
+        rf"^{re.escape(fn)}:[^\n]*\n(.*?)^\.Lfunc_end\d+:$", text, re.M | re.S
+    )
+    require(len(blocks) == 1, "missing or ambiguous LDS function")
+    ops = [
+        s for line in blocks[0].splitlines() if (s := line.partition(";")[0].strip())
+    ]
+    require(
+        [x for x in ops if x.startswith(("ds_", "v_add_u32", "v_lshl_add"))]
+        == expected,
+        "LDS output disagrees with checks",
+    )
+    last = max((i for i, x in enumerate(ops) if x.startswith("ds_")), default=-1)
+    require(last >= 0, "missing LDS reads")
+    regs = {"v0": "v0"}
+    reads = []
+    for op in ops[: last + 1]:
+        read = re.fullmatch(r"ds_read_b64_tr_b16 (v\[\d+:\d+\]), (v\d+)", op)
+        if read:
+            require(read[2] in regs, "unresolved LDS read address")
+            reads.append(regs[read[2]])
+            for reg in words(read[1]):
+                regs.pop(reg, None)
+        else:
+            alu = re.fullmatch(
+                r"v_(?:lshlrev_b32|and_b32|or_b32|add_u32)_e32 v\d+, (?:0x[\da-f]+|\d+), (v\d+)",
+                op,
+            )
+            require(alu and alu[1] in regs, "untracked LDS address dependency")
+            regs.update(instruction(op, regs))
+    return ops[: last + 1], tuple(reads)
+
+
 def lds_addresses(lines):
     # Compare a multiset of read addresses relative to one shared live-in.
     # Loads overwrite the destination pair even if it held a base register.
@@ -2693,6 +2729,16 @@ def added(body, b):
 
 
 def theorem(name, pair):
+    if pair[0] == "clause":
+        _, src, dst, bundles, limit = pair
+        goals = [f"([{', '.join(src)}] : List (Option Nat)) = [{', '.join(dst)}]"]
+        goals.extend(
+            f"({imm} + 1 = {size} ∧ {size} ≤ {limit})" for imm, size in bundles
+        )
+        statement = " ∧\n    ".join(goals)
+        return (
+            f"\ntheorem {name} :\n    {statement} := by decide\n#print axioms {name}\n"
+        )
     width, lhs, rhs, *assumptions = pair
     if isinstance(lhs, str):
         lhs, rhs = (lhs,), (rhs,)
@@ -3524,7 +3570,7 @@ def kernel_cases(before, after):
             yield fn, line, kind, (ir, output, axis, pair), ""
 
 
-def cases(before, after):
+def cases(before, after, output=None):
     if "-passes=amdgpu-lower-kernel-attributes," in after:
         yield from kernel_cases(before, after)
         return
@@ -3693,6 +3739,29 @@ def cases(before, after):
                     result = added(body, b)
                 elif re.search(r"^define (?:amdgpu_ps )?i65 ", body, re.M):
                     result = wide_change(a, b)
+                elif (
+                    output
+                    and any(x.startswith("ds_read_b64_tr_b16 ") for x in b)
+                    and runs[line][0].strip()
+                    == "; RUN: llc -global-isel=0 -mtriple=amdgpu9.50 < %s"
+                ):
+                    try:
+                        kind, result = compare_slices(a, b)
+                    except ValueError:
+                        kind = "lds_output"
+                        require(runs == prev, "changed LDS runs")
+                        left, right = output(line)
+                        src, lhs = lds_output(left, fn, a)
+                        dst, rhs = lds_output(right, fn, b)
+                        require(
+                            lhs and len(lhs) == len(rhs), "different LDS read counts"
+                        )
+                        result = (
+                            src,
+                            dst,
+                            "read addresses from shared v0",
+                            (32, lhs, rhs),
+                        )
                 else:
                     kind, result = compare_slices(a, b)
             except ValueError as e:
@@ -3841,6 +3910,10 @@ def mir_exec(src, dst, body):
         require(
             (
                 op.startswith("BUFFER_STORE_")
+                or (
+                    re.fullmatch(r"(\$vgpr\d+) = V_WRITELANE_B32 0, \$sgpr\d+, \1", op)
+                    and dest[1:] not in re.findall(r"vgpr\d+", m[2])
+                )
                 or (
                     re.fullmatch(r"\$sgpr\d+", dest)
                     and dest not in (pred, m[2].split(",")[0])
@@ -4294,7 +4367,121 @@ def mir_mulhi(raw, expected):
     return pair
 
 
-def mir_cases(before, after):
+def exec_output(src, old, new, check):
+    def block(doc):
+        parts = re.split(r"^body:[ \t]*\|[ \t]*$", doc, flags=re.M)
+        require(len(parts) == 2, "missing EXEC body")
+        lines = [s.strip() for s in parts[1].splitlines() if s.strip()]
+        require(
+            len(lines) >= 3
+            and lines[0] == "bb.0:"
+            and lines[1].startswith("liveins: "),
+            "unsupported EXEC block",
+        )
+        return lines
+
+    raw, left, right = map(block, (src, old, new))
+    require(
+        raw[:2] == left[:2] == right[:2]
+        and " = V_CMP_" in raw[2]
+        and left[:-2] == right[:-1]
+        and left[-1] == right[-1]
+        and right[-1].startswith(check + ", ")
+        and " = S_MOV_B64 $exec" in left[-2],
+        "expected only a dropped EXEC save before the final CMPX",
+    )
+    # Check both emitted forms against the same source. No later instruction
+    # can consume the saved word in this single-block slice.
+    mir_exec(raw[2:], left[2:], src)
+    pair = mir_exec(raw[2:], right[2:], src)
+    return raw, right, "final EXEC after dropping " + left[-2], pair
+
+
+def mir_clause(src, dst, limit):
+    # Encode a store by its byte offset and a NOP by none. All other
+    # operands are fixed, so flattening must preserve the entire sequence.
+    def instruction(line):
+        if line == "S_NOP 0":
+            return "none"
+        store = re.fullmatch(
+            r"SCRATCH_STORE_DWORD_ST \$vgpr0, (\d+), 0, implicit \$exec, implicit \$flat_scr",
+            line,
+        )
+        require(store, "unsupported clause instruction")
+        return f"some {int(store[1])}"
+
+    source = tuple(map(instruction, src))
+    flat, bundles = [], []
+    ops = iter(dst)
+    for op in ops:
+        if op != "BUNDLE implicit $vgpr0, implicit $exec, implicit $flat_scr {":
+            flat.append(instruction(op))
+            continue
+        clause = re.fullmatch(r"S_CLAUSE (\d+)", next(ops, ""))
+        require(clause, "missing clause length")
+        start = len(flat)
+        for line in ops:
+            if line == "}":
+                break
+            flat.append(instruction(line))
+        else:
+            raise ValueError("unterminated clause")
+        require(
+            len(flat) >= start + 2 and "none" not in (flat[start], flat[-1]),
+            "expected stores at both ends of clause",
+        )
+        bundles.append((int(clause[1]), len(flat) - start))
+    require(bundles and source, "missing hard clause or input")
+    return "clause", source, tuple(flat), tuple(bundles), limit
+
+
+def clause_cases(after, blocks):
+    runs = [
+        (i, s[7:])
+        for i, s in enumerate(after.splitlines(), 1)
+        if s.startswith("# RUN: ")
+    ]
+    require(runs and blocks, "missing hard clause tests")
+    for line, run in runs:
+        match = re.fullmatch(
+            r"llc -mtriple=amdgpu12\.00 -passes=si-insert-hard-clauses"
+            r"(?: -amdgpu-hard-clause-length-limit=(\d+))?"
+            r" %s -o - \| FileCheck %s -check-prefix=([\w-]+)",
+            run,
+        )
+        require(match, "unsupported hard clause run")
+        limit, prefix = min(32, int(match[1] or 32)), match[2]
+        for name, body in blocks.items():
+            try:
+                raw = [
+                    s.strip()
+                    for s in body.splitlines()
+                    if s.strip() and not s.lstrip().startswith((";", "#"))
+                ]
+                checks = re.findall(
+                    rf"^[ \t]*; {re.escape(prefix)}(-[A-Z][\w-]*|): +(.+)$", body, re.M
+                )
+                require(
+                    raw[:4] == ["name: " + name, "body: |", "bb.0:", "liveins: $vgpr0"]
+                    and checks[:3]
+                    == [("-LABEL", raw[0]), ("", raw[3]), ("-NEXT", "{{  $}}")]
+                    and all(k == "-NEXT" for k, _ in checks[3:]),
+                    "incomplete hard clause checks",
+                )
+                dst = [op for _, op in checks[3:]]
+                pair = mir_clause(raw[4:], dst, limit)
+            except ValueError as e:
+                yield name, line, "mir_clause", None, str(e)
+            else:
+                yield name, line, "mir_clause", (
+                    raw[4:],
+                    dst,
+                    f"limit {limit}",
+                    pair,
+                ), ""
+
+
+def mir_cases(before, after, output=None):
     def documents(text):
         docs = re.findall(r"^---[ \t]*\n(.*?)^\.\.\.", text, re.M | re.S)
         blocks = {}
@@ -4313,6 +4500,9 @@ def mir_cases(before, after):
         return re.findall(r"^# RUN: (.+)$", text, re.M)
 
     commands = runs(after)
+    if not before and any("si-insert-hard-clauses" in cmd for cmd in commands):
+        yield from clause_cases(after, documents(after))
+        return
     mode = "llc -mtriple=amdgpu13.10 -passes=si-mode-register %s -o - | FileCheck %s"
     ovfl = not before and commands == [mode] and "V_CVT_PK_" in after
     rounding = (
@@ -4348,6 +4538,65 @@ def mir_cases(before, after):
         commands and (not before or runs(before) == commands),
         "unsupported MIR RUN change",
     )
+    if (
+        output
+        and before
+        and any("--check-prefixes=GCN,GFX1030" in cmd for cmd in commands)
+    ):
+        require(
+            old.keys() == blocks.keys()
+            and old != blocks
+            and before.splitlines()[: len(commands)]
+            == after.splitlines()[: len(commands)]
+            and all(
+                x.startswith("# RUN: ") for x in after.splitlines()[: len(commands)]
+            ),
+            "changed EXEC functions or RUN positions",
+        )
+        for line, cmd in enumerate(after.splitlines(), 1):
+            if not cmd.startswith("# RUN: "):
+                continue
+            if (
+                cmd == "# RUN: llc -mtriple=amdgpu10.10 -mattr=+wavefrontsize64 "
+                "-run-pass=si-optimize-exec-masking %s -o - | FileCheck --check-prefixes=GCN,GFX1010 %s"
+            ):
+                continue
+            require(
+                re.fullmatch(
+                    r"# RUN: llc -mtriple=amdgpu10\.30 -mattr=\+wavefrontsize64 -run-pass="
+                    r"(?:si-optimize-exec-masking|mir-debugify,si-optimize-exec-masking,mir-strip-debug -verify-machineinstrs)"
+                    r" %s -o - \| FileCheck --check-prefixes=GCN,GFX1030 %s",
+                    cmd,
+                ),
+                "unsupported EXEC run",
+            )
+            left, right = map(documents, output(line))
+            for name, body in blocks.items():
+                if old[name] == body:
+                    continue
+                try:
+                    updated, count = re.subn(
+                        r"^# GFX1030: S_MOV_B64\n# GFX1030(?:-NEXT)?: ",
+                        "# GFX1030-NOT: S_MOV_B64\n# GFX1030: ",
+                        old[name],
+                        flags=re.M,
+                    )
+                    checks = re.findall(r"^# GFX1030: (V_CMPX_.+)$", body, re.M)
+                    require(
+                        count == 1
+                        and updated == body
+                        and len(checks) == 1
+                        and f"# GCN-LABEL: name: {name}\n" in body
+                        and name in left
+                        and name in right,
+                        "unsupported EXEC check change",
+                    )
+                    result = exec_output(body, left[name], right[name], checks[0])
+                except ValueError as e:
+                    yield name, line, "mir_exec_output", None, str(e)
+                else:
+                    yield name, line, "mir_exec_output", result, ""
+        return
     prefixes = set()
     for run in commands:
         require(run.startswith("llc ") and "| FileCheck " in run, "unsupported MIR run")
@@ -4555,6 +4804,10 @@ def render_comment(template, base, head, totals, revision):
             "wave atomic deltas",
             "We proved the update and any returned prefix values for serialized active lanes. We assume a common address, correct population and rank, election and broadcast. This excludes concurrency and memory-model refinement.",
         ),
+        "mir_clause": (
+            "MIR hard clause configurations",
+            "We checked the scratch store and NOP sequence, encoded bundle lengths and configured bounds. This excludes scheduling and memory effects.",
+        ),
         "mir_exec": (
             "MIR EXEC masks",
             "We checked the active mask given a shared predicate, and the retained saved mask where present. This excludes other flags and register allocation.",
@@ -4676,7 +4929,7 @@ def render_comment(template, base, head, totals, revision):
         files="selected FileCheck expectations" if mir else "only `.ll` files",
         exclusions="and whole functions" if mir else "whole functions and `.mir` files",
         counts=(
-            "per MIR function or IR RUN configuration"
+            "per MIR function or RUN configuration"
             if mir
             else "per `RUN` configuration"
         ),
@@ -4719,6 +4972,11 @@ def comment(out, base, head, totals):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--llc-output",
+        type=Path,
+        help="directory of trusted llc outputs by revision, test path and RUN line",
+    )
     parser.add_argument("--pr", type=int, help="llvm-project PR number")
     parser.add_argument("--base", help="full base commit hash")
     parser.add_argument("--head", help="full head commit hash")
@@ -4757,7 +5015,23 @@ def main():
             before = fetch(base, path) if item["status"] == "modified" else ""
             after = fetch(head, path)
             extract = mir_cases if path.endswith(".mir") else cases
-            for fn, line, kind, result, reason in extract(before, after):
+
+            def read_output(line):
+                files = [
+                    args.llc_output / sha / f"{label}.{line}.txt"
+                    for sha in (base, head)
+                ]
+                require(
+                    not Path(label).is_absolute()
+                    and ".." not in Path(label).parts
+                    and all(f.is_file() for f in files),
+                    f"missing llc output for RUN line {line}",
+                )
+                return [f.read_text() for f in files]
+
+            for fn, line, kind, result, reason in extract(
+                before, after, read_output if args.llc_output else None
+            ):
                 if result:
                     a, b, dst, pair = result
                     lemma = proofs.setdefault(pair, f"case{len(proofs)+1}")
@@ -4795,7 +5069,8 @@ def main():
             print(status, kind, label, fn, line, lemma, reason, sep="\t", file=log)
     output, exit_status = result_summary(totals)
     print(output or "No comparable AMDGPU test sequences")
-    comment(out, base, head, totals)
+    if not args.llc_output:
+        comment(out, base, head, totals)
     return exit_status
 
 

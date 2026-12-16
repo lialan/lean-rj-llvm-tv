@@ -349,8 +349,25 @@ operations, including bitfields and high products of signed or unsigned 24-bit i
 The extractor and operand mapping are trusted. The verifier reads expected output
 without running `llc` or `opt`. It does not check whole functions.
 
+For incomplete LDS address or EXEC operand checks, pass `--llc-output DIR`.
+Save the unfiltered stdout of the corresponding `llc` command at each revision
+as `DIR/<full SHA>/<relative test path>.<RUN line>.txt`. Paths are relative to
+`llvm/test/CodeGen/AMDGPU/` and line numbers start at one. For example, use
+`DIR/<full SHA>/ds-large-offsets.ll.2.txt` for the RUN on line 2. The verifier
+trusts the provenance of these files and skips PR comment generation in this
+mode. Missing output leaves checks that depend on it `UNKNOWN`.
+
 The `kind` column identifies the property proved. Each check has a limited scope.
 
+* `mir_clause` checks that flattening GFX12 hard clauses preserves the sequence
+  of scratch stores and NOPs. Each encoded length plus one must equal the
+  instruction count and fit the configured limit. Scheduling and memory effects
+  are outside the proof.
+* `mir_exec_output` compares the final EXEC mask against the single-block input
+  MIR for a shared predicate. It requires matching compare operands and removal
+  of only the EXEC save before the final CMPX.
+* `lds_output` compares ordered LDS read addresses computed from a shared
+  input `v0`. It excludes read values, timing and memory validity.
 * `field` compares the result and SCC for a one-bit BFE replacement.
 * `load` compares packed words given the same completed 16-bit reads. Addresses, waits
   and memory ordering are outside the proof.
