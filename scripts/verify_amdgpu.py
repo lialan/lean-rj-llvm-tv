@@ -37,6 +37,20 @@ private theorem addComm (x y : Exact) :
   simp only [Exact.add, Exact.align, Int.min_comm y.exp x.exp, Nat.add_comm, beq_iff_eq]
   grind
 
+-- A wave update is modeled in active lane order. The same theorem
+-- applies to the exclusive prefix for each returned old value.
+private def waveAdd {w : Nat} (x : BitVec w) : List Bool → BitVec w
+  | [] => x
+  | active :: lanes => waveAdd (if active then x + (-1) else x) lanes
+
+private theorem waveSub {w : Nat} (x : BitVec w) (lanes : List Bool) :
+    waveAdd x lanes = x - BitVec.ofNat w (lanes.count true) := by
+  induction lanes generalizing x with
+  | nil => simp [waveAdd]
+  | cons a lanes ih =>
+    cases a <;> simp [waveAdd, ih, BitVec.ofNat_add, BitVec.sub_eq_add_neg, BitVec.neg_add]
+    all_goals ac_rfl
+
 -- Each bit of the SGPRs can be checked independently.
 private theorem deadSave (old saved writes reads : BitVec 128)
     (h : writes &&& reads = 0) :
@@ -91,6 +105,19 @@ private theorem top16 (x : BitVec 32) :
     flipTop _ _ (by omega)]
   split <;> split <;> simp <;> omega
 
+private theorem minExt (a b : BitVec 16) :
+    (if a.slt b then a else b).signExtend 32 =
+    (minI32 (a.signExtend 32) (b.signExtend 32)).1 := by
+  have bias (x : BitVec 16) :
+      ((x.signExtend 32 ^^^ 2147483648).toNat : Int) = x.toInt + 2147483648 := by
+    rw [BitVec.toNat_xor, show (2147483648 : BitVec 32).toNat = 2^31 by rfl, flipTop _ _ (by omega)]
+    have h := BitVec.toInt_signExtend_of_le (x := x) (show 16 ≤ 32 by decide)
+    rw [BitVec.toInt_eq_toNat_cond] at h
+    split at h <;> split <;> omega
+  simp only [minI32, BitVec.ult, BitVec.slt, decide_eq_true_eq]
+  have := bias a
+  have := bias b
+  split <;> split <;> first | rfl | omega
 private theorem scalar15 (x : BitVec 32) :
     (ashr (sextI32I16 x) 15).1 = (bfeI x 0x1000f).1 := by
   simp only [ashr, sextI32I16, signExtendWord, shiftCount, bfeI, withScc, RjArith.Scalar.extract]
@@ -405,7 +432,15 @@ def parse(text):
         # Some hand-written checks immediately precede the definition.
         start = text.rfind("\n\n", 0, match.start())
         pre = text[start + 2 if start >= 0 else 0 : match.start()]
-        block = (pre if "-LABEL:" in pre and "}" not in pre else "") + match[0]
+        block = (
+            pre
+            if "-LABEL:" in pre
+            and all(
+                not line.strip() or line.lstrip().startswith(";")
+                for line in pre.splitlines()
+            )
+            else ""
+        ) + match[0]
         for label in re.findall(r"^\s*;\s*[\w-]+-LABEL:[ \t]*(.*)$", block, re.M):
             require(
                 label.strip().removeprefix("{{^}}").removesuffix("{{.*$}}")
@@ -557,6 +592,9 @@ def instruction(line, regs):
     elif op == "s_sext_i32_i16":
         (a,) = xs
         expr = f"sextI32I16 {a}"
+    elif op == "s_min_i32":
+        a, b = xs
+        expr = f"(minI32 {a} {b}).1"
     elif op in ("v_mul_hi_i32_i24_e32", "v_mul_hi_u32_u24_e32"):
         a, b = xs
         signed = "true" if "_i24_" in op else "false"
@@ -565,6 +603,9 @@ def instruction(line, regs):
         (n,) = src
         require(re.fullmatch(r"0x[0-9a-f]{1,4}", n), "unsupported movk")
         expr = hex((int(n, 16) ^ 32768) - 32768 & 0xFFFFFFFF)
+    elif op in ("v_xnor_b32_e32", "v_xnor_b32_e64"):
+        a, b = xs
+        expr = f"~~~({a} ^^^ {b})"
     elif re.fullmatch(r"v_(add|sub)_(?:nc_)?[iu]32_e(?:32|64)", op):
         a, b = xs
         expr = f"{a} {'+' if '_add_' in op else '-'} {b}"
@@ -731,46 +772,119 @@ def scalar_mask(text):
     return mask
 
 
+def exec_copy(a, b, tail):
+    # The copy either moves across the branch or is folded into its VGPR users.
+    copy = re.fullmatch(r"s_mov_b(32|64) (s\S+), (s\S+)", a[0])
+    require(copy and len(a) >= 4 and len(b) >= 2, "unrecognized saved copy")
+    dst, src = map(register_words, copy.group(2, 3))
+    require(
+        len(src) == len(dst) == int(copy[1]) // 32 and set(src).isdisjoint(dst),
+        "invalid save copy",
+    )
+    require(
+        a[2:4] == b[:2]
+        and re.fullmatch(r"v_cmpx_eq_u32_e32 0, v\d+", b[0])
+        and re.fullmatch(r"s_cbranch_execz \.LBB[0-9_]+", b[1])
+        and tail[-2:] == [b[1].split()[1] + ":", "s_endpgm"],
+        "unmatched EXEC paths",
+    )
+    mask = scalar_mask(a[1])
+    require(
+        mask & scalar_mask(copy[2]) == 0
+        and mask & scalar_mask(copy[3]) == scalar_mask(copy[3]),
+        "unexpected save overlap",
+    )
+    if b[2:] == [a[0]] and len(a) == 4:
+        # Taken edge exits immediately. Fallthrough makes the same copy.
+        rest = tail
+    else:
+        rest = []
+        require(len(a) == len(b) + 2, "unmatched vector copies")
+        for x, y in zip(a[4:], b[2:]):
+            if x == y and x.startswith("s_load_b64 "):
+                require(
+                    not scalar_mask(x) & (mask | scalar_mask(copy[2])),
+                    "overlapping load",
+                )
+                rest.append(x)
+                continue
+            m = re.fullmatch(
+                r"v_(?:dual_mov_b32|mov_b32_e32) v\d+, (s\d+)(?: :: v_dual_mov_b32 v\d+, 0)?",
+                x,
+            )
+            require(
+                m and m[1] in dst and x.replace(m[1], src[dst.index(m[1])]) == y,
+                "mismatched copy input",
+            )
+        require(
+            not scalar_mask(" ".join(tail)) & scalar_mask(copy[2]),
+            "live copy destination",
+        )
+        rest += tail
+    _, _, _, pair = exec_save(a[1], a[2:4] + rest)
+    return a + tail, b + tail, "forwarded copies and explicit SGPR reads", pair
+
+
 def exec_save(save, tail):
-    # Follow paths until the saved words are overwritten or the wave
-    # terminates. Only explicit SGPR operands of the listed ops are modeled.
+    # Check both edges until a full overwrite or program exit. Reaching the
+    # same PC again with the save still live adds no new explicit reads.
     saved = scalar_mask(save)
     require(
-        bin(saved).count("1") == (2 if "b64" in save else 1), "invalid EXEC save width"
+        re.fullmatch(r"s_mov_(?:b32 s\d+, exec_lo|b64 s\[\d+:\d+\], exec)", save)
+        and bin(saved).count("1") == (2 if "b64" in save else 1),
+        "invalid EXEC save",
     )
-    require(saved and tail and tail[-1] == "s_endpgm", "unterminated EXEC slice")
+    require(tail and tail[-1] == "s_endpgm", "unterminated EXEC slice")
+    labels = {line[:-1]: i for i, line in enumerate(tail) if line.endswith(":")}
+    require(len(labels) == sum(x.endswith(":") for x in tail), "ambiguous branch")
     reads = 0
-    for line in tail:
-        if line.startswith("s_cbranch_execz "):
-            require(
-                line.removeprefix("s_cbranch_execz ") + ":" == tail[-2],
-                "untracked EXEC branch",
-            )
+    work = [0]
+    seen = set()
+    while work:
+        i = work.pop()
+        if i in seen:
             continue
-        if line == "s_endpgm" or (line.endswith(":") and line == tail[-2]):
+        seen.add(i)
+        line = tail[i]
+        if line == "s_endpgm":
             continue
         op, _, args = line.partition(" ")
-        if op in (
+        if op in ("s_cbranch_execz", "s_cbranch_scc1", "s_branch"):
+            require(args in labels, "untracked EXEC branch")
+            work.append(labels[args])
+            if op == "s_branch":
+                continue
+        elif line.endswith(":"):
+            pass
+        elif op in (
             "s_load_b32",
             "s_load_b64",
+            "s_load_dword",
             "s_load_dwordx2",
             "s_movk_i32",
             "s_mov_b32",
             "s_mov_b64",
+            "v_add_co_u32",
         ):
+            if op == "v_add_co_u32":
+                vd, _, args = args.partition(", ")
+                require(re.fullmatch(r"v\d+", vd), "invalid carry destination")
             dst, sep, src = args.partition(", ")
-            require(sep, "unsupported SGPR write")
             require(
-                re.fullmatch(r"s(?:\d+|\[\d+:\d+\])", dst), "untracked SGPR destination"
+                sep and re.fullmatch(r"s(?:\d+|\[\d+:\d+\])", dst),
+                "untracked SGPR destination",
             )
+            size = 2 if op.endswith(("b64", "x2")) else 1
+            require(bin(scalar_mask(dst)).count("1") == size, "incorrect write width")
             reads |= scalar_mask(src)
             if scalar_mask(dst) & saved == saved:
-                break
+                continue
         else:
             require(
                 op.startswith(
                     (
                         "v_cmpx_",
+                        "v_permlanex16_b32",
                         "v_mbcnt_",
                         "v_cvt_",
                         "v_mul_",
@@ -782,12 +896,22 @@ def exec_save(save, tail):
                         "s_setreg_",
                         "ds_read_",
                         "exp",
+                        "global_atomic_",
+                        "global_store_",
+                        "ds_add_",
+                        "ds_sub_",
+                        "v_lshlrev_",
+                        "v_lshrrev_",
+                        "v_bfe_",
+                        "v_and_",
                     )
-                ),
-                "unsupported operation before EXEC overwrite",
+                )
+                or op in ("s_setprio", "s_nop", "global_inv", "buffer_gl0_inv"),
+                "unsupported operation before EXEC overwrite " + op,
             )
             reads |= scalar_mask(args)
-    require(not (saved & reads), "saved EXEC may be live")
+        work.append(i + 1)
+    require(not saved & reads, "saved EXEC may be live")
     lhs = f"((s0 &&& ~~~{hex(saved)}) ||| (s1 &&& {hex(saved)})) &&& {hex(reads)}"
     return (
         [save] + tail,
@@ -830,40 +954,261 @@ def contracted_fma(ir, ops):
     return ir, ops, "contracted sum for normal inputs", ("Exact", ref, actual)
 
 
-def packed_bfloat(ir, ops):
-    m = re.fullmatch(
-        r"define <(4|8|16) x (bfloat|i16)> @\w+\(<\1 x float> (%\w+)\) \{ "
-        r"(%\w+) = fptrunc <\1 x float> \3 to <\1 x bfloat> "
-        r"(?:(%\w+) = bitcast <\1 x bfloat> \4 to <\1 x i16> )?"
-        r"ret <\1 x \2> (%\w+) \}",
-        " ".join(ir),
-    )
-    require(
-        m and (m[2] == "i16") == bool(m[5]) and m[6] == (m[5] or m[4]),
-        "unsupported BF16 return",
-    )
-    n = int(m[1])
-    regs = {f"v{i}": f"v{i}" for i in range(n)}
-    words = {}
+def packed_fma_inputs(a, b):
+    def operands(lines):
+        regs = {f"v{i}": f"v{i}" for i in range(6)}
+        out = {}
+        for line in lines:
+            if line == "s_mov_b32 s0, 0xffff0000":
+                continue
+            m = re.fullmatch(
+                r"v_dual_lshlrev_b32 (v\d+), 16, (v\d+) :: v_dual_bitop2_b32 (v\d+), s0, (v\d+) bitop3:0x40",
+                line,
+            )
+            if m:
+                require(
+                    m[1] != m[3] and m[2] in regs and m[4] in regs,
+                    "invalid BF16 expansion",
+                )
+                require(not {m[1], m[3]} & out.keys(), "overwritten FMA result")
+                regs[m[1]], regs[m[3]] = (
+                    f"({regs[m[2]]} <<< 16)",
+                    f"({regs[m[4]]} &&& 0xffff0000)",
+                )
+                continue
+            require(line.startswith("v_pk_fma_f32 "), "unexpected packed operation")
+            dst, x, y, z = map(words, line.split(" ", 1)[1].split(", "))
+            require(all(w in regs for w in x + y + z), "untracked FMA word")
+            for w, i, j, k in zip(dst, x, y, z):
+                require(w not in out, "duplicate FMA word")
+                out[w] = regs[i], regs[j], regs[k]
+            for w in dst:
+                regs.pop(w, None)
+        require(set(out) == {"v0", "v1", "v2", "v3"}, "missing FMA lane")
+        return tuple(x for w in sorted(out) for x in out[w])
+
+    return a, b, "four FMA operand triples", (32, operands(a), operands(b))
+
+
+def clean_return(ops):
     require(
         ops and ops[-1] in ("s_setpc_b64 s[30:31]", "s_set_pc_i64 s[30:31]"),
-        "unsupported BF16 exit",
+        "missing return",
     )
-    for line in ops[:-1]:
-        if line.startswith("s_wait"):
-            continue
-        inst = re.fullmatch(r"v_cvt_pk_bf16_f32 (v\d+), (v\d+), (v\d+)", line)
+    return [x for x in ops[:-1] if not x.startswith(("s_wait", "s_nop "))]
+
+
+def packed_bfloat(ir, ops):
+    # Track each lane through the optional F64 round-to-odd correction and
+    # software RNE idiom. The theorem covers packing given converted lanes.
+    store = ir[0].startswith("define void ")
+    if store:
         require(
-            inst and inst[2] in regs and inst[3] in regs and inst[1] not in words,
-            "unsupported packed BF16 data flow",
+            re.fullmatch(
+                r"define void @\w+\(<4 x float> (%\w+), ptr addrspace\(1\) (%\w+)\) \{ (%\w+) = fptrunc <4 x float> \1 to <4 x bfloat> store <4 x bfloat> \3, ptr addrspace\(1\) \2 ret void \}",
+                " ".join(ir),
+            ),
+            "unsupported BF16 store",
         )
-        x, y = regs[inst[2]], regs[inst[3]]
-        words[inst[1]] = f"((bf {x}).setWidth 32) ||| ((bf {y}).setWidth 32 <<< 16)"
-        regs.pop(inst[1], None)
-    outputs = [f"v{i}" for i in range(n // 2)]
-    require(set(words) == set(outputs), "missing packed BF16 output")
-    ref = tuple(f"(bf v{i+1}) ++ (bf v{i})" for i in range(0, n, 2))
-    return ir, ops, "packed BF16 RNE", (32, ref, tuple(words[r] for r in outputs))
+        n, double = 4, False
+    else:
+        m = re.fullmatch(
+            r"define <(3|4|8|16) x (i16|bfloat)> @\w+\(<\1 x (float|double)> (%\w+)\) \{ (%\w+) = fptrunc <\1 x \3> \4 to <\1 x bfloat> (?:(%\w+) = bitcast <\1 x bfloat> \5 to <\1 x i16> )?ret <\1 x \2> (%\w+) \}",
+            " ".join(ir),
+        )
+        require(
+            m and bool(m[6]) == (m[2] == "i16") and m[7] == (m[6] or m[5]),
+            "unsupported BF16 return",
+        )
+        n, double = int(m[1]), m[3] == "double"
+    lines = clean_return(ops)
+    first = 0
+    if store:
+        require(
+            lines
+            and re.fullmatch(
+                r"global_store_(b64|dwordx2) v\[4:5\], v\[2:3\], off", lines.pop()
+            ),
+            "unsupported BF16 store operands",
+        )
+        first = 2
+    regs = {}
+    for i in range(n):
+        if double:
+            regs[f"v{2*i}"], regs[f"v{2*i+1}"] = ("lo", i), ("hi", i)
+        else:
+            regs[f"v{i}"] = ("raw", i)
+
+    def read(r, kind):
+        tag, lane = regs.get(r, ("", None))
+        require(tag == kind, f"expected {kind} in {r}")
+        return lane
+
+    def pair(r, kind):
+        lo, hi = words(r)
+        i = read(lo, kind + "lo")
+        require(i == read(hi, kind + "hi"), "split F64 input")
+        return i
+
+    def step(line):
+        op, rest = line.split(" ", 1)
+        dst, *src = rest.split(", ")
+        require(
+            re.fullmatch(r"[sv](?:\d+|\[\d+:\d+\])|vcc(?:_lo)?|v\d+\.h", dst),
+            "invalid BF16 destination",
+        )
+        if op == "v_cvt_f32_f64_e32":
+            (x,) = src
+            tag, i = "rounded", pair(x, "")
+        elif op == "v_cvt_f64_f32_e32":
+            (x,) = src
+            i = read(x, "rounded")
+            lo, hi = words(dst)
+            return {lo: ("extlo", i), hi: ("exthi", i)}
+        elif op == "v_cmp_gt_f64_e64":
+            x, y = src
+            require(
+                all(t.startswith("|") and t.endswith("|") for t in src),
+                "expected absolute comparison",
+            )
+            tag, i = "gt", pair(x[1:-1], "")
+            require(pair(y[1:-1], "ext") == i, "wrong comparison")
+        elif op in ("v_cmp_nlg_f64_e32", "v_cmp_nlg_f64_e64"):
+            x, y = src
+            tag, i = "equal", pair(x, "")
+            require(pair(y, "ext") == i, "wrong comparison")
+        elif op in ("v_and_b32_e32", "v_dual_bitop2_b32"):
+            k, x = src
+            if op.startswith("v_dual"):
+                require(x.endswith(" bitop3:0x40"), "expected bitwise AND")
+                x = x.split()[0]
+            require(k == "1", "expected parity mask")
+            tag, i = "parity", read(x, "rounded")
+        elif op in ("v_cmp_ne_u32_e32", "v_cmp_ne_u32_e64", "v_cmp_eq_u32_e64"):
+            k, x = src
+            require(k == ("1" if "_eq_" in op else "0"), "unexpected parity comparison")
+            tag, i = "odd", read(x, "parity")
+        elif op in ("s_or_b32", "s_or_b64"):
+            x, y = src
+            if regs.get(x, ("",))[0] == "equal":
+                x, y = y, x
+            tag, i = "keep", read(x, "odd")
+            require(read(y, "equal") == i, "mismatched correction")
+        elif op in ("v_add_u32_e32", "v_dual_add_nc_u32"):
+            x, y = src
+            tag, i = "adjust", read(x, "rounded")
+            require(read(y, "delta") == i, "mismatched adjustment")
+        elif op in ("s_movk_i32", "s_mov_b32"):
+            (x,) = src
+            require(
+                (op == "s_movk_i32" and x == "0x7fff")
+                or (op == "s_mov_b32" and x in ("0x7060302", "0x5040100")),
+                "unexpected BF16 constant",
+            )
+            tag, i = "constant", x
+        elif op == "v_bfe_u32":
+            x, off, width = src
+            require((off, width) == ("16", "1"), "unexpected rounding bit")
+            tag, i = "bit", read(x, "raw")
+        elif op == "v_add3_u32":
+            x, y, z = src
+            tag, i = "biased", read(y, "raw")
+            require(
+                read(x, "bit") == i and read(z, "constant") == "0x7fff",
+                "wrong rounding bias",
+            )
+        elif op == "v_or_b32_e32":
+            k, x = src
+            require(k == "0x400000", "wrong quiet bit")
+            tag, i = "quiet", read(x, "raw")
+        elif op in ("v_cmp_u_f32_e32", "v_cmp_u_f64_e32"):
+            x, y = src
+            require(x == y and ("f64" in op) == double, "wrong NaN test")
+            tag, i = "nan", pair(x, "") if double else read(x, "raw")
+        elif op in ("v_cndmask_b32_e32", "v_cndmask_b32_e64", "v_dual_cndmask_b32"):
+            if op.startswith("v_dual") and len(src) == 2:
+                src.append("vcc_lo")
+            x, y, c = src
+            if (x, y) == ("-1", "1"):
+                tag, i = "delta", read(c, "gt")
+            elif regs.get(c, ("",))[0] == "keep":
+                tag, i = "raw", read(c, "keep")
+                require(
+                    read(x, "adjust") == read(y, "rounded") == i,
+                    "wrong round-to-odd inputs",
+                )
+            else:
+                tag, i = "soft", read(c, "nan")
+                require(read(x, "biased") == read(y, "quiet") == i, "wrong NaN select")
+        elif op == "v_cvt_pk_bf16_f32":
+            x, y = src
+            tag, i = "packed", (read(x, "raw"), None if y == "s0" else read(y, "raw"))
+        elif op == "v_perm_b32":
+            x, y, k = src
+            if k.startswith("s"):
+                k = read(k, "constant")
+            require(k in ("0x7060302", "0x5040100"), "unsupported permute")
+
+            def lane(r):
+                return read(r, "soft") if k == "0x7060302" else read(r, "packed")[0]
+
+            tag, i = "packed", (lane(y), lane(x))
+        elif op == "v_alignbit_b32":
+            _, x, k = src
+            require(k == "16", "unexpected alignment")
+            tag, i = "packed", (read(x, "soft"), None)
+        elif op == "v_mov_b32_e32":
+            (x,) = src
+            tag, i = "packed", read(x, "packed")
+        elif op == "v_mov_b16_e32":
+            (x,) = src
+            require(dst.endswith(".h") and x.endswith(".l"), "unexpected half move")
+            dst = dst[:-2]
+            tag, i = "packed", (read(dst, "packed")[0], read(x[:-2], "packed")[0])
+        else:
+            raise ValueError("unsupported BF16 operation " + op)
+        return {dst: (tag, i)}
+
+    for line in lines:
+        writes = {}
+        for inst in line.split(" :: "):
+            out = step(inst)
+            require(not out.keys() & writes.keys(), "overlapping dual writes")
+            writes.update(out)
+        require(
+            not store or not {"v4", "v5"} & writes.keys(), "overwritten store address"
+        )
+
+        # A write to either half invalidates the previous pair and vice versa.
+        def aliases(r):
+            if r == "vcc":
+                return {"vcc_lo", "vcc_hi"}
+            return set(words(r)) if "[" in r else {r}
+
+        changed = set()
+        for r in writes:
+            require(not changed & aliases(r), "overlapping dual destinations")
+            changed.update(aliases(r))
+        for r in list(regs):
+            if aliases(r) & changed:
+                del regs[r]
+        regs.update(writes)
+    lanes = [x for j in range((n + 1) // 2) for x in read(f"v{first+j}", "packed")][:n]
+    require(None not in lanes, "missing BF16 lane")
+    ref = tuple(f"(bf v{i+1}) ++ (bf v{i})" for i in range(0, n - 1, 2))
+    actual = tuple(
+        f"(bf v{x}).setWidth 32 ||| ((bf v{y}).setWidth 32 <<< 16)"
+        for x, y in zip(lanes[::2], lanes[1::2])
+    )
+    if n % 2:
+        ref += (f"(bf v{n-1}).setWidth 32",)
+        actual += (f"(bf v{lanes[-1]}).setWidth 32",)
+    return (
+        ir,
+        ops,
+        "BF16 lane routing given shared conversion results",
+        (32, ref, actual),
+    )
 
 
 def pack_load(prefix, a, suffix):
@@ -941,6 +1286,262 @@ def d16_load(a, b, suffix):
     return a, b, dst, (32, "0#16 ++ (v0.setWidth 16)", "(v0.setWidth 16).setWidth 32")
 
 
+def register_words(token):
+    if re.fullmatch(REG, token):
+        return [token]
+    m = re.fullmatch(r"([sv])\[(\d+):(\d+)\]", token)
+    require(m and int(m[2]) <= int(m[3]) < 256, "unresolved register range")
+    return [m[1] + str(i) for i in range(int(m[2]), int(m[3]) + 1)]
+
+
+def explicit_inputs(lines):
+    # Read before write, including both lanes of a simultaneous register use.
+    inputs, defined = set(), set()
+    for line in lines:
+        require(not re.search(r"\{\{|\[\[|::", line), "unresolved suffix")
+        op, _, args = line.partition(" ")
+        dst, _, src = args.partition(", ")
+        writes = set()
+        if op.startswith("v_") and not op.startswith("v_cmp"):
+            writes.update(register_words(dst))
+        else:
+            src = args
+        for token in re.findall(r"\b[vs](?:\d+|\[\d+:\d+\])", src):
+            inputs.update(set(register_words(token)) - defined)
+        defined.update(writes)
+    return inputs
+
+
+def load_results(prefix, a, b, tail):
+    # Match completed reads by the entire address expression and width. Each
+    # one supplies an independent word, even when the schedule changes.
+    reads = {}
+    while prefix and prefix[-1].startswith(
+        ("s_clause ", "s_mov_b32 ", "v_mov_b32_e32 ")
+    ):
+        line = prefix.pop()
+        a, b = [line] + a, [line] + b
+
+    require(not re.search(r"\bttmp", " ".join(a + b)), "reserved load variable")
+
+    def evaluate(lines):
+        regs, stores, seen = {}, {}, set()
+
+        def get(x):
+            return regs.get(x, value(x))
+
+        for line in lines:
+            if line.startswith(
+                ("s_waitcnt ", "s_wait_loadcnt ", "s_clause ", "s_nop ")
+            ):
+                continue
+            if " :: " in line:
+                require(
+                    re.fullmatch(
+                        r"v_dual_mov_b32 v\d+, 0 :: v_dual_and_b32 v\d+, 0x3ff, v\d+",
+                        line,
+                    ),
+                    "unsupported load pair",
+                )
+                left, right = line.split(" :: ")
+                dst = left.split()[1][:-1]
+                _, out, _, src = right.split()
+                require(dst != out[:-1], "overlapping dual writes")
+                regs.update({dst: "0x0", out[:-1]: f"({get(src)} &&& 0x3ff)"})
+                continue
+            op, _, args = line.partition(" ")
+            dst, sep, src = args.partition(", ")
+            require(
+                sep and re.fullmatch(r"[vs](?:\d+|\[\d+:\d+\])", dst),
+                "expected register",
+            )
+            load = re.fullmatch(
+                r"(buffer_load|global_load|ds_read)_(u16|ushort|short_d16|d16_b16|u8|ubyte|dword|b32)",
+                op,
+            )
+            if load:
+                addr, _, rest = src.partition(" ")
+                addr = addr.rstrip(",")
+                require(
+                    re.fullmatch(r"v\d+", addr) and re.fullmatch(r"v\d+", dst),
+                    "untracked address",
+                )
+                require(
+                    re.fullmatch(
+                        r"(?:s\[\d+:\d+\](?:, 0 offen)?(?: offset:\d+)?|offset:\d+|)",
+                        rest,
+                    )
+                    and not any(
+                        s in regs
+                        for s in re.findall(r"s\[\d+:\d+\]", rest)
+                        for s in register_words(s)
+                    ),
+                    "untracked descriptor",
+                )
+                width = (
+                    8
+                    if load[2] in ("u8", "ubyte")
+                    else 32 if load[2] in ("dword", "b32") else 16
+                )
+                key = load[1], width, get(addr), rest
+                require(key not in seen, "duplicate read")
+                seen.add(key)
+                x = reads.setdefault(key, f"ttmp{len(reads)}")
+                if "d16" in op:
+                    require(get(dst) == "0x0", "D16 high bits not zero")
+                    result = f"(0#16 ++ ({x}.setWidth 16))"
+                else:
+                    result = f"(({x}.setWidth {width}).setWidth 32)"
+            elif op.startswith("global_store_"):
+                data, sep, rest = src.partition(", ")
+                data_words = register_words(data)
+                count = {
+                    "global_store_b96": 3,
+                    "global_store_b128": 4,
+                    "global_store_dwordx3": 3,
+                    "global_store_dwordx4": 4,
+                    "global_store_dword": 1,
+                    "global_store_short": 1,
+                }
+                require(
+                    re.fullmatch(r"s\[\d+:\d+\](?: offset:\d+)?", rest)
+                    and not set(words(rest.split()[0])) & regs.keys(),
+                    "untracked store base",
+                )
+                key = op, get(dst), rest
+                require(
+                    sep and count.get(op) == len(data_words) and key not in stores,
+                    "invalid store",
+                )
+                stores[key] = tuple(get(w) for w in data_words)
+                continue
+            elif op in ("s_mov_b32", "s_movk_i32", "s_mov_b64", "v_mov_b32_e32"):
+                if op == "s_mov_b64":
+                    require(src == "0", "unsupported pair copy")
+                    regs.update(dict.fromkeys(words(dst), "0x0"))
+                    continue
+                if op == "s_movk_i32":
+                    require(src == "0x7fff", "unsupported movk constant")
+                result = get(src)
+            elif op == "v_or_b32_sdwa":
+                m = re.fullmatch(
+                    r"(v\d+), (v\d+) dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:DWORD src1_sel:WORD_0",
+                    src,
+                )
+                require(m, "unsupported low half selection")
+                result = f"({get(m[1])} ||| ({get(m[2])} &&& 65535#32))"
+            elif op == "v_xor_b32_sdwa":
+                m = re.fullmatch(
+                    r"(v\d+), (s\d+) dst_sel:WORD_1 dst_unused:UNUSED_PAD src0_sel:DWORD src1_sel:DWORD",
+                    src,
+                )
+                require(m, "unsupported high half selection")
+                result = f"(({get(m[1])} ^^^ {get(m[2])}) <<< 16)"
+            elif op == "v_lshl_or_b32":
+                x, k, y = src.split(", ")
+                require(k == "16", "expected half-word shift")
+                result = f"(({get(x)} <<< 16) ||| {get(y)})"
+            elif op in ("v_lshlrev_b32_e32", "v_and_b32_e32", "v_xor_b32_e32"):
+                x, y = src.split(", ")
+                if op == "v_lshlrev_b32_e32":
+                    require(x in ("16", "3"), "unexpected shift")
+                    result = f"({get(y)} <<< {x})"
+                else:
+                    operator = "&&&" if "and" in op else "^^^"
+                    result = f"({get(y)} {operator} {get(x)})"
+            elif op in ("v_pk_max_f16", "v_pk_max_i16"):
+                x, y = src.split(", ")
+                result = f"(pkMax{op[-3]} {get(x)} {get(y)})"
+            elif op.startswith("v_cvt_f32_ubyte"):
+                m = re.fullmatch(r"v_cvt_f32_ubyte([01])_(e32|sdwa)", op)
+                reg, _, mod = src.partition(" ")
+                require(
+                    m
+                    and mod
+                    == (
+                        ""
+                        if m[2] == "e32"
+                        else "dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0"
+                    ),
+                    "unsupported byte selection",
+                )
+                result = f"(cvtByte (({get(reg)} >>> {8*int(m[1])}).setWidth 8))"
+            else:
+                raise ValueError("unsupported load data flow " + op)
+            require(re.fullmatch(REG, dst), "invalid load result")
+            regs[dst] = result
+        return regs, stores, seen
+
+    x, sa, ra = evaluate(a)
+    y, sb, rb = evaluate(b)
+    require(
+        ra and ra == rb and sa.keys() == sb.keys(), "different load or store addresses"
+    )
+    live = sorted(explicit_inputs(tail) & (x.keys() | y.keys()))
+
+    def results(regs, stores):
+        return tuple(regs.get(w, w) for w in live) + tuple(
+            w for key in sorted(stores) for w in stores[key]
+        )
+
+    left, right = results(x, sa), results(y, sb)
+    require(left, "no explicit consumer of load")
+    return a, b, ", ".join(live + list(map(str, sorted(sa)))), (32, left, right)
+
+
+def flat_half(a, b):
+    if a[0].startswith("v_mov_b32_e32 "):
+        m = re.fullmatch(r"v_mov_b32_e32 (v\d+), 0", a[0])
+        require(
+            m
+            and a[1:-1] == b[:-1]
+            and not re.search(rf"\b{m[1]}\b|v\[", " ".join(b[:-1])),
+            "untracked D16 temporary",
+        )
+        old = re.fullmatch(
+            r"flat_load_(short_d16|d16_b16) (v\d+), (v\[\d+:\d+\](?: offset:-?\d+)?)",
+            a[-1],
+        )
+        require(
+            old and old[2] == m[1] and m[1] not in words(old[3].split()[0]),
+            "unmatched flat D16",
+        )
+        op = "ushort" if old[1] == "short_d16" else "u16"
+        require(b[-1] == f"flat_load_{op} {m[1]}, {old[3]}", "different flat load")
+        return (
+            a,
+            b,
+            m[1],
+            (32, "0#16 ++ (v0.setWidth 16)", "(v0.setWidth 16).setWidth 32"),
+        )
+    require(
+        len(a) == 4 and len(b) == 3 and a[2] == b[2] == "s_wait_loadcnt_dscnt 0x0",
+        "unmatched flat wait",
+    )
+
+    def address(ops):
+        m = re.fullmatch(
+            r"v_add_nc_u64_e32 (v\[\d+:\d+\]), (s\[\d+:\d+\], v\[\d+:\d+\])", ops[0]
+        )
+        require(
+            m
+            and re.fullmatch(
+                r"flat_load_u16 v0, " + re.escape(m[1]) + r"(?: offset:-?\d+)?", ops[1]
+            ),
+            "unmatched flat address",
+        )
+        words(m[1])
+        return m[2], ops[1].split(m[1])[1]
+
+    require(
+        address(a) == address(b)
+        and a[-1] in ("v_and_b32_e32 v0, 0xffff, v0", "v_cvt_u32_u16_e32 v0, v0.l"),
+        "different flat operands",
+    )
+    lo = "((v0.setWidth 16).setWidth 32)"
+    return a, b, "v0", (32, lo + " &&& 65535#32", lo)
+
+
 def changed(a, b):
     return compare_slices(a, b)[1]
 
@@ -959,6 +1560,19 @@ def compare_slices(a, b):
     while a and b and a[-1] == b[-1]:
         suffix.append(a.pop())
         b.pop()
+    if (
+        prefix
+        and prefix[-1] == "s_mov_b32 s0, 0xffff0000"
+        and any(x.startswith("v_pk_fma_f32 ") for x in a)
+    ):
+        return "fma_inputs", packed_fma_inputs(prefix[-1:] + a, prefix[-1:] + b)
+    if (
+        len(a) >= 2
+        and a[1].endswith((", exec", ", exec_lo"))
+        and a[0].startswith("s_mov_")
+        and b
+    ):
+        return "liveness", exec_copy(a, b, suffix[::-1])
     if len(a) == len(b) == 1:
         field = re.fullmatch(r"s_bfe_u32 (s\d+), (s\d+), 0x10000", a[0])
         if field and b[0] == f"s_and_b32 {field[1]}, {field[2]}, 1":
@@ -973,9 +1587,46 @@ def compare_slices(a, b):
                     tuple(f"(andB {x} 1).{i}" for i in (1, 2)),
                 ),
             )
+    if (
+        a
+        and b
+        and any(
+            x.startswith(
+                (
+                    "buffer_load_ushort ",
+                    "global_load_ubyte ",
+                    "global_load_u8 ",
+                    "global_load_dword ",
+                    "ds_read_u16 ",
+                )
+            )
+            for x in a
+        )
+        and len(a) > 4
+    ):
+        return "dataflow", load_results(prefix, a, b, suffix[::-1])
+    if a and b and any(x.startswith("flat_load_") for x in a):
+        return "load", flat_half(a, b)
+    if (
+        not b
+        and a == ["v_and_b32_e32 v0, 0xffff, v0"]
+        and prefix[-2:] == ["ds_read_u16 v0, v0", "s_waitcnt lgkmcnt(0)"]
+    ):
+        lo = "((v0.setWidth 16).setWidth 32)"
+        return "load", (
+            prefix[-2:] + a,
+            prefix[-2:],
+            "v0",
+            (32, lo + " &&& 65535#32", lo),
+        )
     if a and a[0] == "s_waitcnt vmcnt(1)" and not b:
         return "load", pack_load(prefix, a, suffix)
-    if len(a) == 4 and len(b) == 2 and "_d16" in a[1]:
+    if len(a) in (4, 5) and len(b) == 2 and "_d16" in a[1]:
+        # GFX11 also drops the dependency wait after the removed move.
+        require(
+            len(a) == 4 or a[4] == "s_waitcnt_depctr depctr_va_vdst(0)",
+            "unexpected D16 suffix",
+        )
         return "load", d16_load(a, b, suffix)
     if a and a[0].startswith("s_setreg_imm32_b32 "):
         return "mode", mode_change(prefix, a, b)
@@ -1009,6 +1660,34 @@ def compare_slices(a, b):
         not scratch.intersection(re.findall(REG, " ".join(suffix))),
         "additional register use after slice",
     )
+    # A common mask can be an input on just one side. Walk back only
+    # through single-destination operations that preserve both operands.
+    inputs = [set(re.findall(REG, side)) for side in (lhs, rhs)]
+    written = set()
+    for i in reversed(range(len(prefix))):
+        line = prefix[i]
+        m = re.fullmatch(
+            r"v_(?:and_b32|ffbh_u32|sub_u32|lshlrev_b32)_e(?:32|64) (v\d+), (.+)", line
+        )
+        if not m:
+            break
+        reg = m[1]
+        if (
+            reg in inputs[0] ^ inputs[1]
+            and reg not in written
+            and line.startswith("v_and_")
+        ):
+            args = set(re.findall(REG, m[2]))
+            if (
+                args
+                and not args.intersection(written | {reg})
+                and args <= (inputs[0] | inputs[1])
+            ):
+                definition = instruction(line, {})[reg]
+                lhs, rhs = (re.sub(rf"\b{reg}\b", definition, x) for x in (lhs, rhs))
+                a, b = prefix[i:] + a, prefix[i:] + b
+                break
+        written.add(reg)
     return "changed", (a, b, out, (32, lhs, rhs))
 
 
@@ -1021,6 +1700,14 @@ def outputs(lines, bank, count):
     dst = tuple(f"{bank}{i}" for i in range(count))
     require(all(r in regs for r in dst), "missing output register")
     return tuple(regs[r] for r in dst)
+
+
+def wide_change(a, b):
+    a, b = arithmetic(a), arithmetic(b)
+    require(a and b, "missing wide sequence")
+    bank = a[0][0]
+    require(bank in ("v", "s") and b[0][0] == bank, "mismatched wide results")
+    return a, b, f"{bank}[0:2]", (32, outputs(a, bank, 3), outputs(b, bank, 3))
 
 
 def bfe(sign, bits, data, offset, width, scalar):
@@ -1060,7 +1747,7 @@ def ir_result(ir):
     values = {}
     counts = {"s": 0, "v": 0}
     for arg in header[3].split(", "):
-        m = re.fullmatch(r"(i(?:16|32|64)) (inreg )?(%[\w.]+)", arg)
+        m = re.fullmatch(r"(i(?:16|32|64)|<2 x i16>) (inreg )?(%[\w.]+)", arg)
         require(m and m[3] not in values, "unsupported argument")
         bank = "s" if m[2] else "v"
         count = 2 if m[1] == "i64" else 1
@@ -1083,7 +1770,9 @@ def ir_result(ir):
             sep and re.fullmatch(r"%[\w.]+", dst) and dst not in values,
             "unsupported IR statement",
         )
-        binary = re.fullmatch(r"(and|or|xor|add) (i(?:16|32|64)) (\S+), (\S+)", rhs)
+        binary = re.fullmatch(
+            r"(and|or|xor|add) (i(?:16|32|64)|<2 x i16>) (\S+), (\S+)", rhs
+        )
         shift = re.fullmatch(r"(shl|ashr) i(8|16|32) (\S+), (\d+)", rhs)
         cast = re.fullmatch(r"(trunc|sext) i(8|16|32) (\S+) to i(8|16|32)", rhs)
         field = re.fullmatch(
@@ -1092,6 +1781,17 @@ def ir_result(ir):
         )
         mul = re.fullmatch(
             r"call i32 @llvm\.amdgcn\.mulhi\.([ui])24\(i32 (\S+), i32 (\S+)\)", rhs
+        )
+        minimum = re.fullmatch(
+            r"call i16 @llvm\.smin\.i16\(i16 (\S+), i16 (\S+)\)", rhs
+        )
+        bitcast = re.fullmatch(
+            r"bitcast (?:i16|i32|i64|<2 x i16>|<2 x i32>) (\S+) to (?:half|float|<2 x float>)",
+            rhs,
+        )
+        insert = re.fullmatch(
+            r"(?:insertelement <2 x i32>|insertvalue \{ half, half \}) (\S+), (?:i32|half) (\S+), (?:i32 )?([01])",
+            rhs,
         )
         if binary:
             op = {"and": "&&&", "or": "|||", "xor": "^^^", "add": "+"}[binary[1]]
@@ -1110,6 +1810,9 @@ def ir_result(ir):
         elif cast:
             op = "setWidth" if cast[1] == "trunc" else "signExtend"
             result = (f"({word(cast[3])}.{op} {cast[4]})",)
+        elif minimum:
+            x, y = word(minimum[1]), word(minimum[2])
+            result = (f"(if {x}.slt {y} then {x} else {y})",)
         elif field:
             xs = read(field[3])
             require(len(xs) == int(field[1]) // 32, "unsupported BFE input width")
@@ -1127,6 +1830,12 @@ def ir_result(ir):
             result = (
                 f"(integerMulLane 24 {signed} true false {word(mul[2])} {word(mul[3])})",
             )
+        elif bitcast:
+            result = read(bitcast[1])
+        elif insert:
+            prev = () if insert[1] == "poison" else read(insert[1])
+            require(len(prev) == int(insert[3]), "unsupported element order")
+            result = prev + (word(insert[2]),)
         else:
             raise ValueError("unsupported IR operation " + rhs.split()[0])
         require(sum(map(len, result)) < 4096, "expression too large")
@@ -1135,7 +1844,8 @@ def ir_result(ir):
     require(ret and ret[1] in values, "unsupported return")
     result = values[ret[1]]
     require(
-        len(result) == (2 if header[2] == "i64" else 1),
+        len(result)
+        == (2 if header[2] in ("i64", "<2 x float>", "{ half, half }") else 1),
         "unexpected return width",
     )
     return "s" if scalar else "v", result
@@ -1501,13 +2211,26 @@ def buffer_offsets(ir, ops):
 
 def added(body, b):
     body = "\n".join(line.partition(";")[0] for line in body.splitlines())
-    if re.search(r"call i(?:32|64) @llvm\.amdgcn\.(?:[su]bfe\.|mulhi\.)", body):
+    if "v_bitop3_b16 " not in "\n".join(b) or " = xor i16 " not in body:
         ir = [line.strip() for line in body.splitlines() if line.strip()]
         if ir[0].startswith("define amdgpu_kernel "):
             return kernel_field(ir, b)
         bank, ref = ir_result(ir)
         ops = arithmetic(b)
+        if ops[:4] == [
+            "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1",
+            "s_mov_b64 s[64:65], 0",
+            "v_nop",
+            "global_prefetch_b8 v0, s[64:65] scope:SCOPE_SE",
+        ]:
+            ops = ops[4:]
         actual = outputs(ops, bank, len(ref))
+        if " half " in ir[0]:
+            ref, actual = (
+                tuple(f"(({e} : BitVec 32).setWidth 16)" for e in es)
+                for es in (ref, actual)
+            )
+            return ir, ops, bank + "0", (16, ref, actual)
         dst = bank + "0" if len(ref) == 1 else bank + "[0:1]"
         return ir, ops, dst, (32, ref, actual)
     ir = [s.strip() for s in body.splitlines() if " = xor i16 " in s]
@@ -1552,17 +2275,31 @@ def theorem(name, pair):
     if isinstance(lhs, str):
         lhs, rhs = (lhs,), (rhs,)
     require(len(lhs) == len(rhs) and lhs, "mismatched result words")
+    binder_width = 32 if width == 16 and ".setWidth 16)" in lhs[0] else width
     vs = sorted(set(re.findall(rf"\b{REG}\b", " ".join(lhs + rhs))))
-    binder = f"({' '.join(vs)} : BitVec {width})" if vs else ""
+    binder = f"({' '.join(vs)} : BitVec {binder_width})" if vs else ""
+    if assumptions == ["wave"]:
+        binder += " (lanes : List Bool)"
+        if len(lhs) > 1:
+            binder += " (lane : Nat)"
+    elif assumptions and assumptions[0] == "mir" and len(assumptions) > 1:
+        binder += f" (_inRange : v1.toNat + {assumptions[1]} ≤ {width})"
     if width == "Exact":
         binder = "(v0 v1 v2 : Exact)"
     elif width == "Nat":
         binder = "(s4 : BitVec 32)" + "".join(
             f" (nuw{i} : {h})" for i, h in enumerate(assumptions[0])
         )
+    for fn, signature in (
+        ("cvtByte", "BitVec 8 → BitVec 32"),
+        ("pkMaxf", "BitVec 32 → BitVec 32 → BitVec 32"),
+        ("pkMaxi", "BitVec 32 → BitVec 32 → BitVec 32"),
+    ):
+        if fn in " ".join(lhs + rhs):
+            binder += f" ({fn} : {signature})"
     ty = width if isinstance(width, str) else f"BitVec {width}"
     goals = [f"({a} : {ty}) = {b}" for a, b in zip(lhs, rhs)]
-    proofs = [word_proof(width, a, b) for a, b in zip(lhs, rhs)]
+    proofs = [word_proof(width, a, b, assumptions == ["mir"]) for a, b in zip(lhs, rhs)]
     statement = " ∧\n    ".join(goals)
     proof = (
         proofs[0]
@@ -1575,7 +2312,47 @@ def theorem(name, pair):
     return f"\ntheorem {name} {binder} :\n    {statement} := by\n{proof}\n#print axioms {name}\n"
 
 
-def word_proof(width, lhs, rhs):
+def word_proof(width, lhs, rhs, mir=False):
+    if lhs == rhs:
+        return "  rfl"
+    if lhs.startswith("waveAdd "):
+        return "  exact waveSub _ _"
+    if mir:
+        hints = []
+        for n, bits in sorted(set(re.findall(r"(\d+)#(\d+)", lhs + rhs))):
+            length = int(n).bit_length()
+            if int(n) == (1 << length) - 1:
+                hints.append(
+                    f"show {n}#{bits} = (BitVec.allOnes {length}).setWidth {bits} by rfl"
+                )
+        hints.extend(
+            [
+                "BitVec.getLsbD_setWidth",
+                "BitVec.getLsbD_allOnes",
+                "BitVec.getLsbD_and",
+                "BitVec.getLsbD_ushiftRight",
+            ]
+        )
+        return f"""  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [{", ".join(hints)}]
+  all_goals grind"""
+    if "bfeU " in lhs and "0x1f0000" in lhs and "0x7fffffff" in rhs:
+        return """  have low (x : BitVec 32) : (bfeU x 0x1f0000).1 = x &&& 0x7fffffff := by
+    simp [bfeU, withScc, RjArith.Scalar.extract]
+  rw [low]"""
+    if "ttmp" in lhs + rhs and (".setWidth 16" in lhs + rhs):
+        return """  have mask (x : BitVec 16) : x.setWidth 32 &&& 65535#32 = x.setWidth 32 := by
+    apply BitVec.toNat_inj.mp
+    rw [BitVec.toNat_and, show (65535#32).toNat = 2^16-1 by rfl,
+      Nat.and_two_pow_sub_one_eq_mod, BitVec.toNat_setWidth]
+    have := x.isLt
+    omega
+  have zero (x : BitVec 16) : 0#16 ++ x = x.setWidth 32 := by
+    apply BitVec.toNat_inj.mp
+    simp
+    all_goals omega
+  simp only [mask, zero]"""
     if width == "Nat":
         return "  omega"
     if "(bf " in lhs:
@@ -1645,17 +2422,17 @@ def word_proof(width, lhs, rhs):
     BitVec.getLsbD_setWidth, BitVec.getLsbD_extractLsb', BitVec.getLsbD_append,
     BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ushiftRight, hi]
   all_goals grind"""
-    proof = """  try simp only [bitfieldLane, shiftLane32, shiftLane64, ashr, lshr, lshl, shiftCount, bitset1, sextI32I16, signExtendWord, bfeI, bfeU, withScc, RjArith.Scalar.extract,
+    proof = """  try simp only [bitfieldLane, shiftLane32, shiftLane64, ashr, lshr, lshl, shiftCount, bitset1, sextI32I16, signExtendWord, minI32, bfeI, bfeU, withScc, RjArith.Scalar.extract,
     truthTable, truthTableWords, tableWords, Vector.getElem_ofFn]
   all_goals try simp [BitVec.and_or_distrib_right, BitVec.ushiftRight_or_distrib]
   all_goals first | ac_rfl | bv_decide"""
     proof = """  first
   | rfl
-  | solve | simp only [width8, width13, width4, scalar15, vector15,
-      sbfeMask]
+  | solve | simp only [minExt, width8, width13, width4, scalar15, vector15,
+      sbfeMask, signedHigh, unsignedHigh]
   | solve | simp [bitfieldLane,BitVec.and_assoc]
   | """ + proof.strip().replace("\n", "\n  ")
-    if "truthTable " in lhs + rhs and 0 < len(vs) <= 4:
+    if ("truthTable " in lhs + rhs or ".insert " in lhs + rhs) and 0 < len(vs) <= 4:
         fallback = proof.strip().replace("\n", "\n  ")
         # Generalize data constants only. The BITOP3 table is an 8-bit operand.
         constants = sorted(
@@ -1664,7 +2441,13 @@ def word_proof(width, lhs, rhs):
         generalize = ""
         if width == 32:
             for c in constants:
-                if re.search(rf"{c}(?![0-9a-f)])", lhs + " " + rhs) and len(vs) < 4:
+                if (
+                    re.search(
+                        rf"{c}(?![0-9a-f])",
+                        re.sub(r" 0x[0-9a-f]+\)", ")", lhs + " " + rhs),
+                    )
+                    and len(vs) < 4
+                ):
                     k = f"k{len(vs)}"
                     generalize += f"generalize ({c} : BitVec 32) = {k}\n    "
                     vs.append(k)
@@ -1748,7 +2531,118 @@ def check(model, source, log_path):
     return passed
 
 
+def atomic_cases(text):
+    # Accept the single elected update and, when present, its broadcast
+    # and exclusive-prefix adjustment. Validate the full checked use chain.
+    runs = re.findall(r"^; RUN: (.*)$", text, re.M)
+    require(
+        len(runs) == 1
+        and re.fullmatch(
+            r"opt -S -mtriple=[\w.-]+ -passes=amdgpu-atomic-optimizer %s \| FileCheck %s",
+            runs[0],
+        ),
+        "unsupported atomic RUN",
+    )
+    blocks = re.findall(r"^define [^\n]+\n.*?^}", text, re.M | re.S)
+    require(
+        blocks
+        and len(blocks)
+        == len(re.findall(r"^define\s", text, re.M))
+        == text.count("CHECK-LABEL:"),
+        "unmatched atomic function",
+    )
+    line = text[: text.index("; RUN:")].count("\n") + 1
+    for block in blocks:
+        ir = [
+            row.strip()
+            for row in block.splitlines()
+            if row.strip() and not row.startswith(";")
+        ]
+        m = re.fullmatch(
+            r"define amdgpu_kernel void @(\w+)\(ptr addrspace\(([13])\) %ptr(, ptr addrspace\(1\) %out)?\) \{",
+            ir[0],
+        )
+        require(m, "unsupported atomic signature")
+        name, space, out = m.groups()
+        try:
+            op = re.fullmatch(
+                r"%old = atomicrmw add ptr addrspace\("
+                + space
+                + r'\) %ptr, i(32|64) -1 syncscope\("agent"\) monotonic',
+                ir[1],
+            )
+            require(op, "expected atomic add -1")
+            bits = int(op[1])
+            store = ["store i32 %old, ptr addrspace(1) %out"] if out else []
+            require(
+                (not out or bits == 32) and ir[2:] == store + ["ret void", "}"],
+                "untracked atomic result",
+            )
+            checks = [
+                " ".join(row.split())
+                for row in block.splitlines()
+                if row.startswith(";") and row.strip() != ";"
+            ]
+            pointer = f"ptr addrspace({space}) [[PTR:%.*]]"
+            if out:
+                pointer += ", ptr addrspace(1) [[OUT:%.*]]"
+            expected = [
+                f"; CHECK-LABEL: define amdgpu_kernel void @{name}(",
+                "; CHECK-SAME: " + pointer + ") {",
+                "; CHECK-NEXT: [[TMP1:%.*]] = call i32 @llvm.amdgcn.ballot.i32(i1 true)",
+                "; CHECK-NEXT: [[TMP2:%.*]] = call i32 @llvm.amdgcn.mbcnt.lo(i32 [[TMP1]], i32 0)",
+                f"; CHECK-NEXT: [[TMP3:%.*]] = call i{bits} @llvm.amdgcn.wave.reduce.add.i{bits}(i{bits} 1, i32 1)",
+                "; CHECK-NEXT: [[TMP4:%.*]] = icmp eq i32 [[TMP2]], 0",
+                "; CHECK-NEXT: br i1 [[TMP4]], label %[[BB5:.*]], label %[[BB7:.*]]",
+                "; CHECK: [[BB5]]:",
+                f'; CHECK-NEXT: [[TMP6:%.*]] = atomicrmw sub ptr addrspace({space}) [[PTR]], i{bits} [[TMP3]] syncscope("agent") monotonic, align {bits//8}',
+                "; CHECK-NEXT: br label %[[BB7]]",
+                "; CHECK: [[BB7]]:",
+            ]
+            masks = ["lanes"]
+            if out:
+                expected.extend(
+                    [
+                        "; CHECK-NEXT: [[TMP8:%.*]] = phi i32 [ poison, [[TMP0:%.*]] ], [ [[TMP6]], %[[BB5]] ]",
+                        "; CHECK-NEXT: [[TMP9:%.*]] = call i32 @llvm.amdgcn.readfirstlane.i32(i32 [[TMP8]])",
+                        "; CHECK-NEXT: [[TMP10:%.*]] = sub i32 [[TMP9]], [[TMP2]]",
+                        "; CHECK-NEXT: store i32 [[TMP10]], ptr addrspace(1) [[OUT]], align 4",
+                    ]
+                )
+                masks.append("(lanes.take lane)")
+            require(
+                checks == expected + ["; CHECK-NEXT: ret void"],
+                "unmatched wave reduction, election or return",
+            )
+            lhs = tuple(f"waveAdd v0 {mask}" for mask in masks)
+            rhs = tuple(
+                f"v0 - BitVec.ofNat {bits} ({mask}.count true)" for mask in masks
+            )
+        except ValueError as e:
+            yield name, line, "wave", None, str(e)
+        else:
+            yield name, line, "wave", (
+                ir,
+                checks,
+                "serialized update and active prefixes",
+                (bits, lhs, rhs, "wave"),
+            ), ""
+
+
 def cases(before, after):
+    if not before and "-passes=amdgpu-atomic-optimizer " in after:
+        yield from atomic_cases(after)
+        return
+    # Exclude unchanged negative diagnostic runs, which emit no assembly.
+    negative = (
+        r"^; (?:RUN: not llc .*?-filetype=null .*?-check-prefix=ERR .*|ERR: error: .*)$"
+    )
+    if (
+        before
+        and re.findall(negative, before, re.M) == re.findall(negative, after, re.M)
+        and not re.search(r"^; RUN: llc .*?prefix(?:es)?=.*ERR", after, re.M)
+    ):
+        before, after = [re.sub(negative, "", t, flags=re.M) for t in (before, after)]
     runs, blocks = parse(after)
     prev, old = parse(before) if before else (runs, {})
     # Preserve every original llc invocation. Match added RUN lines to
@@ -1810,11 +2704,7 @@ def cases(before, after):
                 ):
                     kind = "offset"
                     result = buffer_offsets(ir, b)
-                elif (
-                    kind == "added"
-                    and " = fptrunc " in body
-                    and any(x.startswith("v_cvt_pk_bf16_f32 ") for x in b)
-                ):
+                elif kind == "added" and " = fptrunc " in body and " x bfloat>" in body:
                     kind = "bf16"
                     result = packed_bfloat(ir, b)
                 elif kind == "added" and "insertelement <2 x bfloat>" in body:
@@ -1832,12 +2722,330 @@ def cases(before, after):
                     require(kind == "field", "expected single BFE replacement")
                 elif kind != "changed":
                     result = added(body, b)
+                elif re.search(r"^define (?:amdgpu_ps )?i65 ", body, re.M):
+                    result = wide_change(a, b)
                 else:
                     kind, result = compare_slices(a, b)
             except ValueError as e:
                 yield fn, line, kind, None, str(e)
             else:
                 yield fn, line, kind, result, ""
+
+
+def mir_operations(lines):
+    # Number virtual registers in definition order. Never guess a missing use.
+    names = {}
+
+    def resolve(m):
+        key = m[1]
+        if m[2]:
+            require(key not in names, "duplicate MIR definition")
+            names[key] = f"%{len(names)}"
+        require(key in names, "undefined MIR operand")
+        return names[key]
+
+    return [
+        re.sub(r"\[\[(\w+)(:%\[0-9\]\+)?\]\]", resolve, x)
+        for x in lines
+        if not x.startswith(("bb.", "successors:", "liveins:")) and x != "{{ $}}"
+    ]
+
+
+def mir_field(src, dst):
+    # Generic BFX has a nonempty in-bounds field, with no modulo reduction.
+    ret = re.fullmatch(
+        r"(\$[vs]gpr\d+(?:_[vs]gpr\d+)?) = COPY (%\d+)\(i(32|64)\)", src[-1]
+    )
+    require(ret, "missing field result")
+    reg, bits = ret[1], int(ret[3])
+    require(reg.count("gpr") == bits // 32, "wrong register width")
+
+    def output(ops):
+        dynamic_width = None
+        end = re.fullmatch(re.escape(reg) + rf" = COPY (%\d+)\(i{bits}\)", ops[-1])
+        require(end, "changed field destination")
+        regs = {}
+        for op in ops[:-1]:
+            m = re.fullmatch(r"(%\d+):_\(i(32|64)\) = (.+)", op)
+            require(m and m[1] not in regs, "invalid field definition")
+            inst = m[3]
+            c = re.fullmatch(r"G_CONSTANT i32 (-?\d+)", inst)
+            mask = re.fullmatch(r"G_AND (%\d+), (%\d+)", inst)
+            field = re.fullmatch(r"G_([SU])BFX (%\d+), (%\d+)\(i32\), (%\d+)", inst)
+            if c:
+                require(m[2] == "32", "wrong constant width")
+                regs[m[1]] = int(c[1])
+                continue
+            require(int(m[2]) == bits, "wrong field width")
+            if inst == "COPY " + reg:
+                value = "v0"
+            elif bits == 32 and reg == "$vgpr0" and inst == "COPY $vgpr1":
+                value = "v1"
+            elif mask or field:
+                x, k, *rest = [
+                    regs.get(r) for r in (mask.groups() if mask else field.groups()[1:])
+                ]
+                require(
+                    isinstance(x, str)
+                    and (isinstance(k, int) or (field and k == "v1")),
+                    "unknown field input",
+                )
+                if field:
+                    n = rest[0]
+                    require(isinstance(n, int), "dynamic field width")
+                    if k == "v1":
+                        require(
+                            dynamic_width is None and 0 < n <= bits,
+                            "unsupported dynamic field",
+                        )
+                        dynamic_width = n
+                        k = "v1.toNat"
+                    else:
+                        require(
+                            0 <= k < k + n <= bits,
+                            f"G_{field[1]}BFX offset={k} width={n} out of range for i{bits}",
+                        )
+                    ext = "signExtend" if field[1] == "S" else "setWidth"
+                    value = f"((({x} >>> {k}).setWidth {n}).{ext} {bits})"
+                else:
+                    require(bits == 32 and 0 <= k < 2**32, "bad field mask")
+                    value = f"({x} &&& {k}#32)"
+            else:
+                raise ValueError(
+                    "dynamic field operand"
+                    if inst.startswith("COPY ")
+                    else "unsupported field operation"
+                )
+            regs[m[1]] = value
+        x = regs.get(end[1])
+        require(isinstance(x, str), "unknown field output")
+        return x, dynamic_width
+
+    lhs, bound = output(src)
+    rhs, target_bound = output(dst)
+    require(bound == target_bound, "changed dynamic field domain")
+    pair = bits, lhs, rhs, "mir"
+    return pair if bound is None else (*pair, bound)
+
+
+def mir_exec(src, dst, body):
+    # Compare only EXEC and any explicitly observed saved word. The predicate
+    # is shared. An incomplete CMPX check cannot identify its operand.
+    def clean(line):
+        return re.sub(r"\b(killed|renamable) ", "", line)
+
+    a, b = (
+        [clean(x) for x in ops if not x.startswith("DBG_VALUE ")] for ops in (src, dst)
+    )
+    index = next((i for i, x in enumerate(b) if x.startswith("V_CMPX_")), None)
+    require(index is not None, "missing CMPX result")
+    m = re.fullmatch(
+        r"V_CMPX_(\w+)_nosdst_e64 (.+), implicit-def \$exec(, implicit \$mode)?, implicit \$exec",
+        b[index],
+    )
+    require(m, "partial CMPX operand check")
+    cmp = f"V_CMP_{m[1]}_e64 {m[2]}{m[3] or ''}, implicit $exec"
+    indices = [i for i, x in enumerate(a) if x.endswith(" = " + cmp)]
+    require(len(indices) == 1, "unmatched compare operands")
+    i = indices[0]
+    pred = a[i].split()[0]
+    require(
+        re.fullmatch(r"\$(?:vcc(?:_lo)?|sgpr\d+(?:_sgpr\d+)?)", pred),
+        "unsupported comparison destination",
+    )
+    saved = next(
+        (
+            j
+            for j in range(i + 1, len(a))
+            if " = S_AND_SAVEEXEC_" in a[j] or " = COPY $exec" in a[j]
+        ),
+        None,
+    )
+    require(saved is not None, "missing save")
+    mid = a[i + 1 : saved]
+    for op in mid:
+        require(
+            not set(re.findall(r"sgpr\d+", pred)) & set(re.findall(r"sgpr\d+", op)),
+            "live compare result",
+        )
+        dest = op.partition(" = ")[0]
+        require(
+            (
+                op.startswith("BUFFER_STORE_")
+                or (
+                    re.fullmatch(r"\$sgpr\d+", dest)
+                    and dest not in (pred, m[2].split(",")[0])
+                    and dest[1:] not in re.findall(r"sgpr\d+", m[2])
+                    and re.search(r" = (?:V_CMP_NE_U32_e64|S_MOV_B32|COPY) ", op)
+                )
+            )
+            and pred not in op
+            and "implicit-def" not in op,
+            "untracked compare dependency",
+        )
+    save = a[saved].split()[0]
+    require(re.fullmatch(r"\$sgpr\d+(?:_sgpr\d+)?", save), "invalid EXEC save register")
+    bits = 64 if "_" in save else 32
+    require(
+        (pred == "$vcc" or "_sgpr" in pred) == (bits == 64), "inconsistent EXEC width"
+    )
+    require(
+        not set(re.findall(r"sgpr\d+", save))
+        & set(re.findall(r"sgpr\d+", m[2] + " " + pred)),
+        "saved EXEC clobbers compare input",
+    )
+    ex = "$exec" if bits == 64 else "$exec_lo"
+    if "SAVEEXEC" in a[saved]:
+        require(
+            a[saved]
+            == f"{save} = S_AND_SAVEEXEC_B{bits} {pred}, implicit-def $exec, implicit-def $scc, implicit $exec",
+            "unmatched SAVEEXEC",
+        )
+        tail = a[saved + 1 :]
+    else:
+        require(len(a) >= saved + 3, "missing EXEC write")
+        tmp = a[saved + 1].split()[0]
+        require(
+            a[saved : saved + 3]
+            == [
+                f"{save} = COPY {ex}, implicit-def {ex}",
+                f"{tmp} = S_AND_B{bits} {save}, {pred}, implicit-def dead $scc",
+                f"{ex} = S_MOV_B{bits}_term {tmp}",
+            ],
+            "unmatched EXEC conjunction",
+        )
+        tail = a[saved + 3 :]
+    require(
+        all(
+            re.fullmatch(
+                r"S_ENDPGM 0(?:, implicit \$sgpr\d+)?|S_CBRANCH_EXECZ %bb\.\d+, implicit \$exec|S_BRANCH %bb\.\d+",
+                x,
+            )
+            for x in tail
+        )
+        and tail == b[index + 1 :],
+        "unsupported successor",
+    )
+    retained = b[:index] == a[:i] + mid + [f"{save} = S_MOV_B{bits} {ex}"]
+    uses = set(re.findall(r"sgpr\d+", " ".join(tail))) & set(
+        re.findall(r"sgpr\d+", save)
+    )
+    require(
+        retained
+        or (
+            not uses
+            and not re.search(r"^tracksRegLiveness:\s*false", body, re.M)
+            and b[:index] == a[:i] + mid
+        ),
+        "live or untracked save dropped",
+    )
+    mask = f"(BitVec.allOnes {bits}).setWidth 64"
+    goals = [(f"(v0 &&& (v0 &&& v1)) &&& {mask}", f"(v0 &&& v1) &&& {mask}")]
+    if retained:
+        goals.append((f"v0 &&& {mask}", f"(v0.setWidth {bits}).setWidth 64"))
+    lhs, rhs = zip(*goals)
+    return 64, lhs, rhs, "mir"
+
+
+def mir_cases(before, after):
+    def documents(text):
+        docs = re.findall(r"^---[ \t]*\n(.*?)^\.\.\.", text, re.M | re.S)
+        blocks = {}
+        for doc in docs:
+            m = re.search(r"^name:[ \t]*([\w.]+)\s*$", doc, re.M)
+            if m:
+                require(m[1] not in blocks, "duplicate MIR function")
+                blocks[m[1]] = doc
+        require(
+            len(blocks) == len(re.findall("^name:", text, re.M)),
+            "unparsed MIR function",
+        )
+        return blocks
+
+    if not re.search(r"\b(?:G_[US]BFX|V_CMPX_\w+)\b", after):
+        raise ValueError("MIR outside proof")
+    old, blocks = documents(before), documents(after)
+
+    def runs(text):
+        return re.findall(r"^# RUN: (.+)$", text, re.M)
+
+    require(
+        runs(after) and (not before or runs(before) == runs(after)),
+        "unsupported MIR RUN change",
+    )
+    prefixes = set()
+    for run in runs(after):
+        require(run.startswith("llc ") and "| FileCheck " in run, "unsupported MIR run")
+        prefix = re.findall(r"--?check-prefix=([\w-]+)", run)
+        require(prefix or "prefix" not in run, "unsupported MIR prefixes")
+        prefixes.update(prefix or ["CHECK"])
+    require(len(prefixes) == 1, "multiple MIR check prefixes")
+    prefix = prefixes.pop()
+    require(
+        old.keys() <= blocks.keys() and old != blocks,
+        "missing or removed MIR functions",
+    )
+    for name, body in blocks.items():
+        if old.get(name) == body:
+            continue
+        kind = "mir_exec" if "V_CMPX_" in body else "mir_field"
+        try:
+            errors = list(mir_range_errors("", body + "..."))
+            require(not errors, "; ".join(errors))
+            parts = re.split(r"^body:[ \t]*\|[ \t]*$", body, flags=re.M)
+            require(len(parts) == 2, "unsupported MIR body")
+            raw = [
+                " ".join(x.split())
+                for x in parts[1].splitlines()
+                if x.strip() and not x.strip().startswith(("#", ";"))
+            ]
+            checks = re.findall(
+                rf"^\s*[;#] {re.escape(prefix)}([\w-]*): +(.+)$", body, re.M
+            )
+            require(
+                checks
+                and checks[0] == ("-LABEL", "name: " + name)
+                and all(k in ("", "-NEXT") for k, _ in checks[1:]),
+                "missing or unsupported MIR checks",
+            )
+            expected = [" ".join(x.split()) for _, x in checks[1:]]
+            src, dst = map(mir_operations, (raw, expected))
+            require(src and dst, "empty MIR sequence")
+            if kind == "mir_exec":
+                labels = [x for x in raw if x.startswith("bb.")]
+                require(labels, "missing EXEC block")
+                if len(labels) > 1:
+                    # Successor labels and uses must stay in their original blocks.
+                    def successors(lines):
+                        return [
+                            (
+                                re.sub(r"\(0x[0-9a-fA-F]+\)", "", x)
+                                if x.startswith("successors:")
+                                else x
+                            )
+                            for x in lines
+                            if x.startswith(("bb.", "successors:", "liveins:"))
+                            or x.startswith("S_")
+                            and "BRANCH" in x
+                            or x.startswith("S_ENDPGM ")
+                        ]
+
+                    require(
+                        successors(raw) == successors(expected),
+                        "changed EXEC successors",
+                    )
+                pair = mir_exec(src, dst, body)
+            else:
+                require(
+                    sum(x.startswith("bb.") for x in raw) == 1
+                    and any("G_UBFX " in x or "G_SBFX " in x for x in src),
+                    "unsupported MIR property",
+                )
+                pair = mir_field(src, dst)
+        except ValueError as e:
+            yield name, 0, kind, None, str(e)
+        else:
+            yield name, 0, kind, (raw, expected, kind, pair), ""
 
 
 def mir_range_errors(before, after):
@@ -1853,10 +3061,10 @@ def mir_range_errors(before, after):
         if old.get(name) == body:
             continue
         constants = dict(
-            re.findall(r"^ +(%\d+):_\(s32\) = G_CONSTANT i32 (-?\d+)$", body, re.M)
+            re.findall(r"^ +(%\d+):_\([si]32\) = G_CONSTANT i32 (-?\d+)$", body, re.M)
         )
         for bits, op, off, width in re.findall(
-            r"^ +%\d+:_\(s(32|64)\) = (G_[SU]BFX) %\d+, (%\d+)\(s32\), (%\d+)$",
+            r"^ +%\d+:_\([si](32|64)\) = (G_[SU]BFX) %\d+, (%\d+)\([si]32\), (%\d+)$",
             body,
             re.M,
         ):
@@ -1877,7 +3085,27 @@ def result_summary(totals):
 def render_comment(template, base, head, totals, revision):
     lines = []
     scopes = {
+        "wave": (
+            "wave atomic deltas",
+            "We proved the update and any returned prefix values for serialized active lanes. We assume a common address, correct population and rank, election and broadcast. This excludes concurrency and memory-model refinement.",
+        ),
+        "mir_exec": (
+            "MIR EXEC masks",
+            "We checked the active mask given a shared predicate, and the retained saved mask where present. This excludes other flags and register allocation.",
+        ),
+        "mir_field": (
+            "MIR bitfields",
+            "We checked generic bitfield results against MIR expectations only for nonempty fields within the source width.",
+        ),
         "field": ("bitfield substitutions", "We checked the extracted word and SCC."),
+        "dataflow": (
+            "load consumers",
+            "We compared explicit consumer inputs and store data given matching completed reads and shared byte conversions and packed maxima. This excludes implicit uses, waits and memory ordering.",
+        ),
+        "fma_inputs": (
+            "packed FMA inputs",
+            "We compared the four operand triples before floating-point arithmetic.",
+        ),
         "load": (
             "load results",
             "Load results assume the same completed 16-bit reads. We did not check addresses, waits or ordering.",
@@ -1900,7 +3128,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "bf16": (
             "BF16 packs",
-            "We checked lane packing assuming the same nearest-even BF16 conversion on each side.",
+            "We checked lane routing and packing given the same converted BF16 lanes. Conversion, rounding and store effects are assumed.",
         ),
         "contract": (
             "contracted sums",
@@ -1943,7 +3171,15 @@ def render_comment(template, base, head, totals, revision):
         if totals[kind, "PROVED"]:
             scope += "\n" + description
     output, exit_status = result_summary(totals)
+    mir = any(kind.startswith("mir_") for kind, _ in totals)
     return template.read_text().format(
+        files="selected FileCheck expectations" if mir else "only `.ll` files",
+        exclusions="and whole functions" if mir else "whole functions and `.mir` files",
+        counts=(
+            "per MIR function or IR RUN configuration"
+            if mir
+            else "per `RUN` configuration"
+        ),
         output=output,
         exit_status=exit_status,
         summary=summary,
@@ -2013,17 +3249,15 @@ def main():
             continue
         label = path[len(ROOT) :]
         try:
-            if path.endswith(".mir") and item["status"] in ("added", "modified"):
-                before = fetch(base, path) if item["status"] == "modified" else ""
-                errors = list(mir_range_errors(before, fetch(head, path)))
-                raise ValueError("; ".join(["MIR outside proof", *errors]))
             require(
-                path.endswith(".ll") and item["status"] in ("added", "modified"),
+                path.endswith((".ll", ".mir"))
+                and item["status"] in ("added", "modified"),
                 "unsupported file or change type",
             )
             before = fetch(base, path) if item["status"] == "modified" else ""
             after = fetch(head, path)
-            for fn, line, kind, result, reason in cases(before, after):
+            extract = mir_cases if path.endswith(".mir") else cases
+            for fn, line, kind, result, reason in extract(before, after):
                 if result:
                     a, b, dst, pair = result
                     lemma = proofs.setdefault(pair, f"case{len(proofs)+1}")

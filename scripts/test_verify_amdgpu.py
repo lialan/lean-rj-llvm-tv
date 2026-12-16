@@ -332,6 +332,182 @@ body: |
             ["last_bit: G_UBFX offset=63 width=8 out of range for s64"],
         )
 
+    def test_dataflow(self):
+        a = ["global_load_ushort v1, v0, s[2:3]", "v_and_b32_e32 v2, 0xffff, v1"]
+        b = ["global_load_ushort v2, v0, s[2:3]"]
+        use = ["global_store_b64 v0, v[2:3], s[4:5]"]
+        self.assertEqual(verifier.load_results([], a, b, use)[2], "v2")
+        for new in (
+            b * 2,
+            [b[0] + " offset:2"],
+            [b[0].replace("ushort", "ubyte")],
+            ["s_mov_b32 s2, 1"] + b,
+        ):
+            with self.assertRaises(ValueError):
+                verifier.load_results([], a, new, use)
+        with self.assertRaises(ValueError):
+            verifier.load_results([], a, b, ["v_mov_b32_e32 v2, 0"] + use)
+
+    def test_odd_bfloat(self):
+        ir = [
+            "define <3 x bfloat> @f(<3 x float> %a) {",
+            "%b = fptrunc <3 x float> %a to <3 x bfloat>",
+            "ret <3 x bfloat> %b",
+            "}",
+        ]
+        ops = [
+            "v_cvt_pk_bf16_f32 v0, v0, v1",
+            "v_cvt_pk_bf16_f32 v1, v2, s0",
+            "s_setpc_b64 s[30:31]",
+        ]
+        _, ref, data = verifier.packed_bfloat(ir, ops)[-1]
+        self.assertEqual(ref[-1], data[-1])
+        with self.assertRaises(ValueError):
+            verifier.packed_bfloat(ir, [ops[0].replace("v1", "s0")] + ops[1:])
+
+    def test_mir_field(self):
+        ops = [
+            "%0:_(i32) = COPY $vgpr0",
+            "%1:_(i32) = G_CONSTANT i32 31",
+            "%2:_(i32) = G_CONSTANT i32 1",
+            "%3:_(i32) = G_UBFX %0, %1(i32), %2",
+            "$vgpr0 = COPY %3(i32)",
+        ]
+        verifier.mir_field(ops, ops)
+        dynamic = ops.copy()
+        dynamic[1] = "%1:_(i32) = COPY $vgpr1"
+        pair = verifier.mir_field(dynamic, dynamic)
+        self.assertIn("v1.toNat + 1 ≤ 32", verifier.theorem("case1", pair))
+        with self.assertRaisesRegex(ValueError, "domain"):
+            verifier.mir_field(ops, dynamic)
+        for i, wrong in [(1, "32"), (2, "0"), (2, "2")]:
+            bad = ops.copy()
+            bad[i] = bad[i].rsplit(" ", 1)[0] + " " + wrong
+            for src, dst in [(ops, bad), (bad, ops)]:
+                with self.assertRaisesRegex(ValueError, "out of range"):
+                    verifier.mir_field(src, dst)
+        with self.assertRaisesRegex(ValueError, "undefined"):
+            verifier.mir_operations(["$vgpr0 = COPY [[UNBOUND]](i32)"])
+
+    def test_scalar_width_wrap(self):
+        # InstCombine masks the intrinsic width. A direct scalar descriptor
+        # retains bit 5, so the same input word gives two distinct answers.
+        (ref,) = verifier.bfe("u", 32, "0x08000000", "123", "32", True)
+        (actual,) = verifier.outputs(
+            [
+                "s_lshl_b32 s1, 32, 16",
+                "s_or_b32 s1, 27, s1",
+                "s_bfe_u32 s0, 0x08000000, s1",
+            ],
+            "s",
+            1,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Boundary.lean"
+            path.write_text(
+                verifier.IMPORTS
+                + f"theorem case1 : ({ref} : BitVec 32) = 0 ∧ ({actual} : BitVec 32) = 1 := by decide +kernel\n#print axioms case1\n"
+            )
+            self.assertEqual(
+                verifier.check(
+                    ROOT / ".lake/packages/lean-rj-arith", path, Path(tmp) / "log"
+                ),
+                {"case1": "PROVED"},
+            )
+
+    def test_exec_branch(self):
+        save = "s_mov_b64 s[2:3], exec"
+        tail = [
+            "s_cbranch_execz .LBB0_2",
+            "s_mov_b64 s[2:3], 0",
+            ".LBB0_2:",
+            "v_mov_b32_e32 v0, s3",
+            "s_endpgm",
+        ]
+        with self.assertRaisesRegex(ValueError, "live"):
+            verifier.exec_save(save, tail)
+        verifier.exec_save(save, tail[1:])
+        with self.assertRaisesRegex(ValueError, "live"):
+            verifier.exec_save(save, ["s_mov_b32 s2, 0"] + tail[2:])
+
+    def test_mir_exec(self):
+        src = [
+            "$vcc = V_CMP_GT_U32_e64 $sgpr0, $vgpr0, implicit $exec",
+            "$sgpr6_sgpr7 = S_AND_SAVEEXEC_B64 $vcc, implicit-def $exec, implicit-def $scc, implicit $exec",
+        ]
+        dst = [
+            "V_CMPX_GT_U32_nosdst_e64 $sgpr0, $vgpr0, implicit-def $exec, implicit $exec"
+        ]
+        live = [
+            "S_CBRANCH_EXECZ %bb.2, implicit $exec",
+            "S_BRANCH %bb.1",
+            "S_ENDPGM 0, implicit $sgpr7",
+            "S_ENDPGM 0",
+        ]
+        keep = ["$sgpr6_sgpr7 = S_MOV_B64 $exec"] + dst
+        verifier.mir_exec(src + live, keep + live, "")
+        for bad in (
+            dst + live,
+            keep + live[1:],
+            [keep[0], dst[0].replace("$vgpr0", "$vgpr1")] + live,
+        ):
+            with self.assertRaises(ValueError):
+                verifier.mir_exec(src + live, bad, "")
+        with self.assertRaises(ValueError):
+            verifier.mir_exec(src, dst, "tracksRegLiveness:    false")
+        with self.assertRaises(ValueError):
+            verifier.mir_exec(src, [dst[0].split(",")[0]], "")
+
+    def test_mir_comment(self):
+        draft = verifier.render_comment(
+            ROOT / "docs/PR-comment-template.md",
+            "a" * 40,
+            "b" * 40,
+            Counter({("mir_exec", "PROVED"): 1}),
+            "c" * 40,
+        )
+        self.assertNotIn("only `.ll`", draft)
+        self.assertIn("per MIR function", draft)
+        self.assertIn("shared predicate", draft)
+
+    def test_wave_update(self):
+        text = """; RUN: opt -S -mtriple=amdgpu12.00-amd-amdhsa -passes=amdgpu-atomic-optimizer %s | FileCheck %s
+define amdgpu_kernel void @f(ptr addrspace(1) %ptr, ptr addrspace(1) %out) {
+; CHECK-LABEL: define amdgpu_kernel void @f(
+; CHECK-SAME: ptr addrspace(1) [[PTR:%.*]], ptr addrspace(1) [[OUT:%.*]]) {
+; CHECK-NEXT:    [[TMP1:%.*]] = call i32 @llvm.amdgcn.ballot.i32(i1 true)
+; CHECK-NEXT:    [[TMP2:%.*]] = call i32 @llvm.amdgcn.mbcnt.lo(i32 [[TMP1]], i32 0)
+; CHECK-NEXT:    [[TMP3:%.*]] = call i32 @llvm.amdgcn.wave.reduce.add.i32(i32 1, i32 1)
+; CHECK-NEXT:    [[TMP4:%.*]] = icmp eq i32 [[TMP2]], 0
+; CHECK-NEXT:    br i1 [[TMP4]], label %[[BB5:.*]], label %[[BB7:.*]]
+; CHECK:       [[BB5]]:
+; CHECK-NEXT:    [[TMP6:%.*]] = atomicrmw sub ptr addrspace(1) [[PTR]], i32 [[TMP3]] syncscope("agent") monotonic, align 4
+; CHECK-NEXT:    br label %[[BB7]]
+; CHECK:       [[BB7]]:
+; CHECK-NEXT:    [[TMP8:%.*]] = phi i32 [ poison, [[TMP0:%.*]] ], [ [[TMP6]], %[[BB5]] ]
+; CHECK-NEXT:    [[TMP9:%.*]] = call i32 @llvm.amdgcn.readfirstlane.i32(i32 [[TMP8]])
+; CHECK-NEXT:    [[TMP10:%.*]] = sub i32 [[TMP9]], [[TMP2]]
+; CHECK-NEXT:    store i32 [[TMP10]], ptr addrspace(1) [[OUT]], align 4
+; CHECK-NEXT:    ret void
+;
+  %old = atomicrmw add ptr addrspace(1) %ptr, i32 -1 syncscope("agent") monotonic
+  store i32 %old, ptr addrspace(1) %out
+  ret void
+}
+"""
+        (case,) = verifier.cases("", text)
+        pair = case[3][-1]
+        self.assertIn("lanes.take lane", verifier.theorem("case1", pair))
+        for old, new in [
+            ("i32 -1", "i32 1"),
+            ("atomicrmw sub", "atomicrmw add"),
+            ("icmp eq", "icmp ne"),
+            ("sub i32 [[TMP9]], [[TMP2]]", "sub i32 [[TMP9]], [[TMP3]]"),
+            ("store i32 [[TMP10]]", "store i32 [[TMP9]]"),
+        ]:
+            (bad,) = verifier.cases("", text.replace(old, new))
+            self.assertIsNone(bad[3])
+
     def test_wrong_immediate(self):
         before = fixture("s_bfe_u32 s0, s0, 0x10000")
         proofs = {}

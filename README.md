@@ -346,26 +346,41 @@ For a fixed comparison, use `--base SHA --head SHA` with full LLVM commit IDs. T
 checks local properties of FileCheck expectations under `llvm/test/CodeGen/AMDGPU/`.
 It compares changed instruction sequences or checks the new sequence against selected IR
 operations, including bitfields and high products of signed or unsigned 24-bit inputs.
-The extractor and operand mapping are trusted. It does not run llc or check whole functions.
+The extractor and operand mapping are trusted. The verifier reads expected output
+without running `llc` or `opt`. It does not check whole functions.
 
 The `kind` column identifies the property proved. Each check has a limited scope.
 
 * `field` compares the result and SCC for a one-bit BFE replacement.
 * `load` compares packed words given the same completed 16-bit reads. Addresses, waits
   and memory ordering are outside the proof.
+* `dataflow` compares explicit consumer inputs and store data across register
+  renamings given matching completed reads. Byte conversions and packed maxima
+  use shared functions. Implicit uses, readiness and memory effects are excluded.
+* `mir_field` compares generic bitfield results with MIR checks. It requires
+  a nonempty field within the source width. Dynamic offsets carry an explicit
+  bound. Target intrinsic count masks do not apply to generic MIR.
 * `offset` compares byte offsets for a common descriptor and selected lane on the listed
   path. The IR arithmetic wraps at 32 bits. The final instruction immediate is added
   without wrapping. Any required IR `nuw` hypotheses appear in the theorem. The check
   excludes access validity and the legality of merging loads.
 * `ballot` checks the Wave32 mask at a zero branch given shared comparison predicates.
   For `liveness`, Python extracts explicit SGPR reads before overwrite or exit from
-  the listed instructions. Lean checks that the EXEC save preserves those bits.
+  the listed instructions on both branch paths. Lean checks that the EXEC save
+  preserves those bits. `mir_exec` compares EXEC and any retained saved mask for
+  a shared predicate. This excludes other flags and unlisted register uses.
+* `wave` proves the net change and any returned old values for serialized atomic
+  decrements in active lane order. It assumes a common address, correct active
+  count, prefix rank, election and broadcast. Concurrent interference and
+  memory-model refinement are outside the proof.
 * `mode` compares MODE bits 3:2 given round-to-nearest-even at entry. `bf16` checks
-  lane packing given the same nearest-even conversion. `contract` compares exact sums
+  lane routing and packing given shared converted values. `fma_inputs` compares
+  four operand triples before packed FMA. `contract` compares exact sums
   before rounding for contracted legacy FMA with normal inputs. It excludes exceptional
   values, flushing and the effect of rounding a separate multiply.
 
-The printed directory contains `results.tsv` by function and RUN line, `slices.diff`,
+The printed directory contains `results.tsv` by function and RUN line (zero for
+MIR checks grouped by function and for file diagnostics), `slices.diff`,
 `Check.lean` and `revisions.txt`. Only `PROVED` counts. `NATIVE` requires additional native
 evaluation assumptions and `UNKNOWN` includes unsupported files or unproved goals. Exit 0
 requires at least one case and every reported row proved. With at least one proof and a
