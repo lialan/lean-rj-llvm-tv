@@ -4681,6 +4681,8 @@ def cases(before, after, output=None):
                     kind == "changed"
                     and "-mtriple=amdgpu13.10 " in runs[line][0]
                     and ir[0].startswith("define amdgpu_kernel ")
+                    # A deleted EXEC save belongs to the liveness check.
+                    and len(a) == len(b)
                     and any(x.startswith("global_store_b") for x in b)
                     and any(
                         x.startswith(("v_permlane16_", "v_permlanex16_")) for x in b

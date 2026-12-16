@@ -1180,6 +1180,16 @@ body: |
             )
 
         before = kernel("s[4:5]", "s4", "s5")
+        convergent = before.replace("v_permlane16_", "v_permlanex16_")
+        saved = convergent.replace(
+            "; CHECK-NEXT:", "; CHECK-NEXT: s_mov_b32 s6, exec_lo\n; CHECK-NEXT:", 1
+        )
+        (row,) = verifier.cases(saved, convergent)
+        self.assertEqual(row[2], "liveness")
+        self.assertIsNotNone(row[3])
+        (live,) = verifier.cases(saved.replace("s6, exec_lo", "s4, exec_lo"), convergent)
+        self.assertIsNone(live[3])
+
         after = kernel("s[6:7]", "s6", "s7")
 
         def compare(new):
