@@ -1,12 +1,12 @@
 We used [lean-rj-llvm-tv](https://github.com/lialan/lean-rj-llvm-tv), a [Lean 4](https://lean-lang.org/) verifier based on [rocjitsu’s arithmetic semantics](https://github.com/ROCm/rocm-systems/tree/e74d2436033fa1b00b26d3fbff0d9a7fbd70b9d3/emulation/rocjitsu/lib/arith), to check [this PR’s AMDGPU FileCheck changes](https://github.com/llvm/llvm-project/compare/{base}...{head}).
 
 We checked only `.ll` files without running `llc`. {scope}
-Flags, memory effects, scheduling, whole functions and `.mir` files are outside the proof.
+Other flags, memory effects, scheduling, whole functions and `.mir` files are outside the proof.
 Model or extraction errors can lead to incorrect results.
 
 **Here are the results**
 
-Lean proved matching result bits for {summary}, counted per `RUN` configuration.{gaps}
+Lean proved local properties for {summary}, counted per `RUN` configuration.{gaps}
 
 **How to reproduce**
 

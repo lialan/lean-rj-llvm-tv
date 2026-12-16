@@ -343,10 +343,27 @@ python3 scripts/verify_amdgpu.py --pr 250368
 ```
 
 For a fixed comparison, use `--base SHA --head SHA` with full LLVM commit IDs. The verifier
-checks local result bits in FileCheck expectations under `llvm/test/CodeGen/AMDGPU/`. It
-compares changed sequences for arbitrary matching inputs and counts added tests separately
-against selected IR operations. It supports selected boolean and bitfield operations. The
-extractor and operand mapping are trusted. It does not run llc or check whole functions.
+checks local properties of FileCheck expectations under `llvm/test/CodeGen/AMDGPU/`.
+It compares changed instruction sequences or checks the new sequence against selected IR
+operations, including bitfields and high products of signed or unsigned 24-bit inputs.
+The extractor and operand mapping are trusted. It does not run llc or check whole functions.
+
+The `kind` column identifies the property proved. Each check has a limited scope.
+
+* `field` compares the result and SCC for a one-bit BFE replacement.
+* `load` compares packed words given the same completed 16-bit reads. Addresses, waits
+  and memory ordering are outside the proof.
+* `offset` compares byte offsets for a common descriptor and selected lane on the listed
+  path. The IR arithmetic wraps at 32 bits. The final instruction immediate is added
+  without wrapping. Any required IR `nuw` hypotheses appear in the theorem. The check
+  excludes access validity and the legality of merging loads.
+* `ballot` checks the Wave32 mask at a zero branch given shared comparison predicates.
+  For `liveness`, Python extracts explicit SGPR reads before overwrite or exit from
+  the listed instructions. Lean checks that the EXEC save preserves those bits.
+* `mode` compares MODE bits 3:2 given round-to-nearest-even at entry. `bf16` checks
+  lane packing given the same nearest-even conversion. `contract` compares exact sums
+  before rounding for contracted legacy FMA with normal inputs. It excludes exceptional
+  values, flushing and the effect of rounding a separate multiply.
 
 The printed directory contains `results.tsv` by function and RUN line, `slices.diff`,
 `Check.lean` and `revisions.txt`. Only `PROVED` counts. `NATIVE` requires additional native
