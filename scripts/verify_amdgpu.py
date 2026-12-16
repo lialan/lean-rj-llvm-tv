@@ -2457,6 +2457,23 @@ def scalar_trace(ops):
         if load:
             count = int(load[1] or 32) // 32
             pattern = rf"{op} s<{count}>, s<2>, 0x[0-9a-f]+ nv"
+        elif op in (
+            "s_min_u32",
+            "s_max_u32",
+            "s_add_co_i32",
+            "s_sub_co_i32",
+            "s_sub_co_u32",
+            "s_cselect_b32",
+            "v_sub_co_u32",
+        ):
+            # The vector subtract's scalar output is its carry mask. Read
+            # both sources before replacing it, even if one aliases the mask.
+            count = 1
+            pattern = (
+                r"s_(?:m(?:in|ax)_u32|add_co_i32|sub_co_[iu]32) s<1>, s<1>, s<1>"
+                r"|s_cselect_b32 s<1>, (?:s<1>, s<1>|1, 0)"
+                r"|v_sub_co_u32 v\d+, s<1>, s<1>, s<1>"
+            )
         elif op in ("s_mov_b64", "s_bfe_i64"):
             count = 2
             pattern = r"s_mov_b64 s<2>, 0|s_bfe_i64 s<2>, s<2>, 0x10000"
@@ -2477,7 +2494,12 @@ def scalar_trace(ops):
             )
         else:
             pattern = (
-                r"s_(?:clause|wait_kmcnt|wait_xcnt|wait_loadcnt) 0x[0-9a-f]+"
+                r"s_(?:clause|wait_kmcnt|wait_xcnt|wait_loadcnt|wait_storecnt) 0x[0-9a-f]+"
+                r"|s_cmp_(?:gt|le)_u32 s<1>, s<1>|s_cmp_lg_u32 s<1>, 0"
+                r"|v_cndmask_b32_e64 v\d+, v\d+, s<1>, s<1>"
+                r"|v_mov_b16_e32 v\d+\.l, s<1>"
+                r"|global_load_u(?:8|16) v\d+, v\[\d+:\d+\], off scope:SCOPE_SYS"
+                r"|scratch_store_b32 off, v\d+, s<1> scope:SCOPE_SYS"
                 r"|s_setreg_imm32_b32 hwreg\(HW_REG_WAVE_MODE, 25, 1\), 1|v_nop"
                 r"|global_prefetch_b8 v0, s<2> scope:SCOPE_SE|global_load_u8 v\d+, v\d+, s<2> nv"
                 r"|v_mov_b32_e32 v\d+, (?:s<1>|v\d+|0)|v_mov_b64_e32 v\[\d+:\d+\], s<2>"
@@ -2485,9 +2507,9 @@ def scalar_trace(ops):
                 r"|v_lshrrev_b32_e32 v\d+, \d+, v\d+"
                 r"|v_dual_ashrrev_i32 v\d+, \d+, v\d+ :: v_dual_mov_b32 v\d+, s<1>"
                 r"|v_dual_mov_b32 v\d+, (?:0|s<1>|v\d+) :: v_dual_(?:mov_b32 v\d+, (?:s<1>|v\d+)"
-                r"|bitop2_b32 v\d+, s<1>, v\d+ bitop3:0x[0-9a-f]+)"
+                r"|add_nc_u32 v\d+, s<1>, v\d+|bitop2_b32 v\d+, s<1>, v\d+ bitop3:0x[0-9a-f]+)"
                 r"|v_permlanex?16_b32 v\d+, v\d+, s<1>, s<1>(?: op_sel:\[[01],[01]\])?"
-                r"|global_store_b(?:32 v\d+, v\d+|(?:64|96|128) v\d+, v\[\d+:\d+\]), s<2>(?: offset:\d+)?"
+                r"|global_store_b(?:(?:8|16|32) v\d+, v\d+|(?:64|96|128) v\d+, v\[\d+:\d+\]), s<2>(?: offset:\d+)?"
             )
         require(re.fullmatch(pattern, shape[-1]), "unsupported scalar dataflow")
         if op == "s_bfe_i64":
@@ -4983,6 +5005,9 @@ def cases(before, after, output=None):
                         and any(
                             x.startswith(("v_permlane16_", "v_permlanex16_")) for x in b
                         )
+                        or "-mtriple=amdgpu12.5 " in runs[line][0]
+                        and any(x.startswith("s_sub_co_i32 ") for x in b)
+                        and any(" = icmp ugt " in x for x in ir)
                         or "-mtriple=amdgpu12.50 " in runs[line][0]
                         and any(
                             re.search(

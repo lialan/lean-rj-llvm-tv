@@ -399,13 +399,16 @@ The `kind` column identifies the property proved. Each check has a limited scope
   operands are checked instead. It assumes shared image and packing results
   for equal inputs and excludes helper lanes, memory timing and the ABI.
 * `sgpr_rename` checks the scalar words read by matched GFX13 permlane kernels
-  and GFX1250 constant loads of i1 and i32 vectors up to 512 bits per load.
+  and GFX1250 kernels with constant vector loads (up to 512 bits per load)
+  or sums of absolute differences. The latter include explicit carry masks
+  from vector subtraction. Implicit SCC dependencies rely on the same
+  instructions executing in the same order.
   Each address is read before updating the load destination, even when they
   overlap. For `s_bfe_i64` with field `0x10000`, a Lean lemma shows that
   only the low word affects the result and SCC. Vector operands, opcodes
-  and store layout must match. The model
-  assumes shared instruction results and completed loads at their uses. It
-  excludes wait timing and allocation legality.
+  and store layout must match. The model assumes shared instruction results
+  and completed loads at their uses. It excludes wait timing and allocation
+  legality.
 * `mir_xcnt` checks GFX1250 scalar address waits with XNACK. For a sequence
   of scalar loads or a buffer store, it tracks pending address, descriptor and
   offset words across writes and a single successor. It requires `S_WAIT_XCNT 0`

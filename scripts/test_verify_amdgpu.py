@@ -1278,6 +1278,29 @@ body: |
         ):
             self.assertIsNone(compare(after.replace(old, new)))
 
+    def test_sad_rename(self):
+        def kernel(reg, mask, cmp):
+            return [
+                f"s_sub_co_i32 {reg}, s0, s1",
+                f"s_cmp_le_u32 {cmp}, s2",
+                f"s_cselect_b32 s3, {reg}, s1",
+                f"v_sub_co_u32 v0, {reg}, s1, {reg}",
+                f"v_cndmask_b32_e64 v0, v0, s3, {mask}",
+                "global_store_b32 v1, v0, s[6:7]",
+                "s_endpgm",
+            ]
+
+        before = kernel("s4", "s4", "s4")
+
+        def compare(mask="s5", cmp="s5"):
+            return verifier.scalar_rename(before, kernel("s5", mask, cmp))[-1]
+
+        self.check_proofs([compare()], [compare(mask="s4"), compare(cmp="s4")])
+        changed = kernel("s5", "s5", "s5")
+        changed[1] = "s_cmp_gt_u32 s5, s2"
+        with self.assertRaisesRegex(ValueError, "scalar rename"):
+            verifier.scalar_rename(before, changed)
+
     def test_constant_load_rename(self):
         def kernel(first, src):
             return f"""; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
