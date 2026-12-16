@@ -2729,6 +2729,20 @@ def added(body, b):
 
 
 def theorem(name, pair):
+    if pair[0] == "wait":
+        _, expert, reads, writes, use, define, observed = pair
+        return f"""
+theorem {name} :
+    (let reads : List Nat := {list(reads)}
+     let writes : List Nat := {list(writes)}
+     let uses : List Nat := {list(use)}
+     let defs : List Nat := {list(define)}
+     let raw := writes.any (uses.contains ·)
+     let war := reads.any (defs.contains ·)
+     let waw := writes.any (defs.contains ·)
+     ({str(expert).lower()} && (raw || war || waw)) = {str(observed).lower()}) := by decide
+#print axioms {name}
+"""
     if pair[0] == "clause":
         _, src, dst, bundles, limit = pair
         goals = [f"([{', '.join(src)}] : List (Option Nat)) = [{', '.join(dst)}]"]
@@ -4435,6 +4449,123 @@ def mir_clause(src, dst, limit):
     return "clause", source, tuple(flat), tuple(bundles), limit
 
 
+def checked_block(name, body, prefix, liveins=None):
+    raw = [
+        s.strip()
+        for s in body.splitlines()
+        if s.strip() and not s.lstrip().startswith((";", "#"))
+    ]
+    checks = re.findall(
+        rf"^[ \t]*; {re.escape(prefix)}(-[A-Z][\w-]*|): +(.+)$", body, re.M
+    )
+    require(
+        len(raw) >= 4
+        and raw[:3] == ["name: " + name, "body: |", "bb.0:"]
+        and raw[3].startswith("liveins: ")
+        and (liveins is None or raw[3] == liveins)
+        and checks[:3] == [("-LABEL", raw[0]), ("", raw[3]), ("-NEXT", "{{  $}}")]
+        and all(k == "-NEXT" for k, _ in checks[3:]),
+        "incomplete MIR checks",
+    )
+    dst = [op for _, op in checks[3:]]
+    return raw[4:], dst
+
+
+def mir_wait(src, dst, arch, expert):
+    # Check a single opaque asm and the first non-VALU access. The mode
+    # setup and unrelated entry waits must precede the asm.
+    entry = ["S_WAIT_LOADCNT_DSCNT .Loadcnt_0_Dscnt_0"]
+    if expert:
+        entry.insert(
+            0, "S_SETREG_IMM32_B32 2, 2074, implicit-def $mode, implicit $mode"
+        )
+    if arch == "12.00":
+        entry.extend(["S_WAIT_EXPCNT 0", "S_WAIT_SAMPLECNT 0", "S_WAIT_BVHCNT 0"])
+    entry.append("S_WAIT_KMCNT 0")
+    require(len(src) >= 3 and src[-1] == "S_ENDPGM 0", "unsupported wait block")
+    wait = "S_WAITCNT_DEPCTR .VaVdst_0"
+    observed = dst == entry + src[:-2] + [wait] + src[-2:]
+    require(observed or dst == entry + src, "misplaced wait or changed instructions")
+
+    def regs(operand, size):
+        words = tuple(map(int, re.findall(r"vgpr(\d+)", operand)))
+        require(
+            len(words) == size
+            and all(w == words[0] + i and w < 256 for i, w in enumerate(words)),
+            "invalid VGPR tuple",
+        )
+        return words
+
+    vgpr = r"\$vgpr\d+(?:_vgpr\d+)?"
+    asm = re.fullmatch(
+        rf'INLINEASM &"[^"]+", sideeffect attdialect, regdef:(VGPR_32|VReg_64), def ({vgpr}), reguse:\1, ({vgpr})',
+        src[0],
+    )
+    if asm:
+        size = 1 if asm[1] == "VGPR_32" else 2
+        writes, reads = regs(asm[2], size), regs(asm[3], size)
+    else:
+        require(
+            re.fullmatch(
+                r'INLINEASM &"[^"]+", sideeffect attdialect, regdef:SReg_32, def \$sgpr\d+',
+                src[0],
+            ),
+            "unsupported asm operands",
+        )
+        writes = reads = ()
+
+    store = re.fullmatch(
+        rf"GLOBAL_STORE_DWORD(X2)? ({vgpr}), ({vgpr}), 0, 0, implicit \$exec", src[-2]
+    )
+    load = re.fullmatch(
+        rf"({vgpr}) = GLOBAL_LOAD_DWORD ({vgpr}), 0, 0, implicit \$exec", src[-2]
+    )
+    use = define = ()
+    if store:
+        use = regs(store[2], 2) + regs(store[3], 2 if store[1] else 1)
+    elif load:
+        define, use = regs(load[1], 1), regs(load[2], 2)
+
+    # VALU consumers do not require this wait. Reject intervening VALUs
+    # with their own hazards instead of assuming the asm is their only cause.
+    for op in src[1:-2] if store or load else src[1:-1]:
+        valu = re.fullmatch(
+            rf"({vgpr}) = (V_ADD_F32_e32|V_EXP_F32_e32|V_DOT2_F32_F16|V_FMA_F64_e64) ((?:(?:[08]|{vgpr}), )*(?:0|{vgpr})), implicit \$mode, implicit \$exec",
+            op,
+        )
+        require(valu, "unsupported intervening instruction")
+        size = 2 if valu[2] == "V_FMA_F64_e64" else 1
+        defs = regs(valu[1], size)
+        uses = [r for operand in re.findall(vgpr, valu[3]) for r in regs(operand, size)]
+        require(
+            not set(defs).intersection(writes + reads + use + define)
+            and not set(uses).intersection(define),
+            "interfering VALU",
+        )
+    return "wait", expert, reads, writes, use, define, observed
+
+
+def wait_cases(after, blocks):
+    require(blocks, "missing wait tests")
+    for line, text in enumerate(after.splitlines(), 1):
+        if not text.startswith("# RUN: "):
+            continue
+        run = re.fullmatch(
+            r"# RUN: llc -mtriple=amdgpu(12\.50|12\.00)( -amdgpu-expert-scheduling-mode)?"
+            r" -run-pass=si-insert-waitcnts %s -o - \| FileCheck -check-prefix=([\w-]+) %s",
+            text,
+        )
+        require(run, "unsupported wait run")
+        for name, body in blocks.items():
+            try:
+                src, dst = checked_block(name, body, run[3])
+                pair = mir_wait(src, dst, run[1], bool(run[2]))
+            except ValueError as e:
+                yield name, line, "mir_wait", None, str(e)
+            else:
+                yield name, line, "mir_wait", (src, dst, "inline asm VA_VDST", pair), ""
+
+
 def clause_cases(after, blocks):
     runs = [
         (i, s[7:])
@@ -4453,28 +4584,13 @@ def clause_cases(after, blocks):
         limit, prefix = min(32, int(match[1] or 32)), match[2]
         for name, body in blocks.items():
             try:
-                raw = [
-                    s.strip()
-                    for s in body.splitlines()
-                    if s.strip() and not s.lstrip().startswith((";", "#"))
-                ]
-                checks = re.findall(
-                    rf"^[ \t]*; {re.escape(prefix)}(-[A-Z][\w-]*|): +(.+)$", body, re.M
-                )
-                require(
-                    raw[:4] == ["name: " + name, "body: |", "bb.0:", "liveins: $vgpr0"]
-                    and checks[:3]
-                    == [("-LABEL", raw[0]), ("", raw[3]), ("-NEXT", "{{  $}}")]
-                    and all(k == "-NEXT" for k, _ in checks[3:]),
-                    "incomplete hard clause checks",
-                )
-                dst = [op for _, op in checks[3:]]
-                pair = mir_clause(raw[4:], dst, limit)
+                src, dst = checked_block(name, body, prefix, "liveins: $vgpr0")
+                pair = mir_clause(src, dst, limit)
             except ValueError as e:
                 yield name, line, "mir_clause", None, str(e)
             else:
                 yield name, line, "mir_clause", (
-                    raw[4:],
+                    src,
                     dst,
                     f"limit {limit}",
                     pair,
@@ -4500,6 +4616,13 @@ def mir_cases(before, after, output=None):
         return re.findall(r"^# RUN: (.+)$", text, re.M)
 
     commands = runs(after)
+    if (
+        not before
+        and "INLINEASM " in after
+        and any("-run-pass=si-insert-waitcnts " in cmd for cmd in commands)
+    ):
+        yield from wait_cases(after, documents(after))
+        return
     if not before and any("si-insert-hard-clauses" in cmd for cmd in commands):
         yield from clause_cases(after, documents(after))
         return
@@ -4803,6 +4926,10 @@ def render_comment(template, base, head, totals, revision):
         "wave": (
             "wave atomic deltas",
             "We proved the update and any returned prefix values for serialized active lanes. We assume a common address, correct population and rank, election and broadcast. This excludes concurrency and memory-model refinement.",
+        ),
+        "mir_wait": (
+            "inline asm waits",
+            "We checked VA_VDST(0) placement for declared VGPR conflicts with a following load or store in expert mode and its absence in the controls. We assume opaque asm and exclude hardware timing.",
         ),
         "mir_clause": (
             "MIR hard clause configurations",

@@ -359,6 +359,12 @@ mode. Missing output leaves checks that depend on it `UNKNOWN`.
 
 The `kind` column identifies the property proved. Each check has a limited scope.
 
+* `mir_wait` checks the placement of GFX12 `VA_VDST(0)` immediately before a
+  global load or store with a read-after-write, write-after-read or write-after-write
+  conflict with inline assembly in expert scheduling mode. It checks absence for
+  independent accesses, VALU consumers and runs without expert mode. The model
+  trusts the declared operands, treats the asm as opaque and excludes completion
+  timing, other counters and general scheduling.
 * `mir_clause` checks that flattening GFX12 hard clauses preserves the sequence
   of scratch stores and NOPs. Each encoded length plus one must equal the
   instruction count and fit the configured limit. Scheduling and memory effects

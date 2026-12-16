@@ -769,6 +769,56 @@ body: |
                     check,
                 )
 
+    def test_mir_wait(self):
+        entry = [
+            "S_SETREG_IMM32_B32 2, 2074, implicit-def $mode, implicit $mode",
+            "S_WAIT_LOADCNT_DSCNT .Loadcnt_0_Dscnt_0",
+            "S_WAIT_KMCNT 0",
+        ]
+        asm = 'INLINEASM &"v_add_f64 $0, $1, $1", sideeffect attdialect, regdef:VReg_64, def $vgpr2_vgpr3, reguse:VReg_64, $vgpr8_vgpr9'
+        store = "GLOBAL_STORE_DWORD $vgpr4_vgpr5, $vgpr3, 0, 0, implicit $exec"
+        load = "$vgpr9 = GLOBAL_LOAD_DWORD $vgpr4_vgpr5, 0, 0, implicit $exec"
+        valu = "$vgpr6 = V_ADD_F32_e32 $vgpr1, $vgpr1, implicit $mode, implicit $exec"
+        wait = "S_WAITCNT_DEPCTR .VaVdst_0"
+        end = "S_ENDPGM 0"
+
+        def case(op, waited, expert=True):
+            src = [asm, valu, op, end]
+            dst = (
+                entry[0 if expert else 1 :] + [asm, valu] + [wait] * waited + [op, end]
+            )
+            return verifier.mir_wait(src, dst, "12.50", expert)
+
+        independent = store.replace("$vgpr3", "$vgpr1")
+        self.check_proofs(
+            [
+                case(store, True),
+                case(load, True),
+                case(load.replace("$vgpr9", "$vgpr2"), True),
+                case(independent, False),
+                case(store, False, False),
+                case(store.replace("4_vgpr5", "2_vgpr3"), True),
+            ],
+            [
+                case(store, False),
+                case(independent, True),
+                case(load, False),
+                case(store, True, False),
+            ],
+        )
+        src = [asm, valu, store, end]
+        for bad in (
+            [wait, *src],
+            [asm, wait, valu, store, end],
+            [asm, valu, wait, independent, end],
+            [asm, valu, wait.replace("_0", "_1"), store, end],
+        ):
+            with self.assertRaises(ValueError):
+                verifier.mir_wait(src, entry + bad, "12.50", True)
+        src[1] = valu.replace("$vgpr6", "$vgpr3")
+        with self.assertRaisesRegex(ValueError, "interfering"):
+            verifier.mir_wait(src, entry + src, "12.50", True)
+
     def test_mir_clause(self):
         store = (
             "SCRATCH_STORE_DWORD_ST $vgpr0, 0, 0, implicit $exec, implicit $flat_scr"
