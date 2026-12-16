@@ -375,9 +375,20 @@ The `kind` column identifies the property proved. Each check has a limited scope
   memory-model refinement are outside the proof.
 * `mode` compares MODE bits 3:2 given round-to-nearest-even at entry. `bf16` checks
   lane routing and packing given shared converted values. `fma_inputs` compares
-  four operand triples before packed FMA. `contract` compares exact sums
-  before rounding for contracted legacy FMA with normal inputs. It excludes exceptional
-  values, flushing and the effect of rounding a separate multiply.
+  four operand triples before packed FMA.
+* `low16` checks the low 16 bits of a BITOP3 replacement. `lds` compares multisets
+  of read addresses relative to a shared base. This excludes the order, values and
+  uses of the reads.
+* `clamp` checks selection and reuse assuming the same clamp and addition on both
+  sides, including their behavior on NaNs, signed zeros and denormals.
+* `fp8` checks the GFX13 saturation mode bracket and packed result bytes assuming
+  shared saturated FP8 or BF8 conversions with round-to-nearest-even. `ovfl` and
+  `mir_ovfl` check MODE bit 23 at selected instructions, excluding data results.
+  These checks assume a clear bit at entry. Calls may leave either value. MIR
+  checks omit the return requirement for explicit mode writes and kernel exits.
+* `contract` compares exact sums for contracted legacy FMA and MAD. `magnitude`
+  compares absolute products and any following subtraction. Both assume normal
+  inputs and exclude rounding, flushing and exceptional values.
 
 The printed directory contains `results.tsv` by function and RUN line (zero for
 MIR checks grouped by function and for file diagnostics), `slices.diff`,

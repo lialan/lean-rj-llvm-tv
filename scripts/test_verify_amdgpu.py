@@ -301,7 +301,10 @@ ret <4 x bfloat> %r
                 bf, [pack[0].replace("v0, v1", "v1, v0")] + pack[1:]
             ),
         ]
-        proofs = {r[-1]: f"case{i}" for i, r in enumerate(good + bad)}
+        self.check_proofs([r[-1] for r in good], [r[-1] for r in bad])
+
+    def check_proofs(self, good, bad):
+        proofs = {pair: f"case{i}" for i, pair in enumerate(good + bad)}
         self.assertEqual(len(proofs), len(good + bad))
         with tempfile.TemporaryDirectory() as tmp, redirect_stdout(
             StringIO()
@@ -314,6 +317,135 @@ ret <4 x bfloat> %r
                 verifier.verify(Path(tmp), proofs),
                 {f"case{i}": "PROVED" for i in range(len(good))},
             )
+
+    def test_bitop_and_lds(self):
+        bitop = ["v_bitop3_b16 v0, v0, v2, v1 bitop3:0x96"]
+        xor = ["v_xor3_b32 v0, v0, v1, v2"]
+        kind, low = verifier.compare_slices(bitop, xor)
+        self.assertEqual(kind, "low16")
+        read = "ds_read_b64_tr_b16 v[0:1], v1"
+        base = "v_add_u32_e32 v1, 0x10000, v0"
+        for lines in ([read], [base, read, read]):
+            with self.assertRaisesRegex(ValueError, "unresolved LDS"):
+                verifier.lds_addresses(lines)
+        old = ["v_add_u32_e32 v1, 0x10100, v0", read]
+
+        def offset(n):
+            return verifier.compare_slices(old, [base, f"{read} offset:{n}"])[1][-1]
+
+        folded = verifier.compare_slices(
+            ["v_or_b32_e32 v0, v1, v0", "v_xor_b32_e32 v0, v0, v1"],
+            ["v_bitop3_b32 v0, v1, v1, v0 bitop3:0x36"],
+        )[1]
+        self.check_proofs([low[-1], folded[-1], offset(256)], [offset(255)])
+
+    def test_clamp_select(self):
+        ir = """define float @f(float %x, float %y, i1 %c) {
+%a = call float @llvm.amdgcn.fmed3.f32(float %x, float 0.0, float 1.0)
+%b = call float @llvm.amdgcn.fmed3.f32(float %y, float 0.0, float 1.0)
+%r = select i1 %c, float %a, float %b
+ret float %r
+}"""
+        ops = [
+            "v_and_b32_e32 v2, 1, v2",
+            "v_cmp_eq_u32_e32 vcc_lo, 1, v2",
+            "v_cndmask_b32_e32 v0, v1, v0, vcc_lo",
+            "v_max_num_f32_e64 v0, v0, v0 clamp",
+            "s_setpc_b64 s[30:31]",
+        ]
+        with self.assertRaises(ValueError):
+            verifier.clamp_select(ir.replace("1.0", "2.0").splitlines(), ops)
+        swapped = ir.replace("%a, float %b", "%b, float %a")
+        self.check_proofs(
+            [verifier.clamp_select(ir.splitlines(), ops)[-1]],
+            [verifier.clamp_select(swapped.splitlines(), ops)[-1]],
+        )
+
+    def test_fp8_bytes(self):
+        ir = """define <2 x i8> @f(<2 x half> %x) {
+%r = call <2 x i8> @llvm.convert.to.arbitrary.fp.v2i8.v2f16(<2 x half> %x, metadata !"Float8E4M3FN", metadata !"round.tonearest", i1 true)
+ret <2 x i8> %r
+}""".splitlines()
+        mode = "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 23, 1), "
+        ops = [
+            mode + "1",
+            "v_cvt_pk_fp8_f16_e64 v0, v0",
+            "v_lshrrev_b16 v1, 8, v0",
+            mode + "0",
+            "s_set_pc_i64 s[30:31]",
+        ]
+        for i, bad in [
+            (1, "v_cvt_pk_bf8_f16_e64 v0, v0"),
+            (2, "v_lshrrev_b16 v1, 7, v0"),
+            (3, mode + "1"),
+        ]:
+            with self.assertRaises(ValueError):
+                verifier.saturated_pack(ir, ops[:i] + [bad] + ops[i + 1 :])
+        self.check_proofs([verifier.saturated_pack(ir, ops)[-1]], [])
+
+    def test_conversion_mode(self):
+        cvt = "$vgpr4 = V_CVT_PK_FP8_F32_sat_fake16_e64 0, $vgpr0, 0, $vgpr1, undef $vgpr4, 0, implicit $mode, implicit $exec"
+        real = cvt.replace("_sat_", "_")
+        ret = "S_SETPC_B64_return $sgpr30_sgpr31, implicit $vgpr4"
+        on = "S_SETREG_IMM32_B32 1, 1473, implicit-def $mode, implicit $mode"
+        off = on.replace("1, 1473", "0, 1473")
+
+        def trace(ops):
+            return verifier.mode_paths(["bb.0:", cvt, ret], ops)
+
+        with self.assertRaisesRegex(ValueError, "operands"):
+            trace([on, real.replace("$vgpr0", "$vgpr1"), off, ret])
+        with self.assertRaisesRegex(ValueError, "mixed builtin"):
+            verifier.mode_paths([on, real, cvt, ret], [on, off, real, on, real, ret])
+        self.check_proofs(
+            [trace([on, real, off, ret])],
+            [trace([real, off, ret]), trace([on, real, ret])],
+        )
+
+    def test_call_mode(self):
+        ir = """define void @f(float %x) {
+%r = call i8 @llvm.convert.to.arbitrary.fp.i8.f32(float %x, metadata !"Float8E4M3FN", metadata !"round.tonearest", i1 true)
+%ext = zext i8 %r to i32
+call void @use(i32 %ext)
+ret void
+}""".splitlines()
+        mode = "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 23, 1), "
+        call = "s_swap_pc_i64 s[30:31], s[0:1]"
+
+        def trace(middle):
+            ops = (
+                [mode + "1", "v_cvt_pk_fp8_f32 v0, v0, v0"]
+                + middle
+                + ["s_set_pc_i64 s[30:31]"]
+            )
+            return verifier.overflow_mode(ir, ops)[-1]
+
+        # A call requires a clear bit and may leave either value on return.
+        off = mode + "0"
+        self.check_proofs(
+            [trace([off, call, off])], [trace([call, off]), trace([off, call])]
+        )
+
+    def test_legacy_magnitude(self):
+        a = ["v_mul_legacy_f32_e32 v0, v0, v1", "v_sub_f32_e64 v0, |v0|, v2"]
+        b = ["v_mul_legacy_f32_e64 v0, |v0|, |v1|", "v_sub_f32_e32 v0, v0, v2"]
+        with self.assertRaises(ValueError):
+            verifier.compare_slices(a, [b[0].replace("|v0|", "v0"), b[1]])
+        ir = """define float @f(float %a, float %b, float %c) {
+%m = call contract float @llvm.amdgcn.fmul.legacy(float %a, float %b)
+%abs = call float @llvm.fabs.f32(float %m)
+%r = fadd contract float %abs, %c
+ret float %r
+}""".splitlines()
+
+        def mad(x):
+            return verifier.contracted_fma(
+                ir, [f"v_mad_legacy_f32 v0, {x}, |v1|, v2", "s_setpc_b64 s[30:31]"]
+            )[-1]
+
+        self.check_proofs(
+            [verifier.compare_slices(a, b)[1][-1], mad("|v0|")], [mad("-|v0|")]
+        )
 
     def test_mir_range(self):
         before = """---

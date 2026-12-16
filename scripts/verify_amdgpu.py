@@ -32,6 +32,26 @@ set_option maxHeartbeats 2000000
 # Keep the verifier usable directly from stdin. Lean checks these supporting
 # lemmas against the pinned model together with the extracted goals.
 LEMMAS = """
+-- A write supplies the new FP16_OVFL bit. Record the bit at each read.
+private def ovflReads (bit : BitVec 1) : List (Option (BitVec 1)) → List (BitVec 1)
+  | [] => []
+  | some b :: rest => ovflReads b rest
+  | none :: rest => bit :: ovflReads bit rest
+
+private theorem table36 (a b c : BitVec 32) :
+    truthTable a b c 0x36 = (a ||| c) ^^^ b := by
+  ext i hi
+  have mask : (4294967295#32)[i] = true := BitVec.getElem_allOnes i hi
+  simp [truthTable, truthTableWords, tableWords, mask]
+  cases a[i] <;> cases b[i] <;> cases c[i] <;> decide
+
+private theorem table6c (a b c : BitVec 32) :
+    truthTable a b c 0x6c = (a &&& c) ^^^ b := by
+  ext i hi
+  have mask : (4294967295#32)[i] = true := BitVec.getElem_allOnes i hi
+  simp [truthTable, truthTableWords, tableWords, mask]
+  cases a[i] <;> cases b[i] <;> cases c[i] <;> decide
+
 private theorem addComm (x y : Exact) :
     Exact.add .nearestEven x y = Exact.add .nearestEven y x := by
   simp only [Exact.add, Exact.align, Int.min_comm y.exp x.exp, Nat.add_comm, beq_iff_eq]
@@ -921,6 +941,22 @@ def exec_save(save, tail):
     )
 
 
+def absolute_product(a, b):
+    m = re.fullmatch(r"v_mul_(legacy|dx9_zero)_f32_e32 v0, v0, v1", a[0])
+    require(m and len(a) == 2, "unrecognized legacy multiply")
+    ref = "(v0.mul v1).abs"
+    new = "(v0.abs.mul v1.abs)"
+    mul = f"v_mul_{m[1]}_f32_e64 v0, |v0|, |v1|"
+    if a[1] == "v_and_b32_e32 v0, 0x7fffffff, v0":
+        require(b == [mul], "invalid abs multiply")
+    elif a[1] == "v_sub_f32_e64 v0, |v0|, v2":
+        require(b == [mul, "v_sub_f32_e32 v0, v0, v2"], "invalid legacy subtract")
+        ref, new = [f"Exact.sub .nearestEven {x} v2" for x in (ref, new)]
+    else:
+        raise ValueError("unsupported legacy product use")
+    return a, b, "absolute product before rounding", ("Exact", ref, new)
+
+
 def contracted_fma(ir, ops):
     # Check the exact sum before the common rounding step. Assume normal
     # inputs after modifiers so DX9 flushing and zero overrides do not fire.
@@ -942,7 +978,9 @@ def contracted_fma(ir, ops):
         "unsupported FMA exit",
     )
     (line,) = [s for s in ops[:-1] if not s.startswith("s_wait")]
-    inst = re.fullmatch(r"v_fma_(?:legacy|dx9_zero)_f32 v0, (\S+), (\S+), (\S+)", line)
+    inst = re.fullmatch(
+        r"v_(?:fma_(?:legacy|dx9_zero)|mad_legacy)_f32 v0, (\S+), (\S+), (\S+)", line
+    )
     require(inst, "expected legacy FMA")
 
     def source(token):
@@ -996,6 +1034,227 @@ def clean_return(ops):
         "missing return",
     )
     return [x for x in ops[:-1] if not x.startswith(("s_wait", "s_nop "))]
+
+
+def clamp_select(ir, lines):
+    # Treat each recognized clamp as the same unary function. Keep the IR
+    # operand order independent of the reversed cndmask sources.
+    args = re.fullmatch(
+        r"define float @\w+\(float (%\w+), float (%\w+), i1 (%\w+)\) \{", ir[0]
+    )
+    require(
+        args and len(set(args.groups())) == 3 and ir[-1] == "}",
+        "unsupported clamp inputs",
+    )
+    values = dict(zip(args.groups()[:2], ("v0", "v1")))
+    for line in ir[1:-2]:
+        dst, sep, op = line.partition(" = ")
+        require(
+            sep and re.fullmatch(r"%\w+", dst) and dst not in values and dst != args[3],
+            "invalid clamp definition",
+        )
+        mx = re.fullmatch(
+            r"call float @llvm\.maxnum\.f32\(float (%\w+), float 0\.0\)", op
+        )
+        mn = re.fullmatch(
+            r"call float @llvm\.minnum\.f32\(float (%\w+), float 1\.0\)", op
+        )
+        med = re.fullmatch(
+            r"call float @llvm\.amdgcn\.fmed3\.f32\(float (%\w+), float 0\.0, float 1\.0\)",
+            op,
+        )
+        sel = re.fullmatch(r"select i1 (%\w+), float (%\w+), float (%\w+)", op)
+        add = re.fullmatch(r"fadd float (%\w+), (%\w+)", op)
+        if mx or mn or med:
+            x = values.get((mx or mn or med)[1], "")
+            if mn:
+                require(x.startswith("max "), "unmatched minnum")
+                x = x[4:]
+            require(x in ("v0", "v1"), "unknown clamp input")
+            values[dst] = f"max {x}" if mx else f"(clampF {x})"
+        else:
+            require(add or (sel and sel[1] == args[3]), "unsupported clamp operation")
+            x, y = (sel or add).groups()[-2:]
+            require(x in values and y in values, "unknown select operand")
+            values[dst] = (
+                f"(if v2.getLsbD 0 then {values[x]} else {values[y]})"
+                if sel
+                else f"(addF {values[x]} {values[y]})"
+            )
+    ret = re.fullmatch(r"ret float (%\w+)", ir[-2])
+    require(ret and ret[1] in values, "missing clamp return")
+    ref = values[ret[1]]
+    require(
+        "max " not in ref and "if " in ref and "clampF " in ref,
+        "incomplete clamp select",
+    )
+    ops = clean_return(lines)
+    cond = ["v_and_b32_e32 v2, 1, v2", "v_cmp_eq_u32_e32 vcc_lo, 1, v2"]
+
+    def clamp(i):
+        return f"v_max_num_f32_e64 v{i}, v{i}, v{i} clamp"
+
+    if ops == cond + ["v_cndmask_b32_e32 v0, v1, v0, vcc_lo", clamp(0)]:
+        actual = "clampF (if v2 &&& 1#32 = 1#32 then v0 else v1)"
+    else:
+        require(
+            ops
+            == [clamp(0), clamp(1)]
+            + cond
+            + ["v_cndmask_b32_e32 v1, v1, v0, vcc_lo", "v_add_f32_e32 v0, v1, v0"],
+            "unsupported clamp sequence",
+        )
+        actual = (
+            "addF (if v2 &&& 1#32 = 1#32 then clampF v0 else clampF v1) (clampF v0)"
+        )
+    return ir, lines, "select with a shared clamp", (32, ref, actual)
+
+
+def overflow_mode(ir, lines):
+    # Check the mode at the conversion, intervening FP instructions or
+    # call, and return. A call may leave the bit in either state.
+    required, events = [], []
+    require(ir[-2].startswith("ret ") and ir[-1] == "}", "missing FP8 return")
+    for line in ir[1:-1]:
+        if "@llvm.convert.to.arbitrary.fp." in line:
+            require(
+                re.fullmatch(
+                    r'%[\w.]+ = call (?:i8|<2 x i8>) @llvm\.convert\.to\.arbitrary\.fp\.(?:i8\.f32|v2i8\.v2f32)\((?:float|<2 x float>) %[\w.]+, metadata !"Float8E4M3FN", metadata !"round.tonearest", i1 true\)',
+                    line,
+                ),
+                "unexpected saturation request",
+            )
+            required.append("v_cvt_pk_fp8_f32")
+        elif " = uitofp i16 " in line:
+            required.append("v_cvt_f32_u32_e32")
+        elif " = fmul float " in line:
+            required.append("v_mul_f32_e32")
+        elif line.startswith("call void @"):
+            required.append("s_swap_pc_i64")
+        elif line.startswith("ret "):
+            required.append("return")
+        else:
+            require(
+                re.fullmatch(r"%[\w.]+ = (?:bitcast|insertelement|zext) .+", line),
+                "untracked FP operation",
+            )
+    require(required.count("s_swap_pc_i64") <= 1, "multiple calls")
+    ops = clean_return(lines)
+    seen = []
+    for line in ops:
+        write = re.fullmatch(
+            r"s_setreg_imm32_b32 hwreg\(HW_REG_WAVE_MODE, 23, 1\), ([01])", line
+        )
+        op = line.split()[0]
+        if write:
+            events.append("some " + write[1])
+        elif op in required:
+            seen.append(op)
+            events.append("none")
+            if op == "s_swap_pc_i64":
+                events.append("some s0")
+        else:
+            require(
+                op
+                in (
+                    "v_and_b32_e32",
+                    "s_mov_b32",
+                    "s_or_saveexec_b32",
+                    "scratch_store_b32",
+                    "scratch_load_b32",
+                    "v_writelane_b32",
+                    "v_readlane_b32",
+                    "s_add_co_i32",
+                    "s_get_pc_i64",
+                    "s_add_nc_u64",
+                    "s_load_b64",
+                )
+                and "mode" not in line.lower(),
+                "untracked mode instruction",
+            )
+    require(
+        seen + ["return"] == required and "v_cvt_pk_fp8_f32" in seen,
+        "changed FP operations",
+    )
+    ref, actual = mode_trace(
+        ["1" if op == "v_cvt_pk_fp8_f32" else "0" for op in required], events + ["none"]
+    )
+    return (
+        ir,
+        lines,
+        "MODE[23] at FP operations and call boundaries",
+        ("List (BitVec 1)", ref, actual),
+    )
+
+
+def saturated_pack(ir, b):
+    ops = clean_return(b)
+    mode = "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 23, 1), "
+    require(mode + "1" in ops, "software FP8 rounding not modeled")
+    m = re.fullmatch(
+        r'define (i8|<[24] x i8>) @\w+\((half|float|<[24] x (?:half|float)>) (%\w+)\) \{ (%\w+) = call \1 @llvm\.convert\.to\.arbitrary\.fp\.([\w.]+)\(\2 \3, metadata !"(Float8E4M3FN|Float8E5M2)", metadata !"round.tonearest", i1 true\) ret \1 \4 \}',
+        " ".join(ir),
+    )
+    require(m, "unsupported FP8 use")
+    n = int(m[1][1]) if m[1] != "i8" else 1
+    half = "half" in m[2]
+    vec = f"v{n}" if n > 1 else ""
+    ty = "f16" if half else "f32"
+    require(
+        m[5] == f"{vec}i8.{vec}{ty}"
+        and m[2]
+        == (
+            ("half" if half else "float")
+            if n == 1
+            else f"<{n} x {'half' if half else 'float'}>"
+        ),
+        "FP8 type mismatch",
+    )
+    fmt = "fp8" if m[6] == "Float8E4M3FN" else "bf8"
+    op = f"v_cvt_pk_{fmt}_{ty}"
+    require(ops[0] == mode + "1" and ops[-1] == mode + "0", "missing FP8 mode bracket")
+    if half:
+        require(
+            n in (1, 2)
+            and ops[1:-1]
+            == [op + "_e64 v0, v0"] + ["v_lshrrev_b16 v1, 8, v0"] * (n - 1),
+            "unexpected half conversion",
+        )
+        inputs = ["(v0 &&& 65535)", "(v0 >>> 16)"]
+    elif n == 1:
+        require(ops[1:-1] == [op + " v0, v0, v0"], "unexpected scalar conversion")
+        inputs = ["v0", "v0"]
+    else:
+        require(
+            n == 4
+            and ops[1:-1]
+            == [
+                op + " v3, v2, v3",
+                op + " v0, v0, v1",
+                "s_mov_b32 s0, 0xffff",
+                "v_dual_lshlrev_b32 v1, 16, v3 :: v_dual_bitop2_b32 v2, s0, v3 bitop3:0x40",
+                "v_bfe_u32 v3, v3, 8, 8",
+                "v_and_or_b32 v0, v0, 0xffff, v1",
+                "v_lshrrev_b32_e32 v1, 8, v0",
+            ],
+            "unexpected packed conversion",
+        )
+        inputs = ["v0", "v1", "v2", "v3"]
+    # The unused upper half of each packed result is arbitrary.
+    ref = tuple(f"((convert8 {x}).setWidth 32)" for x in inputs)
+
+    def pack(i):
+        return f"((s{i}.setWidth 16) ++ convert8 {inputs[i+1]} ++ convert8 {inputs[i]})"
+
+    lo = pack(0)
+    actual = [lo, f"({lo} >>> 8)"]
+    if n == 4:
+        hi = pack(2)
+        mask = "((BitVec.allOnes 16).setWidth 32)"
+        word = f"(({lo} &&& {mask}) ||| ({hi} <<< 16))"
+        actual = [word, f"({word} >>> 8)", f"({hi} &&& {mask})", f"({hi} >>> 8)"]
+    result = tuple(f"(({x}.setWidth 8).setWidth 32)" for x in actual[:n])
+    return ir, b, f"{fmt} saturated result bytes", (32, ref[:n], result)
 
 
 def packed_bfloat(ir, ops):
@@ -1546,7 +1805,49 @@ def changed(a, b):
     return compare_slices(a, b)[1]
 
 
+def lds_addresses(lines):
+    # Compare a multiset of read addresses relative to one shared live-in.
+    # Loads overwrite the destination pair even if it held a base register.
+    bases, written, reads = set(), set(), []
+    offsets = {}
+    for line in lines:
+        add = re.fullmatch(r"v_add_u32_e32 (v\d+), (0x[\da-f]+), (v\d+)", line)
+        if add:
+            dst, imm, src = add.groups()
+            require(
+                src not in written and dst not in offsets and int(imm, 0) < 2**32,
+                "invalid LDS base",
+            )
+            bases.add(src)
+            written.add(dst)
+            offsets[dst] = int(imm, 0)
+            continue
+        read = re.fullmatch(
+            r"ds_read_b64_tr_b16 (v\[\d+:\d+\]), (v\d+)(?: offset:(\d+))?", line
+        )
+        require(read and read[2] in offsets, "unresolved LDS read address")
+        pair = register_words(read[1])
+        extra = int(read[3] or 0)
+        require(len(pair) == 2 and extra < 65536, "invalid LDS read")
+        reads.append((offsets[read[2]], extra))
+        written.update(pair)
+        for reg in pair:
+            offsets.pop(reg, None)
+    require(len(bases) == 1 and reads, "expected one LDS base")
+    return tuple(f"(v0 + {base}) + {extra}" for base, extra in sorted(reads, key=sum))
+
+
 def compare_slices(a, b):
+    if any(line.startswith("ds_read_b64_tr_b16 ") for line in b):
+        left, right = map(lds_addresses, (a, b))
+        require(len(left) == len(right), "different LDS read counts")
+        return "lds", (
+            a,
+            b,
+            "read addresses relative to shared base",
+            (32, left, right),
+        )
+
     if any(s.startswith("ds_cmpstore_") for s in b) and any(
         s.startswith("v_bitop3_b32 ") for s in b
     ):
@@ -1560,6 +1861,27 @@ def compare_slices(a, b):
     while a and b and a[-1] == b[-1]:
         suffix.append(a.pop())
         b.pop()
+    if a and a[0].startswith(("v_mul_legacy_", "v_mul_dx9_zero_")):
+        return "magnitude", absolute_product(a, b)
+    if len(a) == len(b) == 1 and a[0].startswith("v_bitop3_b16 "):
+        require(
+            re.fullmatch(r"v_bitop3_b16 v0, v\d+, v\d+, v\d+ bitop3:\w+", a[0])
+            and b[0].startswith(("v_bitop3_b32 v0, ", "v_xor3_b32 v0, ")),
+            "unsupported half BITOP3",
+        )
+        lhs, rhs = (
+            expression([line])[1] for line in (a[0].replace("_b16 ", "_b32 "), b[0])
+        )
+        return "low16", (
+            a,
+            b,
+            "v0 low half",
+            (
+                16,
+                f"(({lhs} : BitVec 32).setWidth 16)",
+                f"(({rhs} : BitVec 32).setWidth 16)",
+            ),
+        )
     if (
         prefix
         and prefix[-1] == "s_mov_b32 s0, 0xffff0000"
@@ -2284,13 +2606,18 @@ def theorem(name, pair):
             binder += " (lane : Nat)"
     elif assumptions and assumptions[0] == "mir" and len(assumptions) > 1:
         binder += f" (_inRange : v1.toNat + {assumptions[1]} ≤ {width})"
+    if width == "List (BitVec 1)" and vs:
+        binder = f"({' '.join(vs)} : BitVec 1)"
     if width == "Exact":
-        binder = "(v0 v1 v2 : Exact)"
+        binder = f"({' '.join(vs)} : Exact)"
     elif width == "Nat":
         binder = "(s4 : BitVec 32)" + "".join(
             f" (nuw{i} : {h})" for i, h in enumerate(assumptions[0])
         )
     for fn, signature in (
+        ("convert8", "BitVec 32 → BitVec 8"),
+        ("clampF", "BitVec 32 → BitVec 32"),
+        ("addF", "BitVec 32 → BitVec 32 → BitVec 32"),
         ("cvtByte", "BitVec 8 → BitVec 32"),
         ("pkMaxf", "BitVec 32 → BitVec 32 → BitVec 32"),
         ("pkMaxi", "BitVec 32 → BitVec 32 → BitVec 32"),
@@ -2313,8 +2640,28 @@ def theorem(name, pair):
 
 
 def word_proof(width, lhs, rhs, mir=False):
-    if lhs == rhs:
+    if lhs == rhs or rhs.startswith("ovflReads "):
         return "  rfl"
+    # Fold the two LDS offsets without bit-blasting the address.
+    if re.fullmatch(r"\(v0 \+ \d+\) \+ \d+", lhs):
+        return "  simp only [BitVec.add_assoc] <;> rfl"
+    if "convert8 " in lhs:
+        return """  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.getLsbD_setWidth, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ushiftRight,
+    BitVec.getLsbD_or, BitVec.getLsbD_and, BitVec.getLsbD_allOnes, BitVec.getLsbD_append]
+  all_goals grind"""
+    if "clampF " in lhs:
+        return """  rw [BitVec.and_one_eq_setWidth_ofBool_getLsbD]
+  cases v2.getLsbD 0 <;> rfl"""
+    if "truthTable " in rhs and " 0x36)" in rhs:
+        return "  simp only [table36, table6c, BitVec.or_comm]"
+    if width == 16 and "truthTable " in lhs:
+        return """  ext i hi
+  have h : i < 32 := by omega
+  have mask : (65535#16)[i] = true := BitVec.getElem_allOnes i hi
+  simp [BitVec.getElem_setWidth, h, truthTable, truthTableWords, tableWords, mask]
+  all_goals grind"""
     if lhs.startswith("waveAdd "):
         return "  exact waveSub _ _"
     if mir:
@@ -2692,7 +3039,10 @@ def cases(before, after):
                     kind == "changed"
                     and "@llvm.amdgcn.fmul.legacy" in body
                     and any(
-                        x.startswith(("v_fma_legacy_", "v_fma_dx9_zero_")) for x in b
+                        x.startswith(
+                            ("v_fma_legacy_", "v_fma_dx9_zero_", "v_mad_legacy_")
+                        )
+                        for x in b
                     )
                 ):
                     kind = "contract"
@@ -2704,6 +3054,27 @@ def cases(before, after):
                 ):
                     kind = "offset"
                     result = buffer_offsets(ir, b)
+                elif "@llvm.convert.to.arbitrary.fp." in body and "Float8" in body:
+                    kind = "fp8"
+                    require(
+                        re.search(
+                            r"\s-mtriple=amdgpu13\.10(?:-amd-amdhsa)?\s", runs[line][0]
+                        )
+                        and "strictfp" not in ir[0],
+                        "software or strict FP8 conversion outside proof",
+                    )
+                    if any(" = fmul " in x or x.startswith("call void @") for x in ir):
+                        kind = "ovfl"
+                        result = overflow_mode(ir, b)
+                    else:
+                        result = saturated_pack(ir, b)
+                elif (
+                    kind == "added"
+                    and " = select i1 " in body
+                    and any(x.endswith(" clamp") for x in b)
+                ):
+                    kind = "clamp"
+                    result = clamp_select(ir, b)
                 elif kind == "added" and " = fptrunc " in body and " x bfloat>" in body:
                     kind = "bf16"
                     result = packed_bfloat(ir, b)
@@ -2947,6 +3318,120 @@ def mir_exec(src, dst, body):
     return 64, lhs, rhs, "mir"
 
 
+def mode_trace(required, events):
+    require(required, "no FP16_OVFL reads")
+    return "[" + ", ".join(required) + "]", "ovflReads 0 [" + ", ".join(events) + "]"
+
+
+def mir_ovfl(src, dst, owns):
+    # Match operations and operands independently of inserted mode writes.
+    # A hand-written setreg suppresses the normal return requirement.
+    immediate = r"S_SETREG_IMM32_B32 ([01]), 1473, implicit-def \$mode, implicit \$mode"
+    dynamic = "S_SETREG_B32 $sgpr0, 1473, implicit-def $mode, implicit $mode"
+    explicit = any(x.startswith("S_SETREG") for x in src)
+    require(src and dst, "empty mode path")
+    if explicit:
+        require(
+            src[0] == dst[0] and not any(x.startswith("S_SETREG") for x in src[1:]),
+            "unsupported explicit mode write",
+        )
+    require(owns or src == dst, "changed mode sequence without saturating operations")
+
+    def trace(lines, source):
+        require(
+            lines[-1].startswith(("S_SETPC_B64_return ", "S_ENDPGM ")),
+            "missing mode exit",
+        )
+        ops, events, required = [], [], []
+        manual = "0"
+        for line in lines:
+            write = re.fullmatch(immediate, line)
+            if line == dynamic:
+                require(
+                    dynamic in src and src[0] == dst[0] == dynamic,
+                    "unmatched dynamic mode write",
+                )
+            if write or line == dynamic:
+                manual = write[1] if write else "s0"
+                events.append("some " + manual)
+                continue
+            if line == "S_SETREG_IMM32_B32 0, 2177, implicit-def $mode, implicit $mode":
+                continue  # DP_ROUND does not overlap FP16_OVFL.
+            opcode = line.split(" = ")[-1].split()[0]
+            cvt = re.fullmatch(
+                r"V_CVT_PK_(FP8|BF8)_F(16|32)(_sat)?_(fake16|t16)_e64", opcode
+            )
+            if cvt:
+                require(source or not cvt[3], "saturating pseudo still present")
+                require(
+                    not source or not owns or cvt[3],
+                    "mixed builtin and saturating conversions",
+                )
+                bit = "1" if cvt[3] else manual
+            elif opcode in ("V_MUL_F32_e32", "V_ADD_F64_pseudo_e64"):
+                bit = "0" if owns else manual
+            elif opcode == "S_SETPC_B64_return":
+                bit = None if explicit else "0"
+            else:
+                require(
+                    opcode
+                    in (
+                        "V_ADD_U32_e32",
+                        "V_WMMA_F32_16X16X32_F16_w32_twoaddr",
+                        "S_ENDPGM",
+                    )
+                    and "$mode" not in line,
+                    "unsupported mode use",
+                )
+                bit = None
+            ops.append(line.replace("_sat_", "_"))
+            if bit is not None:
+                required.append(bit)
+                events.append("none")
+        return ops, required, events
+
+    old, required, _ = trace(src, True)
+    new, _, events = trace(dst, False)
+    require(old == new, "changed MIR operands or instructions")
+    return mode_trace(required, events)
+
+
+def mode_paths(raw, expected):
+    # Accept a single block or a conditional branch over a fallthrough block.
+    def paths(lines):
+        labels = [x for x in lines if x.startswith("bb.")]
+        if len(labels) <= 1:
+            return [mir_operations(lines)]
+        require(labels == ["bb.0:", "bb.1:", "bb.2:"], "unsupported mode CFG")
+        edges = [
+            re.sub(r"\(0x[0-9a-fA-F]+\)", "", x)
+            for x in lines
+            if x.startswith("successors:")
+        ]
+        require(
+            edges == ["successors: %bb.1, %bb.2", "successors: %bb.2"],
+            "unsupported mode successors",
+        )
+        i, j = lines.index(labels[1]), lines.index(labels[2])
+        entry = mir_operations(lines[:i])
+        require(
+            entry
+            == [
+                "S_CMP_EQ_U32 $sgpr0, 0, implicit-def $scc",
+                "S_CBRANCH_SCC1 %bb.2, implicit $scc",
+            ],
+            "unsupported mode branch",
+        )
+        fallthrough, join = map(mir_operations, (lines[i:j], lines[j:]))
+        return [fallthrough + join, join]
+
+    src, dst = paths(raw), paths(expected)
+    require(len(src) == len(dst), "changed mode CFG")
+    owns = any("_sat_" in line for line in raw)
+    pairs = [mir_ovfl(a, b, owns) for a, b in zip(src, dst)]
+    return ("List (BitVec 1)", *map(tuple, zip(*pairs)))
+
+
 def mir_cases(before, after):
     def documents(text):
         docs = re.findall(r"^---[ \t]*\n(.*?)^\.\.\.", text, re.M | re.S)
@@ -2962,7 +3447,16 @@ def mir_cases(before, after):
         )
         return blocks
 
-    if not re.search(r"\b(?:G_[US]BFX|V_CMPX_\w+)\b", after):
+    # For new mode tests, compare saturating pseudos to the checked code.
+    # An edit to an existing test may concern a different MODE field.
+    ovfl = (
+        not before
+        and "V_CVT_PK_" in after
+        and re.search(
+            r"^# RUN: llc -mtriple=amdgpu13\.10 -passes=si-mode-register ", after, re.M
+        )
+    )
+    if not ovfl and not re.search(r"\b(?:G_[US]BFX|V_CMPX_\w+)\b", after):
         raise ValueError("MIR outside proof")
     old, blocks = documents(before), documents(after)
 
@@ -2979,6 +3473,7 @@ def mir_cases(before, after):
         prefix = re.findall(r"--?check-prefix=([\w-]+)", run)
         require(prefix or "prefix" not in run, "unsupported MIR prefixes")
         prefixes.update(prefix or ["CHECK"])
+    require(not ovfl or len(runs(after)) == 1, "multiple mode register runs")
     require(len(prefixes) == 1, "multiple MIR check prefixes")
     prefix = prefixes.pop()
     require(
@@ -2988,7 +3483,7 @@ def mir_cases(before, after):
     for name, body in blocks.items():
         if old.get(name) == body:
             continue
-        kind = "mir_exec" if "V_CMPX_" in body else "mir_field"
+        kind = "mir_ovfl" if ovfl else "mir_exec" if "V_CMPX_" in body else "mir_field"
         try:
             errors = list(mir_range_errors("", body + "..."))
             require(not errors, "; ".join(errors))
@@ -3011,7 +3506,9 @@ def mir_cases(before, after):
             expected = [" ".join(x.split()) for _, x in checks[1:]]
             src, dst = map(mir_operations, (raw, expected))
             require(src and dst, "empty MIR sequence")
-            if kind == "mir_exec":
+            if kind == "mir_ovfl":
+                pair = mode_paths(raw, expected)
+            elif kind == "mir_exec":
                 labels = [x for x in raw if x.startswith("bb.")]
                 require(labels, "missing EXEC block")
                 if len(labels) > 1:
@@ -3102,6 +3599,30 @@ def render_comment(template, base, head, totals, revision):
             "load consumers",
             "We compared explicit consumer inputs and store data given matching completed reads and shared byte conversions and packed maxima. This excludes implicit uses, waits and memory ordering.",
         ),
+        "ovfl": (
+            "overflow modes",
+            "We checked only MODE bit 23 at FP operations, calls and return, given a clear entry bit and an arbitrary bit after calls. This excludes data results.",
+        ),
+        "mir_ovfl": (
+            "MIR overflow modes",
+            "We checked MODE bit 23 at the listed conversions and FP operations and at ordinary returns without explicit mode writes. We assume a clear entry bit and omit other fields and numeric results.",
+        ),
+        "fp8": (
+            "FP8 and BF8 packs",
+            "We checked the GFX13 mode bracket and result bytes assuming the same saturated RNE conversions and MODE bit 23 clear at entry. Conversion semantics and software expansion are excluded.",
+        ),
+        "clamp": (
+            "clamp selects",
+            "We checked selection and reuse given a common clamp and addition. This assumes the same clamp behavior for NaNs, signed zero and denormals.",
+        ),
+        "lds": (
+            "LDS read addresses",
+            "We compared multisets of byte addresses relative to a shared base. This excludes read ordering, loaded values and their uses.",
+        ),
+        "low16": (
+            "low half results",
+            "We compared only the low 16 result bits for shared register inputs.",
+        ),
         "fma_inputs": (
             "packed FMA inputs",
             "We compared the four operand triples before floating-point arithmetic.",
@@ -3130,9 +3651,13 @@ def render_comment(template, base, head, totals, revision):
             "BF16 packs",
             "We checked lane routing and packing given the same converted BF16 lanes. Conversion, rounding and store effects are assumed.",
         ),
+        "magnitude": (
+            "legacy product magnitudes",
+            "We compared exact products and differences on normal inputs before rounding, excluding exceptional values and flushing.",
+        ),
         "contract": (
             "contracted sums",
-            "We compared exact sums before rounding for contracted legacy FMA with normal inputs. We did not compare fused and unfused results or check exceptional values, flushing or rounding.",
+            "We compared exact sums before rounding for contracted legacy FMA and MAD with normal inputs. We did not compare fused and unfused results or check exceptional values, flushing or rounding.",
         ),
     }
     for kind, description in [
