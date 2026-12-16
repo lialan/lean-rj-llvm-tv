@@ -1024,6 +1024,60 @@ body: |
             with self.assertRaises(ValueError):
                 words("\n".join(copy).replace(old, new).splitlines(), False)
 
+    def test_image_rename(self):
+        wqm = ["s_mov_b32 s4, exec_lo", "s_wqm_b32 exec_lo, exec_lo"]
+        restore = "s_and_b32 exec_lo, exec_lo, s4"
+        sample = (
+            "image_sample v[0:3], v5, rsrcidx(v4), s[0:3] dmask:0xf dim:SQ_RSRC_IMG_1D"
+        )
+        wait = "s_wait_samplecnt 0x0"
+        before = wqm + [
+            "v_dual_mov_b32 v5, v1 :: v_dual_mov_b32 v4, v0",
+            restore,
+            sample,
+            wait,
+        ]
+        after = wqm + [
+            restore,
+            sample.replace("0:3", "1:4", 1).replace("v5", "v1").replace("v4", "v0"),
+            wait,
+            "v_dual_mov_b32 v1, v2 :: v_dual_mov_b32 v0, v1",
+            "v_dual_mov_b32 v3, v4 :: v_dual_mov_b32 v2, v3",
+        ]
+
+        # Both right-hand moves must see the old value of the left destination.
+        def rename(old, new):
+            return verifier.image_rename(old, new)[-1]
+
+        tfe = [
+            "v_mov_b32_e32 v2, 0",
+            "v_mov_b32_e32 v3, 0",
+            "image_load v[2:3], v1, rsrcidx(v0) dmask:0x1 dim:SQ_RSRC_IMG_1D tfe",
+            "s_wait_loadcnt 0x0",
+            "v_mov_b32_e32 v0, v2",
+            "global_store_b32 v6, v3, s[0:1]",
+        ]
+        self.check_proofs(
+            [rename(before, after)],
+            [
+                rename(
+                    before, [x.replace("rsrcidx(v0)", "rsrcidx(v1)") for x in after]
+                ),
+                rename(before, after[:-1]),
+                rename(tfe, tfe[1:]),
+                rename(tfe, tfe[:-1] + [tfe[-1].replace("v3", "v2")]),
+            ],
+        )
+        for old, new in (
+            (restore, "s_and_b32 exec_lo, exec_lo, s5"),
+            ("dmask:0xf", "dmask:0x3"),
+            (wait, "s_wait_samplecnt 0x1"),
+            ("v0, v1", "v1, v1"),
+            ("v3, v4", "v3, v256"),
+        ):
+            with self.assertRaises(ValueError):
+                rename(before, [x.replace(old, new) for x in after])
+
     def test_sgpr_rename(self):
         def kernel(dst, lo, hi, addr="s[4:5]", store="s[0:1]"):
             ops = [

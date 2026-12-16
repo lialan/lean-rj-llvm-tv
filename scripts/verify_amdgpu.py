@@ -2244,6 +2244,98 @@ def scalar_rename(a, b):
     return a, b, "scalar operand words", ("trace", src, dst)
 
 
+def image_trace(ops):
+    # Follow one initially active lane. WQM may add helpers, but only
+    # lane-local copies can run before the original EXEC is restored.
+    images = [i for i, x in enumerate(ops) if x.startswith("image_")]
+    require(len(images) == 1, "expected one image operation")
+    i = images[0]
+    before, after = ops[:i], ops[i + 1 :]
+    img = re.fullmatch(
+        r"(image_(?:gather4|sample|get_lod|msaa_load|load)\w*) (v\[\d+:\d+\]), "
+        r"(v\d+|\[v[\d,: v\[\]]+\]), (s\[0:7\], )?rsrcidx\((s0|v\d+)\)"
+        r"((?:, s\[0:3\])? dmask:0x[1-9a-f] dim:SQ_RSRC_IMG_\w+(?: unorm)?"
+        r"(?: tfe)?(?: [ad]16)?(?: th:TH_LOAD_\w+)?)",
+        ops[i],
+    )
+    require(img, "unsupported indexed image")
+    wait = "load" if img[1] == "image_load" else "sample"
+    require(after[:1] == [f"s_wait_{wait}cnt 0x0"], "missing image wait")
+    shape, steps = [], []
+    if before and before[0].startswith("s_mov_b32 "):
+        save = re.fullmatch(r"s_mov_b32 (s4|s8), exec_lo", before[0])
+        require(
+            save
+            and before[1:2] == ["s_wqm_b32 exec_lo, exec_lo"]
+            and before[-1] == f"s_and_b32 exec_lo, exec_lo, {save[1]}"
+            and not (save[1] == "s4" and img[4]),
+            "unmatched WQM save or restore",
+        )
+        shape.append(save[1])
+        before = before[2:-1]
+
+    def reg(s):
+        require(re.fullmatch(r"v\d+", s) and int(s[1:]) < 256, "invalid image VGPR")
+        return int(s[1:])
+
+    def moves(lines, pack=False):
+        for line in lines:
+            single = re.fullmatch(r"v_mov_b32_e32 (v\d+), (v\d+|0)", line)
+            dual = re.fullmatch(
+                r"v_dual_mov_b32 (v\d+), (v\d+|0) :: v_dual_mov_b32 (v\d+), (v\d+|0)",
+                line,
+            )
+            if single or dual:
+                pairs = (single or dual).groups()
+                copies = tuple(
+                    (reg(d), 256 if s == "0" else reg(s))
+                    for d, s in zip(pairs[::2], pairs[1::2])
+                )
+                require(len(dict(copies)) == len(copies), "overlapping dual writes")
+                steps.append(((), copies))
+                continue
+            # Compare inputs to identical packing operations, including the
+            # old high half of a partial write. Slot 256 denotes shared zero.
+            perm = re.fullmatch(r"v_perm_b32 (v\d+), (v\d+), (v\d+), 0x5040100", line)
+            half = re.fullmatch(r"v_mov_b16_e32 (v\d+)\.l, (v\d+)\.l", line)
+            require(pack and (perm or half), "unsupported image copy")
+            reads = (
+                (reg(perm[2]), reg(perm[3])) if perm else (reg(half[1]), reg(half[2]))
+            )
+            shape.append(line.split()[0])
+            steps.append((reads, ((reg((perm or half)[1]), 256 + len(shape)),)))
+
+    moves(before, pack=True)
+    dst = tuple(map(reg, register_words(img[2])))
+    require(2 <= len(dst) <= 4, "unsupported image result width")
+    coords = img[3][1:-1].split(", ") if img[3].startswith("[") else [img[3]]
+    groups = [register_words(token) for token in coords]
+    inputs = tuple(reg(r) for group in groups for r in group)
+    if img[5] != "s0":
+        inputs += (reg(img[5]),)
+    if " tfe" in img[6]:
+        inputs += dst
+    shape.append(
+        (img[1], len(dst), tuple(map(len, groups)), img[4], img[5] == "s0", img[6])
+    )
+    steps.append((inputs, tuple((r, 256 + len(shape) + j) for j, r in enumerate(dst))))
+    store = re.fullmatch(r"global_store_b32 (v\d+), (v\d+), s\[0:1\]", after[-1])
+    moves(after[1:-1] if store else after[1:])
+    if store:
+        require(" tfe" in img[6], "unexpected status store")
+        shape.append("store")
+        steps.append(((reg(store[1]), reg(store[2])), ()))
+    steps.append((tuple(range(len(dst) - bool(store))), ()))
+    return shape, tuple(steps)
+
+
+def image_rename(a, b):
+    left, src = image_trace(a)
+    right, dst = image_trace(b)
+    require(left == right, "different image operations or masks")
+    return a, b, "image operands and result words", ("trace", src, dst)
+
+
 def compare_slices(a, b):
     if any(line.startswith("ds_read_b64_tr_b16 ") for line in b):
         left, right = map(lds_addresses, (a, b))
@@ -4416,6 +4508,20 @@ def cases(before, after, output=None):
                 elif (
                     kind == "changed"
                     and "-mtriple=amdgpu13.10 " in runs[line][0]
+                    and ir[0].startswith(
+                        ("define amdgpu_ps <4 x float>", "define amdgpu_ps <4 x half>")
+                    )
+                    and any(x.startswith("image_") and "rsrcidx(" in x for x in b)
+                ):
+                    kind = "image_rename"
+                    for block, prefixes in ((old[fn], base), (body, new)):
+                        contiguous_checks(
+                            block, prefixes, fn, "; return to shader part epilog"
+                        )
+                    result = image_rename(a, b)
+                elif (
+                    kind == "changed"
+                    and "-mtriple=amdgpu13.10 " in runs[line][0]
                     and ir[0].startswith("define amdgpu_kernel ")
                     and any(x.startswith("global_store_b") for x in b)
                     and any(
@@ -6130,6 +6236,10 @@ def render_comment(template, base, head, totals, revision):
         "tensor": (
             "tensor descriptor inserts",
             "We checked the inserted descriptor word and any mixed-use XOR input assuming uniform VMEM results and the HSA argument layout. This excludes other words and memory effects.",
+        ),
+        "image_rename": (
+            "indexed image register moves",
+            "We checked image inputs, TFE initialization, returned words and status stores for initially active lanes given shared packing and image results. This excludes helper lanes and memory timing.",
         ),
         "sgpr_rename": (
             "scalar register renames",

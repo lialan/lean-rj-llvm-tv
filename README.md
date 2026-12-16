@@ -370,6 +370,13 @@ The `kind` column identifies the property proved. Each check has a limited scope
   It assumes the HSA argument layout, completed loads and the same VMEM
   result in the first and current active lanes. It does not establish
   uniformity, memory ordering, other descriptor words or the final store.
+* `image_rename` compares single-block GFX13 indexed image sequences for
+  an initially active lane. It checks the WQM save and restore when present,
+  reads dual moves in parallel, compares coordinate and index inputs, and
+  includes old destination words for TFE. It checks the leading output VGPRs
+  for the image tuple, excluding a separately stored status word whose store
+  operands are checked instead. It assumes shared image and packing results
+  for equal inputs and excludes helper lanes, memory timing and the ABI.
 * `sgpr_rename` checks the scalar words read by matched GFX13 permlane kernels.
   Each address is read before updating the load destination, even when they
   overlap. Vector operands, opcodes and store layout must match. The model
