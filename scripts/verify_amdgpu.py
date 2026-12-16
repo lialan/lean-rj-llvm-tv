@@ -3097,6 +3097,44 @@ def added(body, b):
 
 
 def theorem(name, pair):
+    if pair[0] == "buffer_product":
+        return f"""
+private theorem {name}Product (a b c d : BitVec 32) :
+    let p := a.setWidth 64 * c.setWidth 64
+    ((p.extractLsb' 32 32 + a * d + b * c) ++ (p.extractLsb' 0 32)) =
+       ((b ++ a) * (d ++ c) : BitVec 64) := by
+  apply BitVec.toNat_inj.mp
+  simp only [BitVec.toNat_append_eq_mul_add, BitVec.toNat_mul, BitVec.toNat_add, BitVec.extractLsb',
+    BitVec.toNat_setWidth_of_le (by decide : 32 ≤ 64), Nat.shiftRight_eq_div_pow, BitVec.toNat_ofNat]
+  rw [show (b.toNat * 2^32 + a.toNat) * (d.toNat * 2^32 + c.toNat) =
+      b.toNat*d.toNat * 2^64 + (a.toNat*d.toNat + b.toNat*c.toNat) * 2^32 + a.toNat*c.toNat by
+        grind]
+  omega
+
+theorem {name} (id first lo hi baseLo baseHi tid : BitVec 32) (uniform : first = id) :
+    let p := first.setWidth 64 * lo.setWidth 64
+    let off := ({pair[1]} ++ {pair[2]}) <<< 2
+    let sum := baseLo.setWidth 33 + (off.extractLsb' 0 32).setWidth 33
+    let top := baseHi + off.extractLsb' 32 32 + (sum.extractLsb' 32 1).setWidth 32
+    let ptr := (baseHi ++ baseLo) + ((id.signExtend 64 * (hi ++ lo)) <<< 2)
+    [sum.setWidth 32, top &&& 0xffff#32, 0xffffffff, 0x31004000, tid <<< 2] =
+      [ptr.extractLsb' 0 32, ptr.extractLsb' 32 16 |>.setWidth 32, -1, 822099968, tid <<< 2] := by
+  subst first
+  dsimp only
+  rw [{name}Product, show id.sshiftRight 31 ++ id = id.signExtend 64 by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [BitVec.getLsbD_signExtend]
+    all_goals grind]
+  generalize (id.signExtend 64 * (hi ++ lo)) <<< 2 = offset
+  simp only [List.cons.injEq, and_true]
+  refine ⟨?_, ?_, rfl⟩ <;> apply BitVec.toNat_inj.mp
+  all_goals simp only [BitVec.toNat_and, show (0xffff#32).toNat = 2^16-1 by rfl,
+    Nat.and_two_pow_sub_one_eq_mod, BitVec.toNat_append_eq_mul_add, BitVec.toNat_add,
+    BitVec.extractLsb', BitVec.toNat_setWidth, Nat.shiftRight_eq_div_pow, BitVec.toNat_ofNat]
+  all_goals omega
+#print axioms {name}
+"""
     if pair[0] == "uniform_words":
         return f"""
 theorem {name} (arg : Nat → BitVec 32) (vm : Nat → Nat → BitVec 32)
@@ -4235,6 +4273,106 @@ def kernel_output(text, fn, target):
     return ops
 
 
+def buffer_product(ops):
+    # The MAD reads the old v0. All lane reads select the same active lane.
+    require(
+        len(ops) == 9
+        and ops[:2]
+        == [
+            "v_readfirstlane_b32 s4, v0",
+            "v_mad_u64_u32 v[0:1], s[0:1], v0, s6, 0",
+        ],
+        "unsupported wide multiply",
+    )
+    regs = {
+        "s4": "first",
+        "s6": "lo",
+        "s7": "hi",
+        "v0": "(p.extractLsb' 0 32)",
+        "v1": "(p.extractLsb' 32 32)",
+    }
+    for op in ops[2:]:
+        m = re.fullmatch(r"(\w+) (s[0145]), ([sv]\d+)(?:, (s\d+|31))?", op)
+        require(m and m[3] in regs, "untracked product operand")
+        code, dst, x, y = m.groups()
+        if code == "s_ashr_i32" and x.startswith("s") and y == "31":
+            expr = f"({regs[x]}.sshiftRight 31)"
+        elif code == "v_readfirstlane_b32" and x.startswith("v") and not y:
+            expr = regs[x]
+        else:
+            require(
+                code in ("s_mul_i32", "s_add_i32") and x.startswith("s") and y in regs,
+                "unsupported product instruction",
+            )
+            symbol = "*" if code == "s_mul_i32" else "+"
+            expr = f"({regs[x]} {symbol} {regs[y]})"
+        regs[dst] = expr
+    require("s0" in regs and "s1" in regs, "incomplete product")
+    return "buffer_product", regs["s1"], regs["s0"]
+
+
+def uniform_buffer(ir, ops, fn):
+    require(
+        ir
+        == [
+            f"define amdgpu_kernel void @{fn}(ptr addrspace(1) %table, ptr addrspace(1) %blocks, ptr addrspace(1) %out, i64 %stride) {{",
+            "%tid = call i32 @llvm.amdgcn.workitem.id.x()",
+            "%dst = getelementptr i32, ptr addrspace(1) %out, i32 %tid",
+            "store i32 %tid, ptr addrspace(1) %dst",
+            "%id = load i32, ptr addrspace(1) %table",
+            "%wide = sext i32 %id to i64",
+            "%offset = mul i64 %wide, %stride",
+            "%block = getelementptr i32, ptr addrspace(1) %blocks, i64 %offset",
+            "%rsrc = call ptr addrspace(8) @llvm.amdgcn.make.buffer.rsrc.p8.p1.i32(ptr addrspace(1) %block, i16 0, i32 -1, i32 822099968)",
+            "%voffset = shl i32 %tid, 2",
+            "%x = call i32 @llvm.amdgcn.raw.ptr.buffer.load.i32(ptr addrspace(8) %rsrc, i32 %voffset, i32 0, i32 0)",
+            "store i32 %x, ptr addrspace(1) %dst",
+            "ret void",
+            "}",
+        ],
+        "unsupported buffer address IR",
+    )
+    # Bind the arithmetic slice to the kernarg load and the actual buffer use.
+    prefix = [
+        "s_load_dwordx8 s[0:7], s[8:9], 0x0",
+        "v_lshlrev_b32_e32 v5, 2, v0",
+        "s_add_i32 s12, s12, s17",
+        "s_mov_b32 flat_scratch_lo, s13",
+        "s_lshr_b32 flat_scratch_hi, s12, 8",
+        "s_waitcnt lgkmcnt(0)",
+        "v_mov_b32_e32 v4, s5",
+        "v_add_u32_e32 v3, vcc, s4, v5",
+        "v_addc_u32_e32 v4, vcc, 0, v4, vcc",
+        "v_mov_b32_e32 v1, s0",
+        "v_mov_b32_e32 v2, s1",
+        "flat_store_dword v[3:4], v0",
+        "flat_load_dword v0, v[1:2]",
+        "s_mov_b32 s11, 0x31004000",
+        "s_mov_b32 s10, -1",
+        "s_waitcnt vmcnt(0)",
+    ]
+    suffix = [
+        "s_lshl_b64 s[0:1], s[0:1], 2",
+        "s_add_u32 s8, s2, s0",
+        "s_addc_u32 s0, s3, s1",
+        "s_and_b32 s9, s0, 0xffff",
+        "buffer_load_dword v0, v5, s[8:11], 0 offen",
+        "s_waitcnt vmcnt(0)",
+        "flat_store_dword v[3:4], v0",
+        "s_endpgm",
+    ]
+    require(
+        ops[: len(prefix)] == prefix and ops[-len(suffix) :] == suffix,
+        "unexpected buffer setup or carry chain",
+    )
+    return (
+        ir,
+        ops,
+        "descriptor and vector offset",
+        buffer_product(ops[len(prefix) : -len(suffix)]),
+    )
+
+
 def tensor_words(ops, mixed):
     # Track only descriptor word 2 and the input to the mixed-use XOR.
     # A vector expression is evaluated at the current lane or the first one.
@@ -4575,6 +4713,18 @@ def cases(before, after, output=None):
                 ):
                     kind = "contract"
                     result = contracted_fma(ir, b)
+                elif (
+                    not before
+                    and "@llvm.amdgcn.make.buffer.rsrc." in body
+                    and runs[line][0].strip()
+                    == "; RUN: llc -mtriple=amdgpu8.02-amd-amdhsa -verify-machineinstrs < %s"
+                ):
+                    kind = "uniform_buffer"
+                    require(output, "buffer address requires llc output")
+                    ops = kernel_output(
+                        output(line)[-1], fn, "amdgpu8.02-amd-amdhsa-unknown-gfx802"
+                    )
+                    result = uniform_buffer(ir, ops, fn)
                 elif (
                     kind == "added"
                     and ".s.buffer.load." in body
@@ -6232,6 +6382,10 @@ def render_comment(template, base, head, totals, revision):
         "wave": (
             "wave atomic deltas",
             "We proved the update and any returned prefix values for serialized active lanes. We assume a common address, correct population and rank, election and broadcast. This excludes concurrency and memory-model refinement.",
+        ),
+        "uniform_buffer": (
+            "GFX8 buffer addresses",
+            "We checked the four descriptor words and vector offset assuming the HSA argument layout and a uniform table load. This excludes memory effects.",
         ),
         "tensor": (
             "tensor descriptor inserts",

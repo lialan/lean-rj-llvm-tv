@@ -364,6 +364,11 @@ names. Without this option the checks use FileCheck expectations alone.
 
 The `kind` column identifies the property proved. Each check has a limited scope.
 
+* `uniform_buffer` requires saved GFX802 assembly. It checks the signed
+  index times the 64-bit stride, the carry into the upper address word,
+  the 48-bit descriptor base, flags and vector byte offset. It assumes
+  the HSA argument layout and a uniform table load across active lanes.
+  It excludes memory ordering, aliasing and the loaded data.
 * `tensor` requires saved head assembly for the GFX1250 tensor copy tests.
   It tracks the kernarg offsets, VMEM addresses and lane reads feeding word 2
   of each modified descriptor and the sum consumed by the mixed-use XOR.

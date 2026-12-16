@@ -979,6 +979,29 @@ body: |
                     check,
                 )
 
+    def test_buffer_product(self):
+        ops = [
+            "v_readfirstlane_b32 s4, v0",
+            "v_mad_u64_u32 v[0:1], s[0:1], v0, s6, 0",
+            "s_ashr_i32 s0, s4, 31",
+            "s_mul_i32 s4, s4, s7",
+            "s_mul_i32 s1, s0, s6",
+            "v_readfirstlane_b32 s5, v1",
+            "s_add_i32 s4, s5, s4",
+            "v_readfirstlane_b32 s0, v0",
+            "s_add_i32 s1, s4, s1",
+        ]
+        product = verifier.buffer_product
+        self.check_proofs(
+            [product(ops)],
+            [
+                product(ops[:4] + ["s_mul_i32 s1, s0, s7"] + ops[5:]),
+                product(ops[:-1] + ["s_add_i32 s1, s4, s0"]),
+            ],
+        )
+        with self.assertRaises(ValueError):
+            product(ops[:2] + ["s_ashr_i32 s0, s4, 30"] + ops[3:])
+
     def test_tensor_lane_reads(self):
         start = [
             "s_load_b128 s[8:11], s[4:5], 0x0 nv",
