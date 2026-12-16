@@ -381,6 +381,11 @@ The `kind` column identifies the property proved. Each check has a limited scope
   It assumes the HSA argument layout, completed loads and the same VMEM
   result in the first and current active lanes. It does not establish
   uniformity, memory ordering, other descriptor words or the final store.
+* `buffer_loop` compares GFX1250 buffer load inputs and the first EXEC
+  update. It tracks scalar address words pending an XCNT wait, follows
+  index and descriptor reuse, and matches result packing or a dependent
+  flat load. It assumes shared results for identical loads and comparisons.
+  It excludes subsequent iterations, memory ordering and hardware timing.
 * `image_rename` compares single-block GFX13 indexed image sequences for
   an initially active lane. It checks the WQM save and restore when present,
   reads dual moves in parallel, compares coordinate and index inputs, and

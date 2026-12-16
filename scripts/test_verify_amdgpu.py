@@ -1162,6 +1162,78 @@ body: |
             with self.assertRaises(ValueError):
                 rename(before, [x.replace(old, new) for x in after])
 
+    def test_buffer_loop(self):
+        def kernel(mask, setup):
+            ops = [
+                "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1",
+                "s_mov_b64 s[64:65], 0",
+                "v_nop",
+                "global_prefetch_b8 v0, s[64:65] scope:SCOPE_SE",
+                "s_clause 0x1",
+                "s_load_b32 s6, s[4:5], 0x34 nv",
+                "s_load_b128 s[0:3], s[4:5], 0x24 nv",
+                *setup,
+                ".LBB0_1:",
+                "; =>This Inner Loop Header: Depth=1",
+                "buffer_load_b32 v2, v1, s[0:3], null idxen th:TH_LOAD_NT",
+                "s_wait_loadcnt 0x0",
+                "v_cmp_ne_u32_e32 vcc_lo, v2, v0",
+                f"s_or_b32 {mask}, vcc_lo, {mask}",
+                f"s_and_not1_b32 exec_lo, exec_lo, {mask}",
+                "s_cbranch_execnz .LBB0_1",
+                "s_endpgm",
+            ]
+            return (
+                "; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s\n"
+                "define amdgpu_kernel void @f() {\n"
+                "; CHECK-LABEL: f:\n; CHECK: ; %bb.0:\n"
+                + "".join(f"; CHECK-NEXT: {op}\n" for op in ops)
+                + "  %x = call i32 @llvm.amdgcn.struct.atomic.buffer.load.i32()\n  ret void\n}"
+            )
+
+        wait = "s_wait_xcnt 0x0"
+        ready = "s_wait_kmcnt 0x0"
+        before = kernel(
+            "s4",
+            [
+                "v_and_b32_e32 v0, 0x3ff, v0",
+                wait,
+                "s_mov_b32 s4, 0",
+                ready,
+                "v_mov_b32_e32 v1, s6",
+            ],
+        )
+        dual = "v_dual_mov_b32 v1, s6 :: v_dual_bitop2_b32 v0, s4, v0 bitop3:0x40"
+        after = kernel(
+            "s6", [wait, "s_mov_b32 s4, 0x3ff", ready, dual, "s_mov_b32 s6, 0"]
+        )
+
+        def compare(new):
+            (row,) = verifier.cases(before, new)
+            self.assertEqual(row[2], "buffer_loop")
+            return row[3]
+
+        self.check_proofs(
+            [compare(after)[-1]],
+            [
+                compare(after.replace(old, new))[-1]
+                for old, new in (
+                    ("v1, s6", "v1, s0"),
+                    ("0x3ff", "4"),
+                    ("s6, 0\n", "s6, 4\n"),
+                )
+            ],
+        )
+        for old, new in (
+            (wait, "v_nop"),
+            ("0x24", "0x28"),
+            ("vcc_lo, v2", "vcc_lo, v1"),
+            ("exec_lo, s6", "exec_lo, s4"),
+            ("execnz .LBB0", "execnz .LBB1"),
+            ("CHECK-NEXT", "CHECK"),
+        ):
+            self.assertIsNone(compare(after.replace(old, new)))
+
     def test_sgpr_rename(self):
         def kernel(dst, lo, hi, addr="s[4:5]", store="s[0:1]"):
             ops = [

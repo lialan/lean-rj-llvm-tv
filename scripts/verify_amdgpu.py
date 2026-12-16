@@ -2175,7 +2175,7 @@ def lds_addresses(lines):
     return tuple(f"(v0 + {base}) + {extra}" for base, extra in sorted(reads, key=sum))
 
 
-def contiguous_checks(block, prefixes, fn, end="s_endpgm"):
+def contiguous_checks(block, prefixes, fn, end="s_endpgm", *, loop=False):
     directives = [
         (m[2] or "", m[3])
         for line in block.splitlines()
@@ -2188,11 +2188,188 @@ def contiguous_checks(block, prefixes, fn, end="s_endpgm"):
         and directives[1][0] == ""
         and re.fullmatch(r"; %bb\.0:(?: ; %[\w.]+)?", directives[1][1])
         and all(
-            k == "-NEXT" and v and not v.startswith(";") for k, v in directives[2:-1]
+            k == "-NEXT"
+            and v
+            and (
+                not v.startswith(";")
+                or loop
+                and v in ("; =>This Inner Loop Header: Depth=1", "; %bb.2: ; %bb2")
+            )
+            for k, v in directives[2:-1]
         )
         and directives[-1] == ("-NEXT", end),
-        "incomplete single-block checks",
+        "incomplete contiguous checks",
     )
+
+
+def buffer_loop_inputs(ops):
+    # Follow the first visit through the backedge test. The two kernarg loads
+    # have fixed addresses. Reserve s100..s103 and s104 for their results.
+    require(
+        ops[:4]
+        == [
+            "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1",
+            "s_mov_b64 s[64:65], 0",
+            "v_nop",
+            "global_prefetch_b8 v0, s[64:65] scope:SCOPE_SE",
+        ]
+        and ops[-1:] == ["s_endpgm"],
+        "unexpected buffer kernel",
+    )
+    regs = {"v0": "v0"}
+    setup = ops[4:-4]
+    require(len(setup) >= 3, "missing buffer setup")
+    indexed = setup[0] == "s_clause 0x1"
+    if indexed:
+        index = re.fullmatch(r"s_load_b32 (s[06]), s\[4:5\], 0x34 nv", setup[1])
+        require(index, "unexpected index load")
+        regs[index[1]] = "s104"
+        setup = setup[2:]
+    descriptor = re.fullmatch(
+        r"s_load_b128 (s\[0:3\]|s\[8:11\]), s\[4:5\], 0x24 nv", setup[0]
+    )
+    require(descriptor, "unexpected descriptor load")
+    for i, r in enumerate(register_words(descriptor[1])):
+        regs[r] = f"s{100 + i}"
+    pending = {"s4", "s5"}
+    shape, inputs = [indexed], []
+    load = label = None
+    ready = False
+
+    def read(r):
+        if r in ("0", "15", "null", "off"):
+            return r if r.isdigit() else "0"
+        require(r in regs, "undefined buffer operand")
+        return regs[r]
+
+    for i, op in enumerate(setup[1:], 1):
+        if op == "s_wait_xcnt 0x0":
+            pending.clear()
+        elif op == "s_wait_loadcnt 0x0" and load:
+            break
+        elif m := re.fullmatch(r"s_mov_b32 (s[014567]), (0|4|0x3ff)", op):
+            require(m[1] not in pending, "missing XCNT wait before address overwrite")
+            regs[m[1]] = m[2]
+        elif load:
+            raise ValueError("unexpected instruction before buffer wait")
+        elif re.fullmatch(r"\.LBB\d+_1:", op):
+            require(not label, "multiple loop labels")
+            label = op[:-1]
+            shape.append("loop")
+        elif op == "s_wait_kmcnt 0x0":
+            ready = True
+        elif op == "v_and_b32_e32 v0, 0x3ff, v0":
+            regs["v0"] = f"({regs['v0']} &&& 0x3ff)"
+        elif m := re.fullmatch(r"v_mov_b32_e32 (v[12]), s6", op):
+            require(ready, "missing index wait")
+            regs[m[1]] = read("s6")
+        elif op == "v_dual_mov_b32 v1, 0 :: v_dual_mov_b32 v2, s6":
+            require(ready, "missing index wait")
+            regs["v1"], regs["v2"] = "0", read("s6")
+        elif m := re.fullmatch(
+            r"v_dual_mov_b32 v1, (s[06]|0|15) :: v_dual_bitop2_b32 v0, (s[14]), v0 bitop3:0x40",
+            op,
+        ):
+            require(ready or m[1].isdigit(), "missing index wait")
+            regs["v1"], regs["v0"] = read(m[1]), f"({regs['v0']} &&& {read(m[2])})"
+        elif m := re.fullmatch(
+            r"(buffer_load_b(?:32 v[12]|64 v\[(?:2:3|4:5)\]|128 v\[2:5\]), (off|v[12])), "
+            r"(s\[0:3\]|s\[8:11\]), (null|s[57])((?: idxen)?(?: offset:4)? th:TH_LOAD_NT(?:_RT)?)",
+            op,
+        ):
+            require(ready, "missing descriptor wait")
+            load = m[1].split()[1].rstrip(",")
+            shape.append((m[1], m[5]))
+            pending.update(register_words(m[3]))
+            if m[4] != "null":
+                pending.add(m[4])
+            inputs.extend(read(r) for r in [*register_words(m[3]), m[2], m[4]])
+        else:
+            raise ValueError("unsupported buffer setup")
+    else:
+        raise ValueError("missing buffer result wait")
+
+    # Equal load inputs give shared vector results. Match the comparison and
+    # any packing exactly, modulo a fresh pair of scalar temporaries.
+    tail = setup[i + 1 :]
+    # v100 and v101 denote the incoming EXEC and the shared comparison mask.
+    if not label:
+        require(
+            "s1" not in pending
+            and len(tail) == 3
+            and re.fullmatch(r"\.LBB\d+_1:", tail[1])
+            and tail[2] == "s_and_b32 s1, exec_lo, vcc_lo",
+            "unexpected hoisted buffer comparison",
+        )
+        label = tail[1][:-1]
+        tail = tail[:1]
+        source, vcc = "s1", "(v100 &&& v101)"
+    else:
+        source, vcc = "vcc_lo", "v101"
+    update = re.fullmatch(rf"s_or_b32 (s[046]), {source}, \1", ops[-4])
+    require(
+        update
+        and ops[-3:]
+        == [
+            f"s_and_not1_b32 exec_lo, exec_lo, {update[1]}",
+            f"s_cbranch_execnz {label}",
+            "s_endpgm",
+        ],
+        "invalid buffer loop exit",
+    )
+    mask = update[1]
+    require(tail, "missing buffer comparison")
+    if tail[0].startswith("v_readfirstlane"):
+        pack = re.fullmatch(
+            r"v_readfirstlane_b32 (s[45]), v2\nv_readfirstlane_b32 (s[56]), v3\n"
+            r"s_pack_ll_b32_b16 \1, \1, \2\nv_cmp_ne_u32_e32 vcc_lo, \1, v0",
+            "\n".join(tail),
+        )
+        require(
+            load == "v[2:3]"
+            and pack
+            and pack[1] != pack[2]
+            and mask not in pack.groups()
+            and pending.isdisjoint(pack.groups()),
+            "clobbered buffer temporary",
+        )
+        shape.append("scalar pack")
+    else:
+        # The compared word must come from this load, not stale vector state.
+        if load in ("v1", "v2", "v[2:5]"):
+            result = register_words(load)[-1]
+        elif len(tail) == 1:
+            result = None
+            inputs.append(read("v1"))
+        else:
+            require(load == "v[2:3]", "unexpected packed result")
+            result = "v2"
+            if tail[:-1] != ["v_mov_b16_e32 v2.h, v3.l"]:
+                result = "v1" if " v1," in tail[0] else "v2"
+                require(
+                    tail[:-1]
+                    in (
+                        [f"flat_load_b32 {result}, v[2:3]", "s_wait_loadcnt_dscnt 0x0"],
+                        [
+                            f"v_and_b32_e32 {result}, 0xffff, v2",
+                            f"v_lshl_or_b32 {result}, v3, 16, {result}",
+                        ],
+                    ),
+                    "unexpected buffer result",
+                )
+        compare = (
+            f"v_cmp_ne_u32_e32 vcc_lo, {result}, v0"
+            if result
+            else f"v_cmp_ne_u64_e32 vcc_lo, {load}, v[0:1]"
+        )
+        require(
+            tail[-1] == compare and (load == "v[2:3]" or len(tail) == 1),
+            "unsupported buffer comparison",
+        )
+        shape.extend(tail)
+    require(mask not in pending, "pending buffer address")
+    inputs.extend([read("v0"), read(mask), f"(v100 &&& ~~~({vcc} ||| {read(mask)}))"])
+    return shape, tuple(inputs)
 
 
 def scalar_trace(ops):
@@ -4665,6 +4842,24 @@ def cases(before, after, output=None):
                     result = dag_mulhi(ir, body, new)
                 elif (
                     kind == "changed"
+                    and "-mtriple=amdgpu12.50 " in runs[line][0]
+                    and ir[0].startswith("define amdgpu_kernel ")
+                    and re.search(
+                        r"@llvm\.amdgcn\.(?:raw|struct)\.(?:ptr\.)?(?:atomic\.)?buffer\.load\.",
+                        body,
+                    )
+                    and any(x.startswith("buffer_load_b") for x in b)
+                    and any(x.startswith("s_cbranch_execnz ") for x in b)
+                ):
+                    kind = "buffer_loop"
+                    contiguous_checks(old[fn], base, fn, loop=True)
+                    contiguous_checks(body, new, fn, loop=True)
+                    left, src = buffer_loop_inputs(a)
+                    right, dst = buffer_loop_inputs(b)
+                    require(left == right, "different buffer loop operations")
+                    result = a, b, "buffer inputs and first EXEC update", (32, src, dst)
+                elif (
+                    kind == "changed"
                     and "-mtriple=amdgpu13.10 " in runs[line][0]
                     and ir[0].startswith(
                         ("define amdgpu_ps <4 x float>", "define amdgpu_ps <4 x half>")
@@ -6606,6 +6801,10 @@ def render_comment(template, base, head, totals, revision):
         "tensor": (
             "tensor descriptor inserts",
             "We checked the inserted descriptor word and any mixed-use XOR input assuming uniform VMEM results and the HSA argument layout. This excludes other words and memory effects.",
+        ),
+        "buffer_loop": (
+            "GFX1250 buffer load loops",
+            "We checked descriptor, index, offset and first EXEC update with shared load and compare results. This excludes later iterations, memory ordering and hardware timing.",
         ),
         "image_rename": (
             "indexed image register moves",
