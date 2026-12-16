@@ -979,6 +979,67 @@ body: |
                     check,
                 )
 
+    def test_descriptor_copies(self):
+        entry = [
+            "bb.0:",
+            "liveins: $vgpr0, $sgpr0",
+            "%0:vgpr_32 = COPY $vgpr0",
+            "%1:sgpr_32 = COPY $sgpr0",
+        ]
+        add = "%3:sreg_32 = S_ADD_I32 %2, %1, implicit-def dead $scc"
+        desc = "%4:sgpr_128 = REG_SEQUENCE %2, %subreg.sub0, %1, %subreg.sub1, %1, %subreg.sub2, %1, %subreg.sub3"
+        tail = [
+            "%5:vgpr_32 = BUFFER_LOAD_DWORD_OFFSET %4, %3, 0, 0, 0, implicit $exec",
+            "$vgpr0 = COPY %5",
+            "SI_RETURN_TO_EPILOG $vgpr0",
+        ]
+        copy = "%2:sreg_32 = COPY %0"
+        read = "%2:sreg_32_xm0 = V_READFIRSTLANE_B32 %0, implicit $exec"
+        src = entry + [copy, add, desc] + tail
+        direct = entry + [read, add, desc] + tail
+        check = verifier.mir_descriptor
+        # A scalar use of sub1 gives no uniformity evidence for sub0.
+        other = add.replace("%2,", "%4.sub1,")
+        mixed = entry + [copy, desc, other] + tail
+        with self.assertRaisesRegex(ValueError, "broadcast"):
+            check(mixed, entry + [read, desc, other] + tail)
+        cmp = "V_CMPX_EQ_U32_nosdst_e32_term %2, %0, implicit-def $exec, implicit $exec"
+        loop = [
+            "bb.0:",
+            "successors: %bb.1(0x80000000)",
+            *entry[1:],
+            "%6:sreg_32_xm0_xexec = S_MOV_B32 $exec_lo",
+            "%7:sreg_32_xm0_xexec = S_MOV_B32 $exec_lo",
+            "bb.1:",
+            "successors: %bb.2(0x80000000)",
+            "%8:sreg_32_xm0_xexec = PHI %7, %bb.0, %9, %bb.2",
+            read,
+            desc,
+            other,
+            cmp,
+            "bb.2:",
+            "successors: %bb.1(0x40000000), %bb.3(0x40000000)",
+            tail[0],
+            "%9:sreg_32_xm0_xexec = S_ANDN2_B32 %8, $exec_lo, implicit-def dead $scc",
+            "$exec_lo = S_MOV_B32_term %9",
+            "SI_WATERFALL_LOOP %bb.1, implicit $exec",
+            "bb.3:",
+            "$exec_lo = S_MOV_B32 %6",
+            *tail[1:],
+        ]
+        with self.assertRaisesRegex(ValueError, "waterfall"):
+            check(mixed, [op.replace("S_ANDN2", "S_AND") for op in loop])
+        self.check_proofs(
+            [check(src, direct), check(mixed, loop)],
+            [
+                check(src, [op.replace("%4, %3,", "%4, %1,") for op in direct]),
+                check(
+                    mixed,
+                    [cmp.replace("%2, %0", "%1, %0") if x == cmp else x for x in loop],
+                ),
+            ],
+        )
+
     def test_buffer_product(self):
         ops = [
             "v_readfirstlane_b32 s4, v0",

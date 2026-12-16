@@ -364,6 +364,12 @@ names. Without this option the checks use FileCheck expectations alone.
 
 The `kind` column identifies the property proved. Each check has a limited scope.
 
+* `mir_descriptor` uses saved GFX1201 MIR after `si-fix-sgpr-copies`.
+  It compares all four descriptor words and the offset against per-lane
+  source values. Entry broadcasts require a direct scalar use and assume
+  that input is uniform. Within a waterfall it proves the representative
+  passes the comparisons and every selected lane gets its own operands.
+  It checks the EXEC update shape, excluding loop termination and memory.
 * `uniform_buffer` requires saved GFX802 assembly. It checks the signed
   index times the 64-bit stride, the carry into the upper address word,
   the 48-bit descriptor base, flags and vector byte offset. It assumes

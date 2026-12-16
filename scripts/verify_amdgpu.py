@@ -3097,6 +3097,26 @@ def added(body, b):
 
 
 def theorem(name, pair):
+    if pair[0] == "descriptor":
+        _, expected, actual, uniform, guard = pair
+        assumptions = [f"{x.replace('lane ', 'first ')} = {x}" for x in uniform]
+        tests = [f"{x} = {y}" for x, y in guard]
+        # A nonempty iteration must select its representative lane. Every
+        # selected lane must see its own original descriptor and offset.
+        progress = [t.replace("lane ", "picked ") for t in tests]
+        equal = f"[{', '.join(expected)}] = [{', '.join(actual)}]"
+        claim = " → ".join(assumptions + tests + [equal])
+        if progress:
+            claim = "(" + " ∧ ".join(progress) + ") ∧\n    (" + claim + ")"
+        inputs = " ".join(
+            x for x in ("scalar", "lane", "first", "picked") if x in claim
+        )
+        return f"""
+theorem {name} ({inputs} : Nat → BitVec 32) :
+    {claim} := by
+  simp only [List.cons.injEq, and_true, true_and, eq_self, true_implies] <;> grind
+#print axioms {name}
+"""
     if pair[0] == "buffer_product":
         return f"""
 private theorem {name}Product (a b c d : BitVec 32) :
@@ -5934,16 +5954,173 @@ def mir_add_co(src, dst, gfx):
     return "add_co", gfx, int(add[1])
 
 
-def allocation_cases(after, documents, output):
-    def body(doc):
-        parts = re.split(r"^body:[ \t]*\|[ \t]*$", doc, flags=re.M)
-        require(len(parts) == 2, "missing MIR body")
-        return [
-            s.strip()
-            for s in parts[1].splitlines()
-            if s.strip() and not s.lstrip().startswith((";", "#"))
+def mir_body(doc):
+    parts = re.split(r"^body:[ \t]*\|[ \t]*$", doc, flags=re.M)
+    require(len(parts) == 2, "missing MIR body")
+    return [
+        s.strip()
+        for s in parts[1].splitlines()
+        if s.strip() and not s.lstrip().startswith((";", "#"))
+    ]
+
+
+def descriptor_blocks(ops):
+    # Separate the two first-lane scopes. Check the EXEC backedge and restore
+    # before interpreting any equality as a guard on the buffer load.
+    require(ops[:1] == ["bb.0:"] and len(ops) >= 5, "missing descriptor entry")
+    defs = re.findall(r"^(%\d+):", "\n".join(ops), re.M)
+    require(len(defs) == len(set(defs)), "duplicate descriptor definition")
+    if "bb.1:" not in ops:
+        return ops[1:-3], [], ops[-3:]
+    loop = re.fullmatch(
+        r"bb\.0:\nsuccessors: %bb\.1\(0x80000000\)\n(?P<entry>.+?)\n"
+        r"(?P<save>%\d+):sreg_32_xm0_xexec = S_MOV_B32 \$exec_lo\n"
+        r"(?P<init>%\d+):sreg_32_xm0_xexec = S_MOV_B32 \$exec_lo\n"
+        r"bb\.1:\nsuccessors: %bb\.2\(0x80000000\)\n"
+        r"(?P<mask>%\d+):sreg_32_xm0_xexec = PHI (?P=init), %bb\.0, (?P<next>%\d+), %bb\.2\n"
+        r"(?P<guard>.+?)\nbb\.2:\nsuccessors: %bb\.1\(0x40000000\), %bb\.3\(0x40000000\)\n"
+        r"(?P<load>[^\n]+)\n"
+        r"(?P=next):sreg_32_xm0_xexec = S_ANDN2_B32 (?P=mask), \$exec_lo, implicit-def dead \$scc\n"
+        r"\$exec_lo = S_MOV_B32_term (?P=next)\nSI_WATERFALL_LOOP %bb\.1, implicit \$exec\n"
+        r"bb\.3:\n\$exec_lo = S_MOV_B32 (?P=save)\n(?P<ret>[^\n]+\n[^\n]+)",
+        "\n".join(ops),
+        re.S,
+    )
+    require(loop, "unsupported waterfall control flow")
+    return (
+        loop["entry"].splitlines(),
+        loop["guard"].splitlines(),
+        [loop["load"], *loop["ret"].splitlines()],
+    )
+
+
+def descriptor_words(ops, source=False):
+    entry, loop, tail = descriptor_blocks(ops)
+    require(not source or not loop, "expected straight-line source")
+    require(entry and entry[0].startswith("liveins: "), "missing live-ins")
+    liveins = entry[0].removeprefix("liveins: ").split(", ")
+    regs = {"0": ["0"]}
+    for reg in liveins:
+        require(
+            re.fullmatch(r"\$[vs]gpr\d+(?:_vgpr\d+)*", reg), "bad descriptor live-in"
+        )
+        regs[reg] = [
+            f"({'lane' if r[0] == 'v' else 'scalar'} {r[4:]})"
+            for r in reg[1:].split("_")
         ]
 
+    def read(token, size=1):
+        key, _, sub = token.partition(".")
+        require(key in regs, "undefined descriptor operand")
+        words = regs[key]
+        if sub:
+            require(
+                re.fullmatch(r"sub[0-3]|sub0_sub1|sub2_sub3", sub),
+                "invalid subregister",
+            )
+            indices = [int(x[-1]) for x in sub.split("_")]
+            require(max(indices) < len(words), "subregister out of range")
+            words = [words[i] for i in indices]
+        require(len(words) == size, "wrong descriptor operand width")
+        return words
+
+    def word(token):
+        return read(token)[0]
+
+    scalar_inputs, broadcasts, comparisons = set(), set(), []
+    for i, inst in enumerate(entry[1:] + loop):
+        inside = i >= len(entry) - 1
+        cmp = re.fullmatch(
+            r"V_CMPX_EQ_U(32|64)_nosdst_e32_term (%\d+), (\S+), implicit-def \$exec, implicit \$exec",
+            inst,
+        )
+        if cmp and inside:
+            n = int(cmp[1]) // 32
+            comparisons.extend(zip(read(cmp[2], n), read(cmp[3], n)))
+            continue
+        m = re.fullmatch(
+            r"(%\d+):([sv](?:gpr|reg))_(32|64|128)(?:_xm0)? = (\w+) (.+)", inst
+        )
+        require(
+            m and not comparisons and m[1] not in regs,
+            "unexpected descriptor definition",
+        )
+        dst, bank, width, op, args = m.groups()
+        size = int(width) // 32
+        xs = args.split(", ")
+        if op == "COPY" and xs[1:] in ([], ["implicit $exec"]):
+            result = read(xs[0], size)
+        elif op == "REG_SEQUENCE":
+            require(
+                xs[1::2] == [f"%subreg.sub{j}" for j in range(size)],
+                "wrong tuple order",
+            )
+            result = [word(x) for x in xs[::2]]
+        elif (
+            op == "INSERT_SUBREG"
+            and len(xs) == 3
+            and xs[2] == "%subreg.sub2"
+            and size == 4
+        ):
+            result = read(xs[0], 4).copy()
+            result[2] = word(xs[1])
+        elif (
+            op == "V_READFIRSTLANE_B32" and xs[1:] == ["implicit $exec"] and not source
+        ):
+            x = word(xs[0])
+            if not inside:
+                broadcasts.add(x)
+            result = [x.replace("lane ", "picked " if inside else "first ")]
+        elif op in ("S_ADD_I32", "S_LSHL_B32", "V_ADD_U32_e64"):
+            vector = op.startswith("V_")
+            require(
+                xs[2:]
+                == (["0", "implicit $exec"] if vector else ["implicit-def dead $scc"]),
+                "unexpected ALU flags",
+            )
+            x = word(xs[0])
+            if source and not vector and re.fullmatch(r"\(lane \d+\)", x):
+                scalar_inputs.add(x)
+            if op == "S_LSHL_B32":
+                require(xs[1] == "2", "unexpected offset shift")
+                result = [f"({x} <<< 2)"]
+            else:
+                result = [f"({x} + {word(xs[1])})"]
+        else:
+            raise ValueError("unsupported descriptor operation")
+        require(len(result) == size, "wrong descriptor result width")
+        if not source and bank.startswith("s"):
+            require(
+                all("lane " not in x for x in result),
+                "unresolved vector to scalar copy",
+            )
+        regs[dst] = result
+    load = re.fullmatch(
+        r"(%\d+):vgpr_32 = BUFFER_LOAD_DWORD_OFFSET (%\d+), (%\d+|0), 0, 0, 0, implicit \$exec",
+        tail[0],
+    )
+    require(
+        load
+        and load[1] not in regs
+        and tail[1:] == [f"$vgpr0 = COPY {load[1]}", "SI_RETURN_TO_EPILOG $vgpr0"],
+        "unexpected buffer use",
+    )
+    result = read(load[2], 4) + read(load[3])
+    require(
+        source or all("lane " not in x for x in result), "non-scalar buffer operands"
+    )
+    require(bool(loop) == bool(comparisons), "missing waterfall comparisons")
+    return tuple(result), scalar_inputs if source else broadcasts, tuple(comparisons)
+
+
+def mir_descriptor(src, dst):
+    expected, allowed, _ = descriptor_words(src, source=True)
+    actual, uniform, guard = descriptor_words(dst)
+    require(uniform <= allowed, "broadcast without direct scalar use")
+    return "descriptor", expected, actual, tuple(sorted(uniform)), guard
+
+
+def allocation_cases(after, documents, output):
     blocks = documents(after)
     require(
         blocks and not re.search(r'"target-(cpu|features)"', after),
@@ -5988,7 +6165,7 @@ def allocation_cases(after, documents, output):
             require(blocks.keys() == actual.keys(), "different MIR functions")
         for name, doc in blocks.items():
             try:
-                raw = body(doc)
+                raw = mir_body(doc)
                 checks = re.findall(rf"^[ \t]*; {prefix}(-[\w-]+|): +(.+)$", doc, re.M)
                 require(
                     len(checks) >= 2
@@ -6013,7 +6190,7 @@ def allocation_cases(after, documents, output):
                     expected[2:] = mir_operations(expected[2:])
                 if output:
                     require(
-                        expected == body(actual[name]), "llc differs from MIR checks"
+                        expected == mir_body(actual[name]), "llc differs from MIR checks"
                     )
                 src = [op for op in raw if not op.startswith("liveins: ")]
                 dst = [op for op in expected if not op.startswith("liveins: ")]
@@ -6058,6 +6235,39 @@ def mir_cases(before, after, output=None):
         return re.findall(r"^# RUN: (.+)$", text, re.M)
 
     commands = runs(after)
+    if (
+        not before
+        and commands
+        == [
+            "llc -mtriple=amdgpu12.01 -run-pass=si-fix-sgpr-copies -verify-machineinstrs -o - %s | FileCheck %s"
+        ]
+        and "BUFFER_LOAD_DWORD_OFFSET" in after
+    ):
+        require(output, "descriptor copies require llc output")
+        line = after.splitlines().index("# RUN: " + commands[0]) + 1
+        text = output(line)[-1]
+        require(
+            re.findall(r'^  target triple = "(.+)"$', text, re.M) == ["amdgpu12.01"]
+            and not re.search(r'"target-(cpu|features)"', after + text),
+            "unexpected descriptor target",
+        )
+        blocks, actual = documents(after), documents(text)
+        require(blocks and blocks.keys() == actual.keys(), "different MIR functions")
+        for name, doc in blocks.items():
+            try:
+                src, dst = mir_body(doc), mir_body(actual[name])
+                pair = mir_descriptor(src, dst)
+            except ValueError as e:
+                yield name, line, "mir_descriptor", None, str(e)
+            else:
+                yield (
+                    name,
+                    line,
+                    "mir_descriptor",
+                    (src, dst, "buffer operands", pair),
+                    "",
+                )
+        return
     if not before and any(
         "greedy,virt-reg-rewriter" in cmd or "-run-pass=si-fold-operands " in cmd
         for cmd in commands
@@ -6382,6 +6592,10 @@ def render_comment(template, base, head, totals, revision):
         "wave": (
             "wave atomic deltas",
             "We proved the update and any returned prefix values for serialized active lanes. We assume a common address, correct population and rank, election and broadcast. This excludes concurrency and memory-model refinement.",
+        ),
+        "mir_descriptor": (
+            "buffer descriptor copies",
+            "We checked the four words and offset for selected lanes, including waterfall comparisons. Entry broadcasts assume uniform inputs to direct scalar operations. This excludes full loop execution and memory behavior.",
         ),
         "uniform_buffer": (
             "GFX8 buffer addresses",
