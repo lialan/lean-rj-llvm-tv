@@ -3005,6 +3005,14 @@ def added(body, b):
 
 
 def theorem(name, pair):
+    if pair[0] == "uniform_words":
+        return f"""
+theorem {name} (arg : Nat → BitVec 32) (vm : Nat → Nat → BitVec 32)
+    (first lane : Nat) (uniform : ∀ i, vm i first = vm i lane) :
+    [{", ".join(pair[1])}] = [{", ".join(pair[2])}] := by
+  simp only [uniform, BitVec.add_comm]
+#print axioms {name}
+"""
     if pair[0] == "trace":
 
         def steps(trace):
@@ -4119,7 +4127,215 @@ def kernel_cases(before, after):
             yield fn, line, kind, (ir, output, axis, pair), ""
 
 
+def kernel_output(text, fn, target):
+    require(
+        re.findall(r'^\s*\.amdgcn_target "([^"]+)"$', text, re.M) == [target],
+        "wrong kernel target",
+    )
+    blocks = re.findall(
+        rf"^{re.escape(fn)}:[^\n]*\n(.*?)^\.Lfunc_end\d+:$", text, re.M | re.S
+    )
+    require(len(blocks) == 1, "missing or ambiguous kernel output")
+    ops = [
+        s for line in blocks[0].splitlines() if (s := line.partition(";")[0].strip())
+    ]
+    require(ops[-1:] == ["s_endpgm"], "missing kernel exit")
+    return ops
+
+
+def tensor_words(ops, mixed):
+    # Track only descriptor word 2 and the input to the mixed-use XOR.
+    # A vector expression is evaluated at the current lane or the first one.
+    regs = {}
+    observed, expected = [], []
+    reads = loads = 0
+    inc = 4 if mixed else 6
+    args_live = True
+
+    def get(r):
+        require(r in regs, "untracked descriptor input")
+        return regs[r]
+
+    for line in ops[:-1]:
+        op, _, rest = line.partition(" ")
+        dst, *src = rest.split(", ")
+        if op in (
+            "s_clause",
+            "s_delay_alu",
+            "s_cmp_eq_u32",
+            "s_setreg_imm32_b32",
+            "v_nop",
+            "global_prefetch_b8",
+            "global_store_b32",
+        ) or re.fullmatch(r"s_wait_(?:load|km|tensor)cnt", op):
+            continue
+        if op in ("tensor_load_to_lds", "tensor_store_from_lds"):
+            load = op == "tensor_load_to_lds"
+            desc = register_words(src[0] if load and src else dst)
+            require(
+                desc[0].startswith("s")
+                and len(desc) == (8 if load else 4)
+                and load == (not mixed and not expected)
+                and loads == len(expected) + 1,
+                "unexpected tensor descriptor",
+            )
+            observed.append(get(desc[2]))
+            expected.append(f"(vm {len(expected)} lane + arg {inc})")
+            continue
+        if op == "v_bitop3_b32":
+            require(
+                mixed
+                and len(src) == 3
+                and src[1:] == ["v0", "0x3ff bitop3:0x78"]
+                and not expected,
+                "unexpected mixed use",
+            )
+            observed.append(get(src[0]))
+            regs.pop(dst, None)
+            continue
+        if op == "v_dual_mov_b32":
+            dual = re.fullmatch(
+                r"v_dual_mov_b32 (v\d+), 0 :: v_dual_bitop2_b32 (v\d+), s\d+, v0 bitop3:0x40",
+                line,
+            )
+            require(dual and dual[1] != dual[2], "unsupported dual operation")
+            regs[dual[1]] = "0"
+            regs.pop(dual[2], None)
+            continue
+        words = register_words(dst)
+        require(
+            words[0][0]
+            == ("v" if op.startswith(("v_mov", "v_add", "global_load")) else "s"),
+            "unexpected register class",
+        )
+        if op.startswith("s_load_b"):
+            require(
+                args_live
+                and op == f"s_load_b{32 * len(words)}"
+                and len(src) == 2
+                and src[0] == "s[4:5]"
+                and re.fullmatch(r"0x[0-9a-f]+ nv", src[1]),
+                "unexpected kernarg load",
+            )
+            offset = int(src[1].split()[0], 16)
+            require(offset % 4 == 0, "unaligned kernarg")
+            for i, r in enumerate(words):
+                regs[r] = f"arg {offset // 4 + i}"
+        elif op == "global_load_b32":
+            require(
+                len(src) == 2
+                and get(src[0]) == "0"
+                and list(map(get, register_words(src[1])))
+                == [f"arg {2 * loads}", f"arg {2 * loads + 1}"],
+                "unexpected VMEM address",
+            )
+            regs[dst] = f"vm {loads} lane"
+            loads += 1
+        elif op == "v_readfirstlane_b32":
+            require(len(src) == 1 and src[0].startswith("v"), "unexpected lane read")
+            regs[dst] = get(src[0]).replace(" lane", " first")
+            reads += 1
+        elif op in ("s_add_co_i32", "v_add_nc_u32_e32"):
+            require(len(src) == 2 and mixed == op.startswith("v"), "wrong add domain")
+            regs[dst] = f"({get(src[0])} + {get(src[1])})"
+        elif (
+            op in ("v_mov_b32_e32", "s_mov_b32", "v_mov_b64_e32")
+            and len(src) == 1
+            and src[0].startswith(("s", "v"))
+        ):
+            values = list(map(get, register_words(src[0])))
+            require(len(words) == len(values), "wrong copy width")
+            regs.update(zip(words, values))
+        else:
+            require(
+                op
+                in (
+                    "s_mov_b32",
+                    "s_mov_b64",
+                    "s_getreg_b32",
+                    "s_and_b32",
+                    "s_cselect_b32",
+                ),
+                "unsupported tensor instruction",
+            )
+            for r in words:
+                regs.pop(r, None)
+        args_live &= not {"s4", "s5"}.intersection(words)
+    require(
+        loads == len(expected) == (1 if mixed else 2)
+        and reads == (4 if mixed else 2)
+        and len(observed) == 2,
+        "wrong number of lane reads or tensor uses",
+    )
+    return "uniform_words", tuple(expected * (2 if mixed else 1)), tuple(observed)
+
+
+def tensor_cases(after, output):
+    cmd = "; RUN: llc -mtriple=amdgpu12.50-amd-amdhsa -global-isel=0 -verify-machineinstrs < %s | FileCheck %s"
+    require(
+        [x for x in after.splitlines() if "RUN:" in x] == [cmd], "unexpected tensor RUN"
+    )
+    line = after.splitlines().index(cmd) + 1
+    require(output, "tensor lane reads require llc output")
+    text = output(line)[-1]
+    _, blocks = parse(after.replace("; CHECK-COUNT-2:", "; CHECK:"))
+    for fn, block in blocks.items():
+        try:
+            ir = [x.strip() for x in block.splitlines() if x and not x.startswith(";")]
+            mixed = " = xor i32 " in block
+            args = "ptr addrspace(1) %p, " + ("" if mixed else "ptr addrspace(1) %q, ")
+            args += "ptr addrspace(1) %out, i32 %inc, <4 x i32> %d0, <8 x i32> %d1"
+            if not mixed:
+                args += ", <4 x i32> %d2, <4 x i32> %d3"
+            require(
+                ir[0] == f"define amdgpu_kernel void @{fn}({args}) {{"
+                and block.count(" = insertelement ") == (1 if mixed else 2)
+                and block.count(" = load i32,") == (1 if mixed else 2),
+                "unexpected tensor arguments",
+            )
+            for i, ptr in enumerate(["p"] if mixed else ["p", "q"]):
+                load = not mixed and i == 0
+                ty, base, op = (
+                    ("<8 x i32>", "%d1", "load.to.lds")
+                    if load
+                    else ("<4 x i32>", "%d0", "store.from.lds")
+                )
+                seq = re.search(
+                    rf"^  (%\w+) = load i32, ptr addrspace\(1\) %{ptr}\n"
+                    rf"  (%\w+) = add i32 \1, %inc\n"
+                    rf"  (%\w+) = insertelement {ty} {base}, i32 \2, i32 2\n"
+                    rf"  call void @llvm\.amdgcn\.tensor\.{re.escape(op)}\("
+                    + (r"<4 x i32> %d0, " if load else "")
+                    + rf"{ty} \3, ",
+                    block,
+                    re.M,
+                )
+                require(
+                    seq and (not mixed or f" = xor i32 {seq[2]}, %tid" in block),
+                    "unsupported tensor insert",
+                )
+            ops = kernel_output(text, fn, "amdgpu12.50-amd-amdhsa-unknown-gfx1250")
+            pair = tensor_words(ops, mixed)
+        except ValueError as e:
+            yield fn, line, "tensor", None, str(e)
+        else:
+            yield (
+                fn,
+                line,
+                "tensor",
+                (block.splitlines(), ops, "descriptor word 2", pair),
+                "",
+            )
+
+
 def cases(before, after, output=None):
+    if (
+        not before
+        and "; CHECK-COUNT-2: v_readfirstlane_b32" in after
+        and "@llvm.amdgcn.tensor." in after
+    ):
+        yield from tensor_cases(after, output)
+        return
     if "-passes=amdgpu-lower-kernel-attributes," in after:
         yield from kernel_cases(before, after)
         return
@@ -5911,6 +6127,10 @@ def render_comment(template, base, head, totals, revision):
             "wave atomic deltas",
             "We proved the update and any returned prefix values for serialized active lanes. We assume a common address, correct population and rank, election and broadcast. This excludes concurrency and memory-model refinement.",
         ),
+        "tensor": (
+            "tensor descriptor inserts",
+            "We checked the inserted descriptor word and any mixed-use XOR input assuming uniform VMEM results and the HSA argument layout. This excludes other words and memory effects.",
+        ),
         "sgpr_rename": (
             "scalar register renames",
             "We compared scalar input words at every use in matched GFX13 kernels assuming shared instruction results and completed loads. This excludes scheduling and memory timing.",
@@ -6165,7 +6385,7 @@ def main():
             extract = mir_cases if path.endswith(".mir") else cases
 
             def read_output(line):
-                revisions = (head,) if extract is mir_cases and not before else (base, head)
+                revisions = (head,) if not before else (base, head)
                 files = [
                     args.llc_output / sha / f"{label}.{line}.txt" for sha in revisions
                 ]

@@ -364,6 +364,12 @@ names. Without this option the checks use FileCheck expectations alone.
 
 The `kind` column identifies the property proved. Each check has a limited scope.
 
+* `tensor` requires saved head assembly for the GFX1250 tensor copy tests.
+  It tracks the kernarg offsets, VMEM addresses and lane reads feeding word 2
+  of each modified descriptor and the sum consumed by the mixed-use XOR.
+  It assumes the HSA argument layout, completed loads and the same VMEM
+  result in the first and current active lanes. It does not establish
+  uniformity, memory ordering, other descriptor words or the final store.
 * `sgpr_rename` checks the scalar words read by matched GFX13 permlane kernels.
   Each address is read before updating the load destination, even when they
   overlap. Vector operands, opcodes and store layout must match. The model
