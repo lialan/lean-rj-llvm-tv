@@ -361,6 +361,216 @@ ret float %r
             [verifier.clamp_select(swapped.splitlines(), ops)[-1]],
         )
 
+    def test_fp8_infinity(self):
+        ir = """define i8 @f(float %x) {
+%r = call i8 @llvm.convert.to.arbitrary.fp.i8.f32(float %x, metadata !"Float8E5M2", metadata !"round.tonearest", i1 true)
+ret i8 %r
+}""".splitlines()
+        ops = [
+            "v_dual_cndmask_b32 v3, 0, v6 :: v_dual_lshrrev_b32 v4, 24, v0",
+            "s_mov_b32 s0, 0x80",
+            "v_dual_add_nc_u32 v3, v5, v3 :: v_dual_bitop2_b32 v4, s0, v4 bitop3:0x40",
+            "v_or_b32_e32 v2, 0x7c, v4",
+            "v_cmp_class_f32_e64 vcc_lo, v0, 0x204",
+            "v_cndmask_b32_e32 v1, v1, v2, vcc_lo",
+            "v_cmp_o_f32_e32 vcc_lo, v0, v0",
+            "v_cndmask_b32_e32 v0, 0x7e, v1, vcc_lo",
+            "s_set_pc_i64 s[30:31]",
+        ]
+
+        def extract(ops):
+            lines = [
+                "; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s",
+                ir[0],
+                "; CHECK-LABEL: f:",
+                "; CHECK: ; %bb.0:",
+            ]
+            lines.extend("; CHECK-NEXT: " + op for op in ops)
+            (row,) = verifier.cases("", "\n".join(lines + ir[1:]))
+            return row[3]
+
+        bad = extract(ops)[-1]
+        fixed = extract([op.replace("0x7c", "0x7b") for op in ops])[-1]
+        for i, old, new in [
+            (0, "24", "23"),
+            (1, "0x80", "0x40"),
+            (2, "0x40", "0x54"),
+            (4, "0x204", "0x200"),
+            (5, "v1, v2", "v2, v1"),
+            (6, "v0, v0", "v0, v1"),
+        ]:
+            self.assertIsNone(
+                extract(ops[:i] + [ops[i].replace(old, new)] + ops[i + 1 :])
+            )
+        self.assertIsNone(extract(ops[:5] + ["v_or_b32_e32 v2, 0x7b, v1"] + ops[5:]))
+        with self.assertRaises(ValueError):
+            verifier.fp8_infinity([s.replace("i1 true", "i1 false") for s in ir], ops)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            verifier,
+            "prepare_model",
+            return_value=ROOT / ".lake/packages/lean-rj-arith",
+        ):
+            self.assertEqual(
+                verifier.verify(Path(tmp), {bad: "case1", fixed: "case2"}),
+                {"case1": "MISMATCH", "case2": "PROVED"},
+            )
+            with patch.object(verifier, "check", return_value={}):
+                self.assertEqual(verifier.verify(Path(tmp), {bad: "case1"}), {})
+        totals = Counter({("fp8_inf", "MISMATCH"): 1, ("fp8_inf", "PROVED"): 1})
+        self.assertEqual(verifier.result_summary(totals)[1], 1)
+        draft = verifier.render_comment(
+            ROOT / "docs/PR-comment-template.md", "a" * 40, "b" * 40, totals, "c" * 40
+        )
+        self.assertIn("both signs of infinity", draft)
+
+    def test_fp8_half_pair(self):
+        ir = """define <2 x i8> @f(<2 x half> %x) {
+%r = call <2 x i8> @llvm.convert.to.arbitrary.fp.v2i8.v2f16(<2 x half> %x, metadata !"Float8E5M2", metadata !"round.tonearest", i1 true)
+ret <2 x i8> %r
+}""".splitlines()
+        ops = [
+            "v_lshrrev_b16 v2.l, 8, v0.l",
+            "v_and_b16 v2.l, v2.l, 0x80",
+            "v_lshrrev_b32_e32 v5, 31, v0",
+            "v_lshlrev_b16 v5.l, 7, v5.l",
+            "v_or_b16 v2.h, v5.l, 0x7c",
+            "v_cmp_class_f16_e64 s0, v0.h, 0x204",
+            "v_cndmask_b16 v1.l, v1.l, v2.h, s0",
+            "v_or_b16 v2.l, v2.l, 0x7c",
+            "v_cmp_class_f16_e64 s0, v0.l, 0x204",
+            "v_cmp_o_f16_e32 vcc_lo, v0.h, v0.h",
+            "v_cndmask_b16 v1.h, v1.h, v2.l, s0",
+            "v_cndmask_b16 v0.h, 0x7e, v1.l, vcc_lo",
+            "v_cmp_o_f16_e32 vcc_lo, v0.l, v0.l",
+            "v_lshlrev_b16 v1.l, 8, v0.h",
+            "v_cndmask_b16 v0.l, 0x7e, v1.h, vcc_lo",
+            "v_bitop3_b16 v0.l, v0.l, v1.l, 0xff bitop3:0xec",
+            "v_and_b16 v1.l, v0.h, 0xff",
+            "s_set_pc_i64 s[30:31]",
+        ]
+        self.assertEqual(verifier.fp8_infinity(ir, ops)[-1][3], 0x7C)
+        for i, old, new in [
+            (2, "31", "30"),
+            (4, "v5.l", "v2.l"),
+            (5, "v0.h", "v0.l"),
+            (7, "0x7c", "0x7b"),
+            (13, "8", "7"),
+            (15, "0xec", "0xff"),
+            (16, "v0.h", "v0.l"),
+        ]:
+            with self.assertRaises(ValueError):
+                verifier.fp8_infinity(
+                    ir, ops[:i] + [ops[i].replace(old, new)] + ops[i + 1 :]
+                )
+
+    def test_shuffle_wrap(self):
+        run = "; RUN: opt -mtriple=amdgpu11.00-amd-amdhsa -passes=instcombine -S < %s | FileCheck %s --check-prefixes=GFX11"
+        source = """define i32 @f(i32 %val) {
+  %lo = call i32 @llvm.amdgcn.mbcnt.lo(i32 -1, i32 0)
+  %i = call i32 @llvm.amdgcn.mbcnt.hi(i32 -1, i32 %lo)
+  %idx = add i32 %i, 35
+  %r = call i32 @llvm.amdgcn.wave.shuffle.i32(i32 %val, i32 %idx)
+  ret i32 %r
+}"""
+        target = """define i32 @f(i32 %val) {
+  %r = call i32 @llvm.amdgcn.ds.swizzle(i32 %val, i32 49248)
+  ret i32 %r
+}"""
+
+        def extract(run, src, dst):
+            if dst:
+                if "+wavefrontsize64" in run:
+                    dst = (
+                        dst.replace("%val) {", "%val) #0 {")
+                        + '\nattributes #0 = { "target-features"="+wavefrontsize64" }'
+                    )
+                dst = 'target triple = "amdgpu11.00-amd-amdhsa"\n' + dst
+            (row,) = verifier.shuffle_cases(
+                "", run + "\n" + src, (lambda _: dst) if dst else None
+            )
+            return row[3] and row[3][-1]
+
+        self.assertIsNone(extract(run, source, None))
+        self.assertIsNone(extract(run, source, target.replace("49248", "49249")))
+        self.assertIsNone(
+            extract(run, source, target.replace("ret i32 %r", "ret i32 %val"))
+        )
+        self.assertIsNone(
+            extract(
+                run,
+                source,
+                target.replace(
+                    "ds.swizzle(i32 %val, i32 49248)", "ds.bpermute(i32 %val, i32 %val)"
+                ),
+            )
+        )
+        self.assertIsNone(
+            extract(
+                run, source, source.replace("add i32 %i, 35", "add nuw nsw i32 %i, -1")
+            )
+        )
+        w64 = run.replace("-passes", "-mattr=+wavefrontsize64 -passes")
+        add1 = source.replace(", 35", ", 1")
+        rotate1 = target.replace("49248", "49184")
+        proofs = {
+            extract(run, source, target): "case1",
+            extract(run, add1, rotate1): "case2",
+            extract(w64, add1, rotate1): "case3",
+            extract(run, add1, target): "case4",
+        }
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            verifier,
+            "prepare_model",
+            return_value=ROOT / ".lake/packages/lean-rj-arith",
+        ):
+            self.assertEqual(
+                verifier.verify(Path(tmp), proofs),
+                {"case1": "PROVED", "case2": "PROVED"},
+            )
+
+    def test_fp8_four_lanes(self):
+        ir = """define <4 x i8> @f(<4 x float> %x) {
+%r = call <4 x i8> @llvm.convert.to.arbitrary.fp.v4i8.v4f32(<4 x float> %x, metadata !"Float8E4M3FN", metadata !"round.tonearest", i1 true)
+ret <4 x i8> %r
+}""".splitlines()
+        ops = []
+        for i in range(4):
+            ops.extend(
+                [
+                    f"v_lshrrev_b32_e32 v6, 24, v{i}",
+                    "v_and_b32_e32 v6, 0x80, v6",
+                    "v_or_b32_e32 v6, 0x7e, v6",
+                    f"v_cmp_class_f32_e64 vcc_lo, v{i}, 0x204",
+                    "v_cndmask_b32_e32 v4, v5, v6, vcc_lo",
+                    f"v_cmp_o_f32_e32 vcc_lo, v{i}, v{i}",
+                    f"v_cndmask_b32_e32 v{i}, 0x7f, v4, vcc_lo",
+                ]
+            )
+        ops.extend(
+            [
+                "v_lshlrev_b16 v3.l, 8, v3.l",
+                "v_bitop3_b16 v2.l, v2.l, v3.l, 0xff bitop3:0xec",
+                "v_lshlrev_b16 v1.l, 8, v1.l",
+                "v_dual_add_nc_u32 v4, v6, v5 :: v_dual_lshlrev_b32 v3, 16, v2",
+                "v_mov_b16_e32 v1.h, v2.l",
+                "v_dual_add_nc_u32 v4, v6, v5 :: v_dual_lshrrev_b32 v3, 24, v3",
+                "v_bitop3_b16 v0.l, v0.l, v1.l, 0xff bitop3:0xec",
+                "v_lshrrev_b32_e32 v1, 8, v1",
+                "s_set_pc_i64 s[30:31]",
+            ]
+        )
+        self.assertEqual(verifier.fp8_infinity(ir, ops)[-1][3], 0x7E)
+        for i, old, new in [
+            (21, "v3", "v2"),
+            (29, "0xec", "0xe0"),
+            (32, "v2.l", "v0.l"),
+            (33, "24", "16"),
+        ]:
+            with self.assertRaises(ValueError):
+                verifier.fp8_infinity(
+                    ir, ops[:i] + [ops[i].replace(old, new)] + ops[i + 1 :]
+                )
+
     def test_fp8_bytes(self):
         ir = """define <2 x i8> @f(<2 x half> %x) {
 %r = call <2 x i8> @llvm.convert.to.arbitrary.fp.v2i8.v2f16(<2 x half> %x, metadata !"Float8E4M3FN", metadata !"round.tonearest", i1 true)
@@ -768,6 +978,36 @@ body: |
                     right.replace(write, bad),
                     check,
                 )
+
+    def test_ordered_wait(self):
+        mov = "$vgpr30 = V_MOV_B32_e32 $vgpr31, implicit $exec"
+        trans = "$vgpr32 = V_EXP_F32_e32 $vgpr29, implicit $mode, implicit $exec"
+        add = "$vgpr2 = V_ADD_F32_e32 $vgpr0, $vgpr1, implicit $mode, implicit $exec"
+        store = "DS_WRITE_B32_gfx9 $vgpr35, $vgpr30, 0, 0, implicit $exec"
+        load = "$vgpr0 = DS_READ_B32_gfx9 $vgpr24, 0, 0, implicit $exec"
+        wait = "S_WAITCNT_DEPCTR .VaVdst_1"
+        with self.assertRaisesRegex(ValueError, "unwaited"):
+            verifier.ordered_wait([add, load, wait])
+        with self.assertRaisesRegex(ValueError, "unsupported"):
+            verifier.ordered_wait([mov, "V_UNKNOWN", wait, store])
+        proofs = {}
+        for ops in [
+            [mov, trans, add, wait, store],
+            [mov, trans, add, wait.replace("_1", "_2"), store],
+            [add, mov, wait, load],
+            [add, wait, mov, load],
+        ]:
+            pair = "ordered", tuple(verifier.ordered_wait(ops))
+            proofs[pair] = f"case{len(proofs)+1}"
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            verifier,
+            "prepare_model",
+            return_value=ROOT / ".lake/packages/lean-rj-arith",
+        ):
+            self.assertEqual(
+                verifier.verify(Path(tmp), proofs),
+                {"case1": "PROVED", "case3": "PROVED"},
+            )
 
     def test_mir_wait(self):
         entry = [

@@ -1282,12 +1282,9 @@ def overflow_mode(ir, lines):
     )
 
 
-def saturated_pack(ir, b):
-    ops = clean_return(b)
-    mode = "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 23, 1), "
-    require(mode + "1" in ops, "software FP8 rounding not modeled")
+def fp8_conversion(ir):
     m = re.fullmatch(
-        r'define (i8|<[24] x i8>) @\w+\((half|float|<[24] x (?:half|float)>) (%\w+)\) \{ (%\w+) = call \1 @llvm\.convert\.to\.arbitrary\.fp\.([\w.]+)\(\2 \3, metadata !"(Float8E4M3FN|Float8E5M2)", metadata !"round.tonearest", i1 true\) ret \1 \4 \}',
+        r'define (i8|<[24] x i8>) @\w+\((half|float|<[24] x (?:half|float)>) (%\w+)\) \{ (%\w+) = call \1 @llvm\.convert\.to\.arbitrary\.fp\.([\w.]+)\(\2 \3, metadata !"(Float8E4M3FN|Float8E5M2)", metadata !"round\.tonearest", i1 true\) ret \1 \4 \}',
         " ".join(ir),
     )
     require(m, "unsupported FP8 use")
@@ -1306,6 +1303,205 @@ def saturated_pack(ir, b):
         "FP8 type mismatch",
     )
     fmt = "fp8" if m[6] == "Float8E4M3FN" else "bf8"
+    return n, half, fmt
+
+
+def fp8_infinity(ir, b):
+    # Trace only the two infinity paths. An opaque result kills the old
+    # destination. It can feed the unselected arm of the class test.
+    n, half, fmt = fp8_conversion(ir)
+    require(n == 1 or n == (2 if half else 4), "unsupported infinity lanes")
+    width = 16 if half else 32
+    inputs = ["v0.l", "v0.h"][:n] if half else [f"v{i}" for i in range(n)]
+    regs = {reg: ("input", i) for i, reg in enumerate(inputs)}
+    ops = clean_return(b)
+    if n == 2:
+        require(
+            ops[-2:]
+            == [
+                "v_bitop3_b16 v0.l, v0.l, v1.l, 0xff bitop3:0xec",
+                "v_and_b16 v1.l, v0.h, 0xff",
+            ],
+            "unsupported result packing",
+        )
+        ops = ops[:-2]
+
+    # The packed high half uses bit 31 of the full input word. Every other
+    # vector write must use the same register width as the source format.
+    def step(inst):
+        op, _, args = inst.partition(" ")
+        dst, *src = args.split(", ")
+        require(
+            re.fullmatch(r"(?:[vs]\d+|vcc_lo|v\d+\.[lh])", dst),
+            "invalid FP8 destination",
+        )
+        if n == 4:
+            # Follow the low byte of each returned VGPR. The middle two
+            # bytes are routed through the low and high halves of v1.
+            if op == "v_lshlrev_b16" and src == ["8", dst] and dst in ("v1.l", "v3.l"):
+                return {dst[:2]: ("shifted", regs.get(dst[:2]))}
+            if inst == "v_bitop3_b16 v2.l, v2.l, v3.l, 0xff bitop3:0xec":
+                return {"v2": ("pack", regs.get("v2"), regs.get("v3"))}
+            if inst == "v_mov_b16_e32 v1.h, v2.l":
+                return {"v1": ("concat", regs.get("v1"), regs.get("v2"))}
+            if inst == "v_lshrrev_b32_e32 v1, 8, v1":
+                return {"v1": ("middle", regs.get("v1"))}
+            if inst == "v_dual_lshlrev_b32 v3, 16, v2":
+                return {"v3": ("upper", regs.get("v2"))}
+            if inst == "v_dual_lshrrev_b32 v3, 24, v3":
+                return {"v3": ("last", regs.get("v3"))}
+            if inst == "v_bitop3_b16 v0.l, v0.l, v1.l, 0xff bitop3:0xec":
+                return {"v0": ("first", regs.get("v0"), regs.get("v1"))}
+            if op == "v_dual_cndmask_b32" and len(src) == 2:
+                src.append("vcc_lo")
+        if op == "v_lshrrev_b32_e32" and half:
+            require(
+                n == 2
+                and src == ["31", "v0"]
+                and regs.get("v0.h") == ("input", 1)
+                and re.fullmatch(r"v\d+", dst),
+                "invalid packed sign",
+            )
+            return {dst + ".l": ("top", 1), dst + ".h": None}
+        require(
+            not dst.startswith("v") or dst == "vcc_lo" or ("." in dst) == half,
+            "overlapping FP8 write",
+        )
+        if op.startswith("v_"):
+            require(
+                re.search(rf"(?:[iufb]{width})(?:_e(?:32|64))?$", op),
+                "unexpected FP8 instruction width",
+            )
+        value = None
+        if op == "s_mov_b32" and src == ["0x80"] and dst.startswith("s"):
+            value = ("mask",)
+        elif op == "s_mov_b32" and src == ["0x7e"] and dst.startswith("s"):
+            value = ("limit",)
+        elif (
+            op in ("v_dual_lshrrev_b32", "v_lshrrev_b32_e32", "v_lshrrev_b16")
+            and len(src) == 2
+        ):
+            x = regs.get(src[1])
+            if src[0] == str(width - 8) and x and x[0] == "input":
+                value = ("shift", x[1])
+        elif op == "v_dual_bitop2_b32" and len(src) == 2:
+            x = regs.get(src[1].removesuffix(" bitop3:0x40"))
+            if (
+                src[1].endswith(" bitop3:0x40")
+                and regs.get(src[0]) == ("mask",)
+                and x
+                and x[0] == "shift"
+            ):
+                value = ("sign", x[1])
+            if src[1].endswith(" bitop3:0x54") and regs.get(src[0]) == ("limit",):
+                x = regs.get(src[1].removesuffix(" bitop3:0x54"))
+                if x and x[0] == "sign":
+                    value = ("candidate", x[1], 0x7E)
+        elif op == "v_and_b32_e32" and len(src) == 2:
+            x = regs.get(src[1])
+            if src[0] == "0x80" and x and x[0] == "shift":
+                value = ("sign", x[1])
+        elif op == "v_and_b16" and len(src) == 2:
+            x = regs.get(src[0])
+            if src[1] == "0x80" and x and x[0] == "shift":
+                value = ("sign", x[1])
+        elif op == "v_lshlrev_b16" and len(src) == 2:
+            if src[0] == "7" and regs.get(src[1]) == ("top", 1):
+                value = ("sign", 1)
+            if src == ["8", "v0.h"] and dst == "v1.l":
+                value = ("shifted", regs.get("v0.h"))
+        elif op in ("v_or_b32_e32", "v_or_b16") and len(src) == 2:
+            reg, code = src if half else reversed(src)
+            x = regs.get(reg)
+            if x and x[0] == "sign" and re.fullmatch("0x[0-7][0-9a-f]", code):
+                value = ("candidate", x[1], int(code, 16))
+        elif op == f"v_cmp_class_f{width}_e64" and len(src) == 2:
+            x = regs.get(src[0])
+            if x and x[0] == "input" and src[1] == "0x204":
+                value = ("inf", x[1])
+        elif op == f"v_cmp_o_f{width}_e32" and len(src) == 2:
+            x = regs.get(src[0])
+            if x and x[0] == "input" and src[0] == src[1]:
+                value = ("ordered", x[1])
+        elif (
+            op
+            in (
+                "v_cndmask_b32_e32",
+                "v_cndmask_b32_e64",
+                "v_cndmask_b16",
+                "v_dual_cndmask_b32",
+            )
+            and len(src) == 3
+        ):
+            x, pred = regs.get(src[1]), regs.get(src[2])
+            if x and x[0] == "candidate" and pred == ("inf", x[1]):
+                value = ("selected", x[1], x[2])
+            if (
+                x
+                and x[0] == "selected"
+                and pred == ("ordered", x[1])
+                and re.fullmatch("0x[0-9a-f]{2}", src[0])
+            ):
+                value = ("result", x[1], x[2], int(src[0], 16))
+        else:
+            require(
+                re.fullmatch(
+                    r"s_(?:and|or|mov)_b32|v_(?:dual_)?(?:frexp_(?:exp_i\d+|mant)_f\d+|"
+                    r"(?:add_nc|sub_nc|min|bfe)_u\d+|cmp_(?:lt|eq|gt|ne)_[iuf]\d+|"
+                    r"(?:lshlrev|bitop3|and|or3|cndmask)_b\d+)(?:_e32|_e64)?",
+                    op,
+                )
+                or (op == "v_add_co_ci_u32_e64" and src[:1] == ["null"]),
+                "unsupported FP8 operation " + op,
+            )
+        return {dst: value}
+
+    for line in ops:
+        writes = {}
+        parts = line.split(" :: ")
+        require(
+            len(parts) == 1
+            or (len(parts) == 2 and all(part.startswith("v_dual_") for part in parts)),
+            "unsupported FP8 bundle",
+        )
+        for inst in parts:
+            out = step(inst)
+            require(not writes.keys() & out.keys(), "overlapping FP8 destinations")
+            writes.update(out)
+        regs.update(writes)
+    lo = regs.get(inputs[0])
+    if n == 4:
+        require(lo and lo[0] == "first", "missing first pair")
+        lo = lo[1]
+    require(lo and lo[:2] == ("result", 0), "unresolved infinity selection")
+    if n == 2:
+        hi = regs.get("v0.h")
+        require(
+            hi == ("result", 1, *lo[2:]) and regs.get("v1.l") == ("shifted", hi),
+            "unresolved second infinity selection",
+        )
+    if n == 4:
+        one, two, three = [("result", i, *lo[2:]) for i in range(1, 4)]
+        upper = ("pack", two, ("shifted", three))
+        middle = ("concat", ("shifted", one), upper)
+        require(
+            regs["v0"] == ("first", lo, middle)
+            and regs["v1"] == ("middle", middle)
+            and regs["v2"] == upper
+            and regs["v3"] == ("last", ("upper", upper)),
+            "unresolved four-lane infinity selections",
+        )
+    code, nan = lo[2:]
+    limit = 0x7B if fmt == "bf8" else 0x7E
+    return ir, b, f"{fmt} +/-Inf only", ("infinity", width, fmt, code, nan, limit)
+
+
+def saturated_pack(ir, b):
+    ops = clean_return(b)
+    mode = "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 23, 1), "
+    require(mode + "1" in ops, "software FP8 rounding not modeled")
+    n, half, fmt = fp8_conversion(ir)
+    ty = "f16" if half else "f32"
     op = f"v_cvt_pk_{fmt}_{ty}"
     require(ops[0] == mode + "1" and ops[-1] == mode + "0", "missing FP8 mode bracket")
     if half:
@@ -2729,6 +2925,56 @@ def added(body, b):
 
 
 def theorem(name, pair):
+    if pair[0] == "shuffle":
+        _, wave, lhs, rhs = pair
+        return f"""
+theorem {name} : ∀ lane : Fin {wave},
+    let i := lane.val
+    {lhs} = {rhs} := by decide +kernel
+#print axioms {name}
+"""
+    if pair[0] == "infinity":
+        _, width, fmt, code, nan, limit = pair
+        bf8 = str(fmt == "bf8").lower()
+        pos, neg = ("0x7c00", "0xfc00") if width == 16 else ("0x7f800000", "0xff800000")
+        relation = "=" if code == limit else "≠"
+        return f"""
+private def {name}Select (x other : BitVec {width}) : BitVec 8 :=
+  let sign := (x >>> {width-8}) &&& 0x80
+  let selected := if Format.f{width}.isInf x then sign ||| {hex(code)} else other
+  (if Format.f{width}.isNaN x then {hex(nan)} else selected).setWidth 8
+
+theorem {name} (other : BitVec {width}) :
+    {name}Select {pos} other {relation} (Narrow.narrowFp8 {bf8} .nearestEven 0x7f800000 true .ocp).setWidth 8 ∧
+    {name}Select {neg} other {relation} (Narrow.narrowFp8 {bf8} .nearestEven 0xff800000 true .ocp).setWidth 8 := by
+  have pos : {name}Select {pos} other = {hex(code)} := rfl
+  have neg : {name}Select {neg} other = {hex(code | 128)} := rfl
+  have refPos : (Narrow.narrowFp8 {bf8} .nearestEven 0x7f800000 true .ocp).setWidth 8 = {hex(limit)} := by decide +kernel
+  have refNeg : (Narrow.narrowFp8 {bf8} .nearestEven 0xff800000 true .ocp).setWidth 8 = {hex(limit | 128)} := by decide +kernel
+  rw [pos, neg, refPos, refNeg]
+  decide +kernel
+#print axioms {name}
+"""
+    if pair[0] == "ordered":
+        # Each variable is an outstanding count at a wait. A pending
+        # dependency forces every ordered successor to remain pending.
+        goals = []
+        for threshold, later in pair[1]:
+            names = [f"p{i}" for i in range(len(later))]
+            order = "".join(
+                f"d ≤ {p} → " for p, ordered in zip(names, later) if ordered
+            )
+            count = " + ".join(["d", *names, "other"])
+            args = " ".join(["d", *names, "other"])
+            goals.append(f"(∀ {args} : Nat, {order}{count} ≤ {threshold} → d = 0)")
+        statement = " ∧\n    ".join(goals)
+        return f"""
+theorem {name} :
+    {statement} := by
+  repeat' apply And.intro
+  all_goals intros; omega
+#print axioms {name}
+"""
     if pair[0] == "wait":
         _, expert, reads, writes, use, define, observed = pair
         return f"""
@@ -3090,6 +3336,13 @@ def verify(out, proofs):
             single = out / f"{name}.lean"
             single.write_text(IMPORTS + LEMMAS + theorem(name, pair))
             passed.update(check(model, single, out / f"{name}.log") or {})
+    for pair, name in proofs.items():
+        if (
+            pair[0] == "infinity"
+            and pair[3] != pair[5]
+            and passed.get(name) == "PROVED"
+        ):
+            passed[name] = "MISMATCH"
     return passed
 
 
@@ -3447,6 +3700,159 @@ def match_kernel(lines, axis, size, checked, folded):
         )
 
 
+def shuffle_map(ir, wave):
+    # Only accept a straight-line i32 shuffle of the sole argument. Keep
+    # bpermute addresses in bytes, with no wave-size reduction.
+    require(
+        ir and re.fullmatch(r"define i32 @\w+\(i32 %val\) \{", ir[0]),
+        "shuffle signature",
+    )
+    require(ir[-1] == "}" and len(ir) >= 3, "incomplete shuffle")
+    if ir[1:] == ["ret i32 %val", "}"]:
+        return "lane", "i"
+    values = {}
+    bounds = {}
+    for line in ir[1:-3]:
+        dst, sep, op = line.partition(" = ")
+        require(
+            sep and re.fullmatch(r"%\w+", dst) and dst != "%val" and dst not in values,
+            "shuffle SSA",
+        )
+        lo = re.fullmatch(
+            r"call (?:range\(i32 0, (\d+)\) )?i32 @llvm\.amdgcn\.mbcnt\.lo\(i32 -1, i32 0\)",
+            op,
+        )
+        hi = re.fullmatch(
+            r"call (?:range\(i32 0, (\d+)\) )?i32 @llvm\.amdgcn\.mbcnt\.hi\(i32 -1, i32 (%\w+)\)",
+            op,
+        )
+        if lo:
+            require(not lo[1] or int(lo[1]) == min(wave, 33), "mbcnt.lo range")
+            expr, bound = "min i 32", min(wave - 1, 32)
+        elif hi:
+            require(
+                values.get(hi[2]) == "min i 32" and (not hi[1] or int(hi[1]) == wave),
+                "mbcnt.hi input or range",
+            )
+            expr, bound = "i", wave - 1
+        else:
+            m = re.fullmatch(
+                r"(add|sub|xor|and|shl)( nuw nsw| nsw)? i32 (%\w+), (-?\d+)", op
+            )
+            require(m and m[3] in values and abs(int(m[4])) <= 64, "shuffle arithmetic")
+            lhs, k = values[m[3]], int(m[4])
+            # Only allow underflow in the final add/sub before a shuffle.
+            # Its low bits agree with unsigned i32 wrap for both wave sizes.
+            upper = bounds[m[3]]
+            require(upper < 2**30, "unbounded shuffle operand")
+            if m[1] == "shl":
+                require(k == 2 and upper <= 64, "bpermute shift")
+                expr, bound = f"({lhs} * 4)", upper * 4
+            elif m[1] in ("add", "sub"):
+                offset = k if m[1] == "add" else -k
+                require(
+                    m[2] != " nuw nsw" or (m[1] == "add" and k >= 0),
+                    "unsafe no-wrap flags",
+                )
+                expr, bound = f"({lhs} + {offset % 2**32})", upper + offset % 2**32
+            else:
+                require(not m[2] and k >= 0, "shuffle mask")
+                symbol = "^^^" if m[1] == "xor" else "&&&"
+                expr, bound = f"({lhs} {symbol} {k})", upper + k
+        bounds[dst] = bound
+        values[dst] = expr
+
+    dst, sep, op = ir[-3].partition(" = call i32 @llvm.amdgcn.")
+    require(
+        sep
+        and re.fullmatch(r"%\w+", dst)
+        and dst != "%val"
+        and dst not in values
+        and ir[-2] == "ret i32 " + dst,
+        "shuffle return",
+    )
+    shuffle = re.fullmatch(r"wave\.shuffle\.i32\(i32 %val, i32 (%\w+)\)", op)
+    addr = re.fullmatch(r"ds\.bpermute\(i32 (%\w+), i32 %val\)", op)
+    if shuffle or addr:
+        key = (shuffle or addr)[1]
+        require(key in values, "unknown shuffle index")
+        if addr:
+            return "address", f"{values[key]} % 4294967296"
+        return "lane", f"{values[key]} % {wave}"
+    if op == "permlane64.i32(i32 %val)" and wave == 64:
+        return "lane", "(i ^^^ 32)"
+    rotate = re.fullmatch(r"ds\.swizzle\(i32 %val, i32 (\d+)\)", op)
+    require(rotate and int(rotate[1]) & ~0x3E0 == 0xC000, "unsupported swizzle")
+    shift = (int(rotate[1]) >> 5) & 31
+    return "lane", f"(i / 32 * 32 + (i + {shift}) % 32)"
+
+
+def shuffle_cases(before, after, output):
+    def blocks(text):
+        funcs = {
+            m[1]: m[0]
+            for m in re.finditer(
+                r"^define [^\n]*?@([\w.$-]+)\(.*?^}", text, re.M | re.S
+            )
+        }
+        require(
+            len(funcs) == len(re.findall(r"^define\s", text, re.M)),
+            "unparsed shuffle functions",
+        )
+        return funcs
+
+    def instructions(body):
+        return [
+            s.strip() for s in body.splitlines() if s.strip() and not s.startswith(";")
+        ]
+
+    old, new = blocks(before), blocks(after)
+    require(old.keys() <= new.keys(), "removed shuffle functions")
+    runs = re.findall(r"^; RUN: (.*)$", after, re.M)
+    require(
+        runs and (not before or runs == re.findall(r"^; RUN: (.*)$", before, re.M)),
+        "changed shuffle runs",
+    )
+    for cmd in runs:
+        run = re.fullmatch(
+            r"opt -mtriple=amdgpu(11|9)\.00-amd-amdhsa( -mattr=\+wavefrontsize64)? -passes=instcombine -S < %s \| FileCheck %s --check-prefixes=[\w-]+",
+            cmd,
+        )
+        require(run, "unsupported shuffle run")
+        wave = 64 if run[1] == "9" or run[2] else 32
+        line = after.splitlines().index("; RUN: " + cmd) + 1
+        text = output(line) if output else ""
+        if output:
+            require(
+                f'target triple = "amdgpu{run[1]}.00-amd-amdhsa"' in text.splitlines(),
+                "wrong opt triple",
+            )
+        actual = blocks(text)
+        for fn, body in new.items():
+            if body == old.get(fn):
+                continue
+            try:
+                require(fn in actual, "missing opt output for shuffle")
+                a, b = instructions(body), instructions(actual[fn])
+                if run[2]:
+                    attr = re.search(r" (#\d+) \{$", b[0])
+                    require(
+                        attr
+                        and f'attributes {attr[1]} = {{ "target-features"="+wavefrontsize64" }}'
+                        in text.splitlines(),
+                        "missing wave64 attribute",
+                    )
+                    b[0] = b[0][: attr.start()] + " {"
+                kind, lhs = shuffle_map(a, wave)
+                target, rhs = shuffle_map(b, wave)
+                require(kind == target, "changed bpermute access")
+                result = a, b, f"wave{wave} {kind}", ("shuffle", wave, lhs, rhs)
+            except ValueError as e:
+                yield fn, line, "shuffle", None, str(e)
+            else:
+                yield fn, line, "shuffle", result, ""
+
+
 def kernel_cases(before, after):
     def parse_opt(text):
         runs = re.findall(r"^\s*;\s*RUN:[ \t]*(.*)$", text, re.M)
@@ -3712,6 +4118,25 @@ def cases(before, after, output=None):
                 ):
                     kind = "offset"
                     result = buffer_offsets(ir, b)
+                elif (
+                    "@llvm.convert.to.arbitrary.fp." in body
+                    and "Float8" in body
+                    and runs[line][0].strip() == "; RUN: llc -mtriple=amdgpu12.50 < %s"
+                    and "strictfp" not in ir[0]
+                    and len(ir) == 4
+                ):
+                    kind = "fp8_inf"
+                    require(len(new) == 1, "multiple infinity check prefixes")
+                    prefix = re.escape(next(iter(new)))
+                    directives = re.findall(
+                        rf"^[ \t]*;[ \t]*{prefix}([\w-]*):", body, re.M
+                    )
+                    require(
+                        directives[:2] == ["-LABEL", ""]
+                        and all(d == "-NEXT" for d in directives[2:]),
+                        "incomplete infinity checks",
+                    )
+                    result = fp8_infinity(ir, b)
                 elif "@llvm.convert.to.arbitrary.fp." in body and "Float8" in body:
                     kind = "fp8"
                     require(
@@ -4545,6 +4970,180 @@ def mir_wait(src, dst, arch, expert):
     return "wait", expert, reads, writes, use, define, observed
 
 
+# GFX1250 VA_VDST events. Check tuple widths before using destination size
+# to classify ordered XDLs. The F32-input WMMA uses the core pipeline.
+VALU_PIPES = {
+    "V_MOV_B32_e32": ("core", 1),
+    "V_ADD_F32_e32": ("core", 1),
+    "V_EXP_F32_e32": ("trans", 1),
+    "V_DOT2C_F32_F16_e32": ("xdl", 1),
+    "V_WMMA_F32_16X16X4_F32_w32_twoaddr": ("core", 8),
+    "V_WMMA_F16_16X16X64_FP8_FP8_w32_twoaddr": ("xdl", 4),
+    "V_WMMA_BF16F32_16X16X32_BF16_w32_twoaddr": ("xdl", 4),
+    "V_WMMA_F32_16X16X32_BF16_w32_twoaddr": ("xdl", 8),
+    "V_SWMMAC_I32_16X16X128_IU8_w32_twoaddr": ("xdl", 8),
+    "V_WMMA_F32_32X16X128_F4_w32_twoaddr": ("xdl", 16),
+}
+
+
+def valu_event(op):
+    vgpr = r"\$vgpr\d+(?:_vgpr\d+)*"
+    m = re.fullmatch(
+        rf"({vgpr}) = (\w+) ((?:(?:{vgpr}|[018]), )+)(?:implicit \$mode, )?implicit \$exec",
+        op,
+    )
+    require(
+        not (m and m[2].startswith("V_WMMA_SCALE_")),
+        "ordering of second matrix-scale increment unknown",
+    )
+    require(m and m[2] in VALU_PIPES, "unsupported VA_VDST event")
+    pipe, width = VALU_PIPES[m[2]]
+    writes, reads = (set(map(int, re.findall(r"vgpr(\d+)", s))) for s in (m[1], m[3]))
+    require(writes == set(range(min(writes), min(writes) + width)), "bad VALU tuple")
+    return pipe, pipe == "xdl" and width >= 8, reads, writes
+
+
+def ordered_wait(path):
+    # A wait can cover several later accesses. Take a snapshot at each
+    # wait, never counting instructions issued after it toward its bound.
+    events, waited, goals = [], None, []
+    for op in path:
+        wait = re.fullmatch(r"S_WAITCNT_DEPCTR \.VaVdst_(\d+)", op)
+        store = re.fullmatch(
+            r"DS_WRITE_B32_gfx9 \$vgpr(\d+), \$vgpr(\d+), 0, 0, implicit \$exec", op
+        )
+        load = re.fullmatch(
+            r"\$vgpr(\d+) = DS_READ_B32_gfx9 \$vgpr(\d+), 0, 0, implicit \$exec", op
+        )
+        if wait:
+            require(int(wait[1]) < 15, "invalid VA_VDST threshold")
+            waited = len(events), int(wait[1])
+        elif store or load:
+            uses = set(map(int, store.groups())) if store else {int(load[2])}
+            defs = set() if store else {int(load[1])}
+            for i, (pipe, _, reads, writes) in enumerate(events):
+                if not (writes & (uses | defs) or reads & defs):
+                    continue
+                require(waited and waited[0] > i, "unwaited DS dependency")
+                end, threshold = waited
+                later = tuple(
+                    p == pipe or fence for p, fence, *_ in events[i + 1 : end]
+                )
+                goals.append((threshold, later))
+        elif op != "S_NOP 0":
+            events.append(valu_event(op))
+    return goals
+
+
+def ordered_paths(name, body):
+    raw = [
+        s.strip()
+        for s in body.splitlines()
+        if s.strip() and not s.lstrip().startswith((";", "#"))
+    ]
+    loop = False
+    if "bb.1:" not in raw:
+        src, dst = checked_block(name, body, "CHECK")
+    else:
+        checks = re.findall(r"^ *; CHECK(-[\w-]+|): +(.+)$", body, re.M)
+        require(
+            raw[:3] == ["name: " + name, "body: |", "bb.0:"]
+            and checks[:2] == [("-LABEL", raw[0]), ("", raw[2])]
+            and all(k == "-NEXT" for k, _ in checks[2:]),
+            "incomplete CFG checks",
+        )
+        src = raw[2:]
+        dst = [s for _, s in checks[1:] if s != "{{  $}}"]
+        diamond = [
+            "successors: %bb.2(0x40000000), %bb.1(0x40000000)",
+            "successors: %bb.3(0x80000000)",
+            "successors: %bb.3(0x80000000)",
+        ]
+        edges = [s for s in dst if s.startswith("successors:")]
+        loop = edges == [
+            "successors: %bb.1(0x80000000)",
+            "successors: %bb.3(0x40000000), %bb.2(0x40000000)",
+            "successors: %bb.1(0x80000000)",
+        ]
+        require(loop or edges == diamond, "unsupported CFG")
+        dst = [s for s in dst if not s.startswith("successors:")]
+    entry = [
+        "S_SETREG_IMM32_B32 2, 2074, implicit-def $mode, implicit $mode",
+        "S_WAIT_LOADCNT_DSCNT .Loadcnt_0_Dscnt_0",
+        "S_WAIT_KMCNT 0",
+    ]
+    start = 2 if "bb.1:" in raw else 0
+    require(dst[start : start + 3] == entry, "missing expert mode setup")
+    ops = [s.removeprefix("early-clobber ") for s in dst[:start] + dst[start + 3 :]]
+    require(
+        ops
+        and ops[-1] == "S_ENDPGM 0"
+        and (not any(s.startswith("S_WAITCNT_DEPCTR ") for s in src) or src == ops)
+        and [s for s in ops if not s.startswith("S_WAITCNT_DEPCTR ")]
+        == [s for s in src if not s.startswith("S_WAITCNT_DEPCTR ")],
+        "changed wait block",
+    )
+    if not start:
+        return src, dst, [ops[:-1]]
+    blocks = []
+    require(ops[0] == "bb.0:", "missing entry block")
+    for s in ops[:-1]:
+        if s == f"bb.{len(blocks)}:":
+            blocks.append([])
+        elif s.startswith("liveins: "):
+            continue
+        else:
+            blocks[-1].append(s)
+    require(len(blocks) == 4, "unsupported block count")
+    if loop:
+        require(
+            blocks[0][-1:] == ["S_BRANCH %bb.1"]
+            and blocks[1] == ["S_CBRANCH_SCC0 %bb.3, implicit undef $scc"]
+            and blocks[2][-1:] == ["S_BRANCH %bb.1"],
+            "unsupported loop",
+        )
+        # Erase any number of iterations only when the body consists of
+        # VALUs with no DS conflicts. These can only add pending events.
+        touched = set()
+        for op in blocks[2][:-1]:
+            _, _, reads, writes = valu_event(op)
+            touched.update(reads | writes)
+        for op in blocks[3]:
+            if "DS_" in op:
+                require(
+                    touched.isdisjoint(map(int, re.findall(r"vgpr(\d+)", op))),
+                    "loop interference",
+                )
+        return src, dst, [blocks[0][:-1] + blocks[3]]
+    require(
+        blocks[0][-1:] == ["S_CBRANCH_SCC0 %bb.2, implicit undef $scc"]
+        and blocks[1][-1:] == ["S_BRANCH %bb.3"],
+        "unsupported branches",
+    )
+    return (
+        src,
+        dst,
+        [blocks[0][:-1] + arm + blocks[3] for arm in (blocks[1][:-1], blocks[2])],
+    )
+
+
+def ordered_cases(blocks, line):
+    for name, body in blocks.items():
+        try:
+            src, dst, paths = ordered_paths(name, body)
+            goals = tuple(g for path in paths for g in ordered_wait(path))
+            require(goals, "no DS dependencies")
+        except ValueError as e:
+            yield name, line, "mir_ordered", None, str(e)
+        else:
+            yield name, line, "mir_ordered", (
+                src,
+                dst,
+                "VA_VDST safety",
+                ("ordered", goals),
+            ), ""
+
+
 def wait_cases(after, blocks):
     require(blocks, "missing wait tests")
     for line, text in enumerate(after.splitlines(), 1):
@@ -4616,6 +5215,14 @@ def mir_cases(before, after, output=None):
         return re.findall(r"^# RUN: (.+)$", text, re.M)
 
     commands = runs(after)
+    ordered = (
+        "llc -mtriple=amdgpu12.50 -amdgpu-expert-scheduling-mode"
+        " -run-pass=si-insert-waitcnts %s -o - | FileCheck %s"
+    )
+    if commands == [ordered] and "DS_" in after:
+        line = after.splitlines().index("# RUN: " + ordered) + 1
+        yield from ordered_cases(documents(after), line)
+        return
     if (
         not before
         and "INLINEASM " in after
@@ -4927,6 +5534,10 @@ def render_comment(template, base, head, totals, revision):
             "wave atomic deltas",
             "We proved the update and any returned prefix values for serialized active lanes. We assume a common address, correct population and rank, election and broadcast. This excludes concurrency and memory-model refinement.",
         ),
+        "mir_ordered": (
+            "GFX1250 DS waits",
+            "We checked VA_VDST thresholds for conflicting VALU accesses on the modeled paths. This assumes same-pipeline completion order, ordered wide XDL writes and correct event classification. It excludes hardware timing and other counters.",
+        ),
         "mir_wait": (
             "inline asm waits",
             "We checked VA_VDST(0) placement for declared VGPR conflicts with a following load or store in expert mode and its absence in the controls. We assume opaque asm and exclude hardware timing.",
@@ -4963,6 +5574,10 @@ def render_comment(template, base, head, totals, revision):
         "mir_ovfl": (
             "MIR overflow modes",
             "We checked MODE bit 23 at the listed conversions and FP operations and at ordinary returns without explicit mode writes. We assume a clear entry bit and omit other fields and numeric results.",
+        ),
+        "fp8_inf": (
+            "GFX1250 infinity selections",
+            "We compared only the selected bytes for both infinities with saturated OCP conversion. This excludes finite rounding, NaNs and the GFX13 hardware path.",
         ),
         "fp8": (
             "FP8 and BF8 packs",
@@ -5039,6 +5654,10 @@ def render_comment(template, base, head, totals, revision):
                 "removed": "removed tests",
             }.get(kind, kind + " cases")
             gaps.append(f"{n} {label}" if kind == "file" else f"{n} unchecked {label}")
+    mismatches = totals.get(("fp8_inf", "MISMATCH"), 0)
+    if mismatches:
+        noun = "conversion" if mismatches == 1 else "conversions"
+        summary += f". Lean proved a mismatch for both signs of infinity in {mismatches} GFX1250 software {noun}. This comparison alone does not establish a regression"
     excluded = "\nCoverage gaps include " + " and ".join(gaps) + "." if gaps else ""
     scope = ""
     if totals["changed", "PROVED"]:
@@ -5048,7 +5667,7 @@ def render_comment(template, base, head, totals, revision):
     if totals["added", "PROVED"] or totals["added", "NATIVE"]:
         scope += "\nFor added tests, we compared IR operations with expected instructions on defined inputs."
     for kind, (_, description) in scopes.items():
-        if totals[kind, "PROVED"]:
+        if totals[kind, "PROVED"] or totals.get((kind, "MISMATCH")):
             scope += "\n" + description
     output, exit_status = result_summary(totals)
     mir = any(kind.startswith("mir_") for kind, _ in totals)
@@ -5104,6 +5723,11 @@ def main():
         type=Path,
         help="directory of trusted llc outputs by revision, test path and RUN line",
     )
+    parser.add_argument(
+        "--opt-output",
+        type=Path,
+        help="directory of trusted InstCombine IR by head revision, test name and RUN line",
+    )
     parser.add_argument("--pr", type=int, help="llvm-project PR number")
     parser.add_argument("--base", help="full base commit hash")
     parser.add_argument("--head", help="full head commit hash")
@@ -5119,7 +5743,11 @@ def main():
     rows, proofs, slices = [], {}, []
     for item in files:
         path = item["filename"]
-        if not path.startswith(ROOT):
+        shuffle = path in (
+            "llvm/test/Transforms/InstCombine/AMDGPU/wave-shuffle-patterns.ll",
+            "llvm/test/Transforms/InstCombine/AMDGPU/wave-shuffle-patterns-wave64.ll",
+        )
+        if not shuffle and not path.startswith(ROOT):
             if item.get("previous_filename", "").startswith(ROOT):
                 rows.append(
                     (
@@ -5132,7 +5760,7 @@ def main():
                     )
                 )
             continue
-        label = path[len(ROOT) :]
+        label = Path(path).name if shuffle else path[len(ROOT) :]
         try:
             require(
                 path.endswith((".ll", ".mir"))
@@ -5156,9 +5784,20 @@ def main():
                 )
                 return [f.read_text() for f in files]
 
-            for fn, line, kind, result, reason in extract(
-                before, after, read_output if args.llc_output else None
-            ):
+            def read_opt(line):
+                file = args.opt_output / head / f"{label}.{line}.txt"
+                require(file.is_file(), f"missing opt output for RUN line {line}")
+                return file.read_text()
+
+            if shuffle:
+                rows_for_file = shuffle_cases(
+                    before, after, read_opt if args.opt_output else None
+                )
+            else:
+                rows_for_file = extract(
+                    before, after, read_output if args.llc_output else None
+                )
+            for fn, line, kind, result, reason in rows_for_file:
                 if result:
                     a, b, dst, pair = result
                     lemma = proofs.setdefault(pair, f"case{len(proofs)+1}")
@@ -5173,6 +5812,7 @@ def main():
             rows.append(("file", label, "-", 0, "", str(e)))
     (out / "slices.diff").write_text("\n".join(slices))
     passed = verify(out, proofs)
+    by_name = {name: pair for pair, name in proofs.items()}
     totals = Counter()
     with (out / "results.tsv").open("w") as log:
         print(
@@ -5191,12 +5831,15 @@ def main():
             if status == "NATIVE":
                 reason = "bv_decide uses native evaluation"
             if lemma and lemma not in passed:
-                reason = "Lean did not prove equality, see proofs.log"
+                reason = "Lean did not prove the goal, see proofs.log"
+            if status == "MISMATCH":
+                _, _, fmt, code, _, limit = by_name[lemma]
+                reason = f"{fmt} +/-Inf selected {code:#x}/{code|128:#x}, expected {limit:#x}/{limit|128:#x}"
             totals[kind, status] += 1
             print(status, kind, label, fn, line, lemma, reason, sep="\t", file=log)
     output, exit_status = result_summary(totals)
     print(output or "No comparable AMDGPU test sequences")
-    if not args.llc_output:
+    if not args.llc_output and not args.opt_output:
         comment(out, base, head, totals)
     return exit_status
 
