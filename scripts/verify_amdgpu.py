@@ -36,14 +36,24 @@ set_option maxHeartbeats 2000000
 LEMMAS = """
 -- A step observes inputs and then copies words in parallel from the old state.
 -- Fresh instruction results occupy immutable slots beyond the register bank.
-private def wordTrace (initial : Nat → BitVec 32)
-    (steps : List (List Nat × List (Nat × Nat))) : List (BitVec 32) :=
-  let step := fun (state : (Nat → BitVec 32) × List (BitVec 32)) (op : List Nat × List (Nat × Nat)) =>
+-- Compare source slots first, then instantiate them with arbitrary words.
+private def wordOrigins (steps : List (List Nat × List (Nat × Nat))) : List Nat :=
+  let step := fun (state : (Nat → Nat) × List Nat) (op : List Nat × List (Nat × Nat)) =>
     let (regs, seen) := state
     let (reads, copies) := op
     let next := copies.foldl (fun f (dst, src) r => if r = dst then regs src else f r) regs
     (next, reads.map regs ++ seen)
-  (steps.foldl step (initial, [])).2
+  (steps.foldl step (id, [])).2
+
+private theorem bfeI64LowBit (lo hi other : BitVec 32) :
+    bfeI (hi ++ lo) 0x10000 = bfeI (other ++ lo) 0x10000 := by
+  simp [bfeI, withScc, RjArith.Scalar.extract]
+  have h : (hi ++ lo) &&& 1#64 = (other ++ lo) &&& 1#64 := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_append]
+    by_cases h : i = 0 <;> simp [h]
+  simp only [h, and_self]
 
 private def toIntRtz (x : Exact) : Int :=
   let mag := (roundMag .towardZero x.neg x.sig x.exp 0).1
@@ -2432,7 +2442,7 @@ def scalar_trace(ops):
     require(ops[-1:] == ["s_endpgm"], "missing kernel exit")
     for i, line in enumerate(ops[:-1]):
         op = line.split()[0]
-        load = re.fullmatch(r"s_load_b(32|64|96|128)", op)
+        load = re.fullmatch(r"s_load_(?:b(32|64|96|128|256|512)|u8|u16)", op)
         require("<" not in line, "invalid scalar operand")
         words = []
 
@@ -2445,24 +2455,47 @@ def scalar_trace(ops):
         require(all(r < 106 for r in words), "special scalar register")
         count = 0
         if load:
-            count = int(load[1]) // 32
+            count = int(load[1] or 32) // 32
             pattern = rf"{op} s<{count}>, s<2>, 0x[0-9a-f]+ nv"
-        elif op in ("v_readfirstlane_b32", "s_mov_b32"):
+        elif op in ("s_mov_b64", "s_bfe_i64"):
+            count = 2
+            pattern = r"s_mov_b64 s<2>, 0|s_bfe_i64 s<2>, s<2>, 0x10000"
+        elif op in (
+            "v_readfirstlane_b32",
+            "s_mov_b32",
+            "s_bfe_i32",
+            "s_bfe_u32",
+            "s_and_b32",
+            "s_ashr_i32",
+            "s_lshr_b32",
+        ):
             count = 1
-            pattern = r"(?:v_readfirstlane_b32 s<1>, v\d+|s_mov_b32 s<1>, 0x[0-9a-f]+)"
+            pattern = (
+                r"v_readfirstlane_b32 s<1>, v\d+|s_mov_b32 s<1>, (?:0x[0-9a-f]+|\d+)"
+                r"|s_(?:bfe_[iu]32|ashr_i32|lshr_b32|and_b32) s<1>, s<1>, (?:0x[0-9a-f]+|\d+)"
+                r"|s_and_b32 s<1>, (?:0x[0-9a-f]+|\d+), s<1>"
+            )
         else:
             pattern = (
-                r"s_(?:clause|wait_kmcnt) 0x[0-9a-f]+|v_mov_b32_e32 v\d+, (?:s<1>|0)"
-                r"|v_and_b32_e32 v\d+, 0x[0-9a-f]+, v\d+|v_bfe_u32 v\d+, v\d+, \d+, \d+"
-                r"|v_dual_mov_b32 v\d+, (?:0|s<1>) :: v_dual_(?:mov_b32 v\d+, s<1>"
+                r"s_(?:clause|wait_kmcnt|wait_xcnt|wait_loadcnt) 0x[0-9a-f]+"
+                r"|s_setreg_imm32_b32 hwreg\(HW_REG_WAVE_MODE, 25, 1\), 1|v_nop"
+                r"|global_prefetch_b8 v0, s<2> scope:SCOPE_SE|global_load_u8 v\d+, v\d+, s<2> nv"
+                r"|v_mov_b32_e32 v\d+, (?:s<1>|v\d+|0)|v_mov_b64_e32 v\[\d+:\d+\], s<2>"
+                r"|v_and_b32_e32 v\d+, 0x[0-9a-f]+, v\d+|v_bfe_[iu]32 v\d+, v\d+, \d+, \d+"
+                r"|v_lshrrev_b32_e32 v\d+, \d+, v\d+"
+                r"|v_dual_ashrrev_i32 v\d+, \d+, v\d+ :: v_dual_mov_b32 v\d+, s<1>"
+                r"|v_dual_mov_b32 v\d+, (?:0|s<1>|v\d+) :: v_dual_(?:mov_b32 v\d+, (?:s<1>|v\d+)"
                 r"|bitop2_b32 v\d+, s<1>, v\d+ bitop3:0x[0-9a-f]+)"
                 r"|v_permlanex?16_b32 v\d+, v\d+, s<1>, s<1>(?: op_sel:\[[01],[01]\])?"
-                r"|global_store_b(?:32 v\d+, v\d+|64 v\d+, v\[\d+:\d+\]), s<2>"
+                r"|global_store_b(?:32 v\d+, v\d+|(?:64|96|128) v\d+, v\[\d+:\d+\]), s<2>(?: offset:\d+)?"
             )
         require(re.fullmatch(pattern, shape[-1]), "unsupported scalar dataflow")
+        if op == "s_bfe_i64":
+            # bfeI64LowBit proves that neither result nor SCC uses the high word.
+            words.pop()
         if words:
             # Slots above the physical register range name shared, independent results.
-            defs = tuple((r, 256 + 4 * i + j) for j, r in enumerate(words[:count]))
+            defs = tuple((r, 256 + 16 * i + j) for j, r in enumerate(words[:count]))
             steps.append((tuple(words[count:]), defs))
     return shape, tuple(steps)
 
@@ -3402,8 +3435,10 @@ theorem {name} (arg : Nat → BitVec 32) (vm : Nat → Nat → BitVec 32)
 
         return f"""
 theorem {name} (initial : Nat → BitVec 32) :
-    wordTrace initial [{steps(pair[1])}] =
-    wordTrace initial [{steps(pair[2])}] := by rfl
+    (wordOrigins [{steps(pair[1])}]).map initial =
+    (wordOrigins [{steps(pair[2])}]).map initial := by
+  apply congrArg (List.map initial)
+  decide +kernel
 #print axioms {name}
 """
     if pair[0] == "xcnt":
@@ -4939,13 +4974,22 @@ def cases(before, after, output=None):
                     result = image_rename(a, b)
                 elif (
                     kind == "changed"
-                    and "-mtriple=amdgpu13.10 " in runs[line][0]
                     and ir[0].startswith("define amdgpu_kernel ")
                     # A deleted EXEC save belongs to the liveness check.
                     and len(a) == len(b)
                     and any(x.startswith("global_store_b") for x in b)
-                    and any(
-                        x.startswith(("v_permlane16_", "v_permlanex16_")) for x in b
+                    and (
+                        "-mtriple=amdgpu13.10 " in runs[line][0]
+                        and any(
+                            x.startswith(("v_permlane16_", "v_permlanex16_")) for x in b
+                        )
+                        or "-mtriple=amdgpu12.50 " in runs[line][0]
+                        and any(
+                            re.search(
+                                r" = load <\d+ x i(?:1|32)>, ptr addrspace\(4\)", x
+                            )
+                            for x in ir
+                        )
                     )
                 ):
                     kind = "sgpr_rename"
@@ -6881,7 +6925,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "sgpr_rename": (
             "scalar register renames",
-            "We compared scalar input words at every use in matched GFX13 kernels assuming shared instruction results and completed loads. This excludes scheduling and memory timing.",
+            "We compared scalar input words at every use in matched GFX1250 and GFX13 kernels assuming shared instruction results and completed loads. This excludes scheduling and memory timing.",
         ),
         "mir_xcnt": (
             "GFX1250 scalar address waits",

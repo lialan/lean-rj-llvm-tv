@@ -1278,6 +1278,39 @@ body: |
         ):
             self.assertIsNone(compare(after.replace(old, new)))
 
+    def test_constant_load_rename(self):
+        def kernel(first, src):
+            return f"""; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
+define amdgpu_kernel void @f(ptr addrspace(4) %in) {{
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_load_b512 s[{first}:{first + 15}], s[4:5], 0x0 nv
+; CHECK-NEXT: s_mov_b32 s40, 0
+; CHECK-NEXT: s_wait_kmcnt 0x0
+; CHECK-NEXT: s_bfe_u32 s41, s{src}, 0x10001
+; CHECK-NEXT: v_mov_b32_e32 v0, s41
+; CHECK-NEXT: global_store_b32 v1, v0, s[0:1]
+; CHECK-NEXT: s_endpgm
+  %ld = load <16 x i32>, ptr addrspace(4) %in
+  ret void
+}}"""
+
+        def compare(src):
+            (row,) = verifier.cases(kernel(8, 12), kernel(24, src))
+            self.assertEqual(row[2], "sgpr_rename")
+            return row[3][-1]
+
+        # Word four of a wide load must be distinct from the next definition.
+        self.check_proofs([compare(28)], [compare(40), compare(29)])
+        with self.assertRaisesRegex(ValueError, "scalar dataflow"):
+            verifier.scalar_trace(["s_load_b512 s[8:15], s[4:5], 0x0 nv", "s_endpgm"])
+
+        extract = "s_bfe_i64 s[8:9], s[4:5], 0x10000"
+        _, steps = verifier.scalar_trace([extract, "s_endpgm"])
+        self.assertEqual(steps[0][0], (4,))
+        with self.assertRaisesRegex(ValueError, "scalar dataflow"):
+            verifier.scalar_trace([extract.replace("0x10000", "0x10020"), "s_endpgm"])
+
     def test_sgpr_rename(self):
         def kernel(dst, lo, hi, addr="s[4:5]", store="s[0:1]"):
             ops = [
