@@ -3268,7 +3268,7 @@ entry:
         ]
         self.check_proofs(
             [verifier.mir_add_co(src, narrow, 9), verifier.mir_add_co(src, src, 10)],
-            [verifier.mir_add_co(src, narrow, 10)],
+            [verifier.mir_add_co(src, narrow, 10), verifier.mir_add_co(src, src, 14)],
         )
         with self.assertRaises(ValueError):
             verifier.mir_add_co(src, src + narrow, 10)

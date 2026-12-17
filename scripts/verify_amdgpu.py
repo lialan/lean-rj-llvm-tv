@@ -14,10 +14,11 @@ from pathlib import Path
 from urllib.parse import quote
 
 ROOT = "llvm/test/CodeGen/AMDGPU/"
-ISA = "c28da16afd5c5ac5befbfd16271a709c12c591c3"
+ISA = "8d131ceafffe314991f87c7f1442200e5c8eb050"
 MODEL = "afb4a5be4ae515041daaa4c82c920bd57910aabb"
 REG = r"(?:s|v|ttmp)[0-9]+"
 IMPORTS = """import RjIsa.Machine.Dependencies
+import RjIsa.Encoding
 import RjArith.Int.Mul
 import RjArith.Int.Mad64
 import RjArith.Int.MinMax
@@ -5241,8 +5242,7 @@ theorem {name} :
         _, gfx, bits = pair
         return f"""
 theorem {name} :
-    (let encodings : List Nat := if {gfx} = 9 then [32, 64] else [64]
-     {bits} ∈ encodings) := by decide
+    RjIsa.Encoding.addCoU32Width {gfx} {bits} = true := by decide
 #print axioms {name}
 """
     if pair[0] == "fp64_signs":
@@ -5257,7 +5257,7 @@ theorem {name} :
         _, old, new = pair
         return f"""
 theorem {name} :
-    (∀ v ∈ ({list(old)} ++ {list(new)} : List Nat), v < 256) := by decide
+    ({list(old)} ++ {list(new)}).all RjIsa.Encoding.scaleVgpr = true := by decide
 #print axioms {name}
 """
     if pair[0] == "lo256":
@@ -5265,10 +5265,11 @@ theorem {name} :
         return f"""
 theorem {name} :
     (let starts : List Nat := {list(wide)}
-     {low} < 256 ∧
+     let limit := RjIsa.Arch.gfx1250.maxVgprs
+     {low} < limit ∧
      (∀ v ∈ starts, v + 32 ≤ 512 ∧ ({low} < v ∨ v + 32 ≤ {low})) ∧
      starts.Pairwise (fun a b => a + 32 ≤ b ∨ b + 32 ≤ a) ∧
-     (starts.any (256 ≤ ·)) = true) := by decide
+     (starts.any (limit ≤ ·)) = true) := by decide
 #print axioms {name}
 """
     if pair[0] == "shuffle":
@@ -8814,8 +8815,7 @@ def mir_add_co(src, dst, gfx):
     # Check opcode availability only. Operand constraints and the value
     # of the carry are separate obligations.
     require(
-        gfx in (9, 10, 11, 12, 13)
-        and sum(" = V_ADD_CO_U32_e64 " in op for op in src) == 1
+        sum(" = V_ADD_CO_U32_e64 " in op for op in src) == 1
         and any(" = S_MOV_B64 target-flags(amdgpu-abs64) @" in op for op in src),
         "expected global address and carry add",
     )

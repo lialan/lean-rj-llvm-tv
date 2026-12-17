@@ -467,10 +467,12 @@ The `kind` column identifies the property proved. Each check has a limited scope
 * `mir_lo256` checks a spill-free GFX1250 copy chain with eight simultaneously
   live 32-register tuples and one result restricted to v0–v255. The tuples
   must be disjoint, avoid the result and fit within v0–v511, with at least
-  one starting above v255. It excludes spill costs and allocator heuristics.
+  one starting above v255. The 512-word limit is specific to the allocation
+  check. It excludes spill costs and allocator heuristics.
 * `wmma_scale` needs both revisions' llc output for the ordinary GFX1250
   run and all three assertions-enabled register allocation runs (including
-  stderr). Lean checks that physical scale operands are below v256. The
+  stderr). Lean validates physical scale VGPRs with the gfx1250 decoder
+  predicate, which restricts them to v0–v255. The
   extractor checks the reported zero scratch size and occupancy of one in
   assembly, and whether local reassignment candidates appear in the final
   three runs. It does not prove allocator decisions or hardware occupancy.
@@ -608,7 +610,7 @@ to reject divergent model pins.
 | Dependency | Revision | Role |
 |---|---|---|
 | Lean 4 | `leanprover/lean4:v4.36.0` (`lean-toolchain`) | prover and kernel; install with [elan](https://github.com/leanprover/elan) |
-| [lialan/lean-rj-isa](https://github.com/lialan/lean-rj-isa) | `c28da16afd5c` | gfx1250 decoder, machine model and its asynchronous mode, memory lifting, the generic per-lane lifting in `RjIsa/Logic/Cdna5/Lift/`, and (frozen) the ELF loader |
+| [lialan/lean-rj-isa](https://github.com/lialan/lean-rj-isa) | `8d131ceafffe` | gfx1250 decoder, machine model and its asynchronous mode, memory lifting, the generic per-lane lifting in `RjIsa/Logic/Cdna5/Lift/`, and (frozen) the ELF loader |
 | [lialan/lean-rj-arith](https://github.com/lialan/lean-rj-arith) | `afb4a5be4ae5` | arithmetic library, through lean-rj-isa (one copy) |
 | lean-nano-llvm | `67c0badcc046`, branch `vendor/lean-nano-llvm-fork` of this repository | LLVM IR parser and semantics; port of [arco-compilers/lean-nano-llvm](https://github.com/arco-compilers/lean-nano-llvm) `ae86a936` from Lean v4.28 to v4.36, plus the work-item intrinsics, the prefetch intrinsics and the AMDGPU raw buffer intrinsics (`docs/port.md`) |
 | rocjitsu | `e74d2436` | reference semantics that lean-rj-isa follows; not a build dependency |
