@@ -620,7 +620,8 @@ The `kind` column identifies the property proved. Each check has a limited scope
   loads are assumed. This witness does not establish a new regression.
 * `fp64_signs` requires both GFX1251 assembly outputs for unordered checks.
   It tracks the source and XOR mask of all 64 stored words for one work item,
-  assuming in-order global loads and no interference. It checks sign-bit
+  assuming in-order global loads and no interference. Lean checks partial
+  LOADCNT waits on both instruction streams with `safeLoadWait`, along with sign-bit
   toggles and offsets, excluding floating-point exceptions and NaN behavior.
 * `field` compares the result and SCC for a one-bit BFE replacement.
 * `load` compares packed words given the same completed 16-bit reads. Addresses, waits

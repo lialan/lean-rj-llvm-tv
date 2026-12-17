@@ -3853,16 +3853,15 @@ def fp64_signs(ops):
         ] and ops[-1:] == ["s_endpgm"],
         "unexpected vector address setup",
     )
-    regs, stores, pending, loaded = {}, {}, [], set()
+    regs, stores, loaded = {}, {}, set()
     for line in ops[9:-1]:
         if re.fullmatch(r"s_clause 0x[1d]", line):
             continue
-        if m := re.fullmatch(r"s_wait_loadcnt (0x[\da-f]+)", line):
-            del pending[:max(0, len(pending) - int(m[1], 16))]
+        if re.fullmatch(r"s_wait_loadcnt 0x[\da-f]+", line):
             continue
         if m := re.fullmatch(r"v_xor_b32_e32 v(\d+), 0x80000000, v\1", line):
             v = int(m[1])
-            require(v in regs and v // 4 not in pending, "unready sign word")
+            require(v in regs, "undefined sign word")
             index, mask = regs[v]
             regs[v] = index, mask ^ 0x80000000
             continue
@@ -3873,20 +3872,19 @@ def fp64_signs(ops):
         require(m, "unexpected vector memory operation")
         v, high, offset = int(m[2] or m[4]), int(m[3] or m[5]), int(m[6] or 0)
         require(
-            v % 4 == 0 and high == v + 3 < 56 and v // 4 not in pending
+            v % 4 == 0 and high == v + 3 < 56
             and offset % 16 == 0 and offset < 256,
-            "invalid or pending vector tuple",
+            "invalid vector tuple",
         )
         if m[2]:
             require(offset not in loaded, "duplicate vector load")
             loaded.add(offset)
-            pending.append(v // 4)
             for j in range(4):
                 regs[v + j] = offset // 4 + j, 0
         else:
             require(offset in loaded and offset not in stores and v in regs, "invalid vector store")
             stores[offset] = tuple(regs[v + j] for j in range(4))
-    require(len(stores) == 16 and not pending, "incomplete vector stores")
+    require(len(stores) == 16, "incomplete vector stores")
     return tuple(word for offset in sorted(stores) for word in stores[offset])
 
 
@@ -5588,8 +5586,9 @@ theorem {name} :
         _, old, new = pair
         return f"""
 theorem {name} :
-    (let expected := (List.range 64).map fun i => (i, if i % 2 = 1 then 0x80000000 else 0)
-     {list(old)} = expected ∧ {list(new)} = expected) := by decide +kernel
+    {capture}(let expected := (List.range 64).map fun i => (i, if i % 2 = 1 then 0x80000000 else 0)
+     {list(old)} = expected ∧ {list(new)} = expected) := by{intro}
+  decide +kernel
 #print axioms {name}
 """
     if pair[0] == "wmma_scale":
@@ -7702,7 +7701,7 @@ def cases(before, after, output=None):
                 except ValueError as e:
                     yield fn, line, "fp64_signs", None, str(e)
                 else:
-                    proof = ("fp64_signs", src, dst)
+                    proof = load_proof(("fp64_signs", src, dst), (a, b), partial=True)
                     yield fn, line, "fp64_signs", (a, b, "32 FP64 sign bits", proof), ""
                 continue
             a, b = checks(old.get(fn, ""), base or set()), checks(body, new)

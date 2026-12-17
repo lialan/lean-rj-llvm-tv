@@ -3203,11 +3203,16 @@ global_store_b128 v56, v[0:3], s[0:1] offset:{offset}
 
         self.assertIsNone(next(verifier.cases(ir, new))[3])
         self.assertIsNone(result(asm.replace("gfx1251", "gfx1250")))
-        self.assertIsNone(result(asm.replace("loadcnt 0x0", "loadcnt 0x1", 1)))
+        early = asm.replace("loadcnt 0x0", "loadcnt 0x1", 1)
+        (unsafe,) = verifier.cases(ir, new, lambda _: [early, asm])
         self.assertIsNone(result(asm.replace("offset:16", "offset:0", 1)))
         self.check_proofs(
             [result(asm)[-1]],
-            [result(asm.replace("v1, 0x80000000, v1", "v0, 0x80000000, v0", 1))[-1]],
+            [
+                result(early)[-1],
+                unsafe[3][-1],
+                result(asm.replace("v1, 0x80000000, v1", "v0, 0x80000000, v0", 1))[-1],
+            ],
         )
 
     def test_lds_fma(self):
