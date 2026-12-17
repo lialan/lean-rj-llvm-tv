@@ -7657,6 +7657,14 @@ def cases(before, after, output=None):
                 ):
                     kind = "mulhi_lds"
                     require("-mtriple=amdgpu6.00 " in runs[line][0], "expected gfx6")
+                    if output:
+                        target = "amdgpu6.00-unknown-unknown-unknown-gfx600"
+                        require(
+                            runs[line][0].strip()
+                            == "; RUN: llc -mtriple=amdgpu6.00 -global-isel=0 < %s"
+                            and function_output(output(line)[-1], fn, target) == b,
+                            "unexpected GFX6 mulhi output",
+                        )
                     result = mulhi_address(ir, b)
                 elif kind == "changed" and "@llvm.amdgcn.ballot.i32" in body:
                     kind = "ballot"

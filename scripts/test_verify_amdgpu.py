@@ -4931,6 +4931,29 @@ ds_read_b32 v0, v0 offset:64"""
         with self.assertRaises(ValueError):
             extract(ir.replace("addrspace(3)", "addrspace(1)"), ops)
 
+        run = "; RUN: llc -mtriple=amdgpu6.00 -global-isel=0 < %s | FileCheck %s"
+        body = [
+            "s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)",
+            *ops.splitlines(),
+            "s_waitcnt lgkmcnt(0)",
+            "s_setpc_b64 s[30:31]",
+        ]
+        checks = "\n".join("; CHECK-NEXT: " + op for op in body)
+        source = f"{run}\n; CHECK-LABEL: f:\n{checks}\n{ir}"
+        asm = '.amd_amdgpu_isa "amdgpu6.00-unknown-unknown-unknown-gfx600"\nf:\n'
+        asm += "\n".join(body) + "\n.Lfunc_end0:\n"
+
+        def replay(text):
+            return next(verifier.cases("", source, lambda _: [text]))[3]
+
+        self.assertEqual(replay(asm)[-1], pair)
+        for bad in (
+            asm.replace("gfx600", "gfx802"),
+            asm.replace("offset:64", "offset:68"),
+            asm.replace("s_waitcnt lgkmcnt(0)\n", ""),
+        ):
+            self.assertIsNone(replay(bad))
+
     def test_mul_store_inputs(self):
         ops = """s_load_dwordx2 s[0:1], s[8:9], 0x0
 v_and_b32_e32 v0, 3, v0

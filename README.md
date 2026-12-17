@@ -559,6 +559,9 @@ The `kind` column identifies the property proved. Each check has a limited scope
   GlobalISel, `--llc-output` uses the original RUN line for the base file
   and each selector's own line for the head file. Changed slices require
   the full emitted instruction sequence to match each applicable check.
+* `mulhi_lds` checks the GFX6 LDS address and the nonnegative base bound.
+  With `--llc-output`, the head function must match the GFX600 SelectionDAG
+  checks including the load wait and return. Read values are out of scope.
 * `mir_mulhi` and `mir_minmax` check the listed GlobalISel value tracking
   facts. With `--llc-output`, save the head RUN's combined stdout and stderr
   before FileCheck. The verifier matches the input MIR and all printed facts
