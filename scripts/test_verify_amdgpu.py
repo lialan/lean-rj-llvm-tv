@@ -1872,28 +1872,37 @@ body: |
         start = [
             "s_load_b128 s[8:11], s[4:5], 0x0 nv",
             "s_load_b96 s[12:14], s[4:5], 0x10 nv",
+            "s_load_b128 s[16:19], s[4:5], 0x20 nv",
+            "s_load_b512 s[32:47], s[4:5], 0x40 nv",
             "v_dual_mov_b32 v1, 0 :: v_dual_bitop2_b32 v0, s0, v0 bitop3:0x40",
             "global_load_b32 v2, v1, s[8:9]",
         ]
         copy = start + [
             "v_readfirstlane_b32 s0, v2",
-            "s_add_co_i32 s2, s0, s14",
-            "tensor_load_to_lds s[16:19], s[0:7], s[20:23], s[24:27]",
+            "s_add_co_i32 s26, s0, s14",
+            "s_mov_b32 s25, s33",
+            "s_mov_b32 s27, s35",
+            "s_mov_b32 s28, s36",
+            "s_mov_b32 s29, s37",
+            "s_mov_b32 s30, s38",
+            "s_mov_b32 s31, s39",
+            "tensor_load_to_lds s[16:19], s[24:31], s[40:43], s[44:47]",
             "global_load_b32 v2, v1, s[10:11]",
             "v_readfirstlane_b32 s0, v2",
             "s_add_co_i32 s18, s0, s14",
-            "tensor_store_from_lds s[16:19], s[0:7]",
+            "tensor_store_from_lds s[16:19], s[32:39]",
             "s_endpgm",
         ]
         mixed = start + [
             "v_add_nc_u32_e32 v7, s12, v2",
-            "v_mov_b64_e32 v[3:4], s[8:9]",
+            "v_mov_b64_e32 v[3:4], s[16:17]",
             "v_readfirstlane_b32 s0, v3",
             "v_readfirstlane_b32 s1, v4",
-            "v_readfirstlane_b32 s3, v3",
+            "v_mov_b32_e32 v5, s19",
+            "v_readfirstlane_b32 s3, v5",
             "v_bitop3_b32 v0, v7, v0, 0x3ff bitop3:0x78",
             "v_readfirstlane_b32 s2, v7",
-            "tensor_store_from_lds s[0:3], s[8:15]",
+            "tensor_store_from_lds s[0:3], s[32:39]",
             "s_endpgm",
         ]
         words = verifier.tensor_words
@@ -1901,12 +1910,16 @@ body: |
             [words(copy, False), words(mixed, True)],
             [
                 words([op.replace("s14", "s13") for op in copy], False),
+                words([op.replace("s18,", "s17,") for op in copy], False),
+                words([op.replace("s25, s33", "s25, s35") for op in copy], False),
+                words([op.replace("s[40:43]", "s[44:47]") for op in copy], False),
+                words([op.replace("s3, v5", "s3, v4") for op in mixed], True),
                 words([op.replace("v0, v7,", "v0, v2,") for op in mixed], True),
             ],
         )
         for old, new in (
             ("s[10:11]", "s[8:9]"),
-            ("s18,", "s17,"),
+            ("s[32:39]", "s[32:35]"),
             ("s0, v2", "s0, v0"),
             ("s0, s14", "s0, s14\ns_mov_b32 exec_lo, 0"),
         ):

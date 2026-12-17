@@ -6566,11 +6566,11 @@ def uniform_buffer(ir, ops, fn):
 
 
 def tensor_words(ops, mixed):
-    # Track only descriptor word 2 and the input to the mixed-use XOR.
     # A vector expression is evaluated at the current lane or the first one.
     regs = {}
     observed, expected = [], []
-    reads = loads = 0
+    reads = loads = uses = 0
+    saw_xor = False
     inc = 4 if mixed else 6
     args_live = True
 
@@ -6593,25 +6593,42 @@ def tensor_words(ops, mixed):
             continue
         if op in ("tensor_load_to_lds", "tensor_store_from_lds"):
             load = op == "tensor_load_to_lds"
-            desc = register_words(src[0] if load and src else dst)
+            operands = [dst, *src]
             require(
-                desc[0].startswith("s")
-                and len(desc) == (8 if load else 4)
-                and load == (not mixed and not expected)
-                and loads == len(expected) + 1,
+                len(operands) == (4 if load else 2)
+                and load == (not mixed and not uses)
+                and loads == uses + 1,
                 "unexpected tensor descriptor",
             )
-            observed.append(get(desc[2]))
-            expected.append(f"(vm {len(expected)} lane + arg {inc})")
+            # HSA aligns d0 to 16 bytes and d1 to 32 bytes. The tensor load
+            # adjusts d1[0] using IB_STS2, outside this copy check.
+            for i, token in enumerate(operands):
+                words = register_words(token)
+                require(
+                    words[0].startswith("s") and len(words) == (8 if i == 1 else 4),
+                    "wrong tensor operand shape",
+                )
+                for j, reg in enumerate(words):
+                    if load and i == 1 and j == 0:
+                        continue
+                    value = f"arg {(8, 16, 24, 28)[i] + j}"
+                    if i == int(load) and j == 2:
+                        value = f"(vm {uses} lane + arg {inc})"
+                    expected.append(value)
+                    observed.append(get(reg))
+            uses += 1
             continue
         if op == "v_bitop3_b32":
             require(
                 mixed
                 and len(src) == 3
                 and src[1:] == ["v0", "0x3ff bitop3:0x78"]
-                and not expected,
+                and not saw_xor
+                and not uses,
                 "unexpected mixed use",
             )
+            saw_xor = True
+            expected.append(f"(vm 0 lane + arg {inc})")
             observed.append(get(src[0]))
             regs.pop(dst, None)
             continue
@@ -6684,12 +6701,12 @@ def tensor_words(ops, mixed):
                 regs.pop(r, None)
         args_live &= not {"s4", "s5"}.intersection(words)
     require(
-        loads == len(expected) == (1 if mixed else 2)
+        loads == uses == (1 if mixed else 2)
         and reads == (4 if mixed else 2)
-        and len(observed) == 2,
+        and saw_xor == mixed,
         "wrong number of lane reads or tensor uses",
     )
-    return "uniform_words", tuple(expected * (2 if mixed else 1)), tuple(observed)
+    return "uniform_words", tuple(expected), tuple(observed)
 
 
 def tensor_cases(after, output):
@@ -6712,7 +6729,8 @@ def tensor_cases(after, output):
             require(
                 ir[0] == f"define amdgpu_kernel void @{fn}({args}) {{"
                 and block.count(" = insertelement ") == (1 if mixed else 2)
-                and block.count(" = load i32,") == (1 if mixed else 2),
+                and block.count(" = load i32,") == (1 if mixed else 2)
+                and block.count("call void @llvm.amdgcn.tensor.") == (1 if mixed else 2),
                 "unexpected tensor arguments",
             )
             for i, ptr in enumerate(["p"] if mixed else ["p", "q"]):
@@ -6728,7 +6746,13 @@ def tensor_cases(after, output):
                     rf"  (%\w+) = insertelement {ty} {base}, i32 \2, i32 2\n"
                     rf"  call void @llvm\.amdgcn\.tensor\.{re.escape(op)}\("
                     + (r"<4 x i32> %d0, " if load else "")
-                    + rf"{ty} \3, ",
+                    + rf"{ty} \3, "
+                    + (
+                        r"<4 x i32> %d2, <4 x i32> %d3, "
+                        if load
+                        else r"<8 x i32> %d1, <4 x i32> zeroinitializer, <4 x i32> zeroinitializer, "
+                    )
+                    + r"<8 x i32> zeroinitializer, i32 0\)$",
                     block,
                     re.M,
                 )
@@ -6745,7 +6769,7 @@ def tensor_cases(after, output):
                 fn,
                 line,
                 "tensor",
-                (block.splitlines(), ops, "descriptor word 2", pair),
+                (block.splitlines(), ops, "tensor descriptor words", pair),
                 "",
             )
 
@@ -10250,7 +10274,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "tensor": (
             "tensor descriptor inserts",
-            "We checked the inserted descriptor word and any mixed-use XOR input assuming uniform VMEM results and the HSA argument layout. This excludes other words and memory effects.",
+            "We checked tensor descriptor copies, inserts and any mixed-use XOR input assuming uniform VMEM results and the HSA argument layout. This excludes the IB_STS2 adjustment of load descriptor word zero and memory effects.",
         ),
         "av_load": (
             "128-bit global load broadcasts",

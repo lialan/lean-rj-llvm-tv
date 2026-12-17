@@ -404,11 +404,13 @@ The `kind` column identifies the property proved. Each check has a limited scope
   the HSA argument layout and a uniform table load across active lanes.
   It excludes memory ordering, aliasing and the loaded data.
 * `tensor` requires saved head assembly for the GFX1250 tensor copy tests.
-  It tracks the kernarg offsets, VMEM addresses and lane reads feeding word 2
-  of each modified descriptor and the sum consumed by the mixed-use XOR.
+  It tracks kernarg offsets, VMEM addresses, descriptor copies, lane reads
+  feeding word 2 and the sum consumed by the mixed-use XOR. It checks each
+  explicit tensor operand except word 0 of the load's eight-word descriptor,
+  which the compiler adjusts using IB_STS2.
   It assumes the HSA argument layout, completed loads and the same VMEM
   result in the first and current active lanes. It does not establish
-  uniformity, memory ordering, other descriptor words or the final store.
+  uniformity, memory ordering or the final store.
 * `av_load` checks GFX1250 and GFX1310 scalar address pairs and four words
   broadcast after a global 128-bit load. GFX1250 must wait for XCNT before
   overwriting either address word. The model assumes identical address-add
