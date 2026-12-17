@@ -6160,21 +6160,68 @@ def vote_kill(fn, ir, ops, width, triple):
     return "wqm_kill", width
 
 
+def vote_phi_kill(fn, ir, ops):
+    # The conversion result is shared where defined. The false edge from
+    # if1 cannot change the phi. Only lanes with bit zero clear vote true.
+    require(
+        ir[:15] == [
+            f"define amdgpu_ps float @{fn}(float %a, i32 %b, float %c) {{", "entry:",
+            "%.1 = fptosi float %a to i32", "%.2 = or i32 %b, %.1",
+            "%.3 = and i32 %.2, 1", "%.not = icmp eq i32 %.3, 0",
+            "br i1 %.not, label %endif1, label %if1", "if1:",
+            "br i1 false, label %if3, label %endif1", "if3:", "br label %endif1",
+            "endif1:", "%.0 = phi i1 [ false, %if3 ], [ false, %if1 ], [ true, %entry ]",
+            "%.4 = call i1 @llvm.amdgcn.wqm.vote(i1 %.0)",
+            "call void @llvm.amdgcn.kill(i1 %.4)",
+        ],
+        "unmatched kill phi",
+    )
+    require(
+        ops[:18] == [
+            "v_cvt_i32_f32_e32 v0, v0", "s_mov_b64 s[0:1], exec", "s_mov_b64 s[2:3], -1",
+            "v_or_b32_e32 v0, v1, v0", "v_and_b32_e32 v0, 1, v0",
+            "v_cmp_eq_u32_e32 vcc, 1, v0", "s_and_saveexec_b64 s[4:5], vcc",
+            "; %bb.1: ; %if1", "s_xor_b64 s[2:3], exec, -1", "; %bb.2: ; %endif1",
+            "s_or_b64 exec, exec, s[4:5]", "s_and_b64 s[4:5], s[2:3], exec",
+            "s_wqm_b64 s[4:5], s[4:5]", "s_andn2_b64 s[4:5], exec, s[4:5]",
+            "s_andn2_b64 s[0:1], s[0:1], s[4:5]", "s_cbranch_scc0 .LBB0_6",
+            "; %bb.3: ; %endif1", "s_and_b64 exec, exec, s[0:1]",
+        ]
+        and ops.count(".LBB0_6:") == 1
+        and ops[-5:] == [
+            ".LBB0_6:", "s_mov_b64 exec, 0", "exp null, off, off, off, off done vm",
+            "s_endpgm", ".LBB0_7:",
+        ],
+        "unmatched phi mask or kill branch",
+    )
+    return ("wqm_phi_kill",)
+
+
 def vote_cases(before, after, output):
     runs, blocks = parse(after)
     prev, old = parse(before) if before else ({}, {})
     require(not re.search(r'"target-(?:cpu|features)"', after), "vote target override")
+    phi_runs = {
+        "; RUN: llc < %s -mtriple=amdgpu6.01 ": "amdgpu6.01",
+        "; RUN: llc < %s -mtriple=amdgpu8.02 -mattr=-flat-for-global ": "amdgpu8.02",
+    }
+    phi = runs and all(cmd in phi_runs for cmd, _ in runs.values())
     # A default selector run was split into two explicit runs per target.
     # Check both against the head IR without inferring the old selector.
     configs = {}
     for line, (cmd, prefixes) in runs.items():
+        if phi:
+            configs[line] = (phi_runs[cmd], prefixes)
+            continue
         m = re.fullmatch(
             r"; RUN: llc -global-isel=([01]) -mtriple=(amdgpu(?:8\.02|10\.10|11\.00)) < %s ",
             cmd,
         )
         require(m, "unsupported vote target")
         configs[line] = (m[2], prefixes)
-    if prev:
+    if prev and phi:
+        require(prev == runs, "changed kill targets")
+    elif prev:
         require(
             {cmd for cmd, _ in runs.values()} == {
                 cmd.replace("llc ", f"llc -global-isel={isel} ")
@@ -6198,13 +6245,18 @@ def vote_cases(before, after, output):
                         "; %bb.1: ; %if", "; %bb.2: ; %end", "; implicit-def: $vgpr0",
                         "; %bb.1: ; %else", "; %bb.2: ; %Flow", "; %bb.3: ; %then",
                         "; %bb.4: ; %end", "; %bb.1: ; %main_body",
+                        "; %bb.1: ; %if1", "; %bb.2: ; %endif1", "; %bb.3: ; %endif1",
+                        "; %bb.4: ; %if2",
                     ),
                 )
                 if output:
                     actual = function_output(
                         output(line, head_only=True)[-1], fn, ASSEMBLY_TARGETS[triple], full=True
                     )
-                    require(actual == checked, "emitted vote disagrees with checks")
+                    require(
+                        actual == [assembly_item(x, True) for x in checked],
+                        "emitted vote disagrees with checks",
+                    )
                 delays = {
                     "s_delay_alu instid0(SALU_CYCLE_1)",
                     "s_delay_alu instid0(SALU_CYCLE_1) | instskip(NEXT) | instid1(SALU_CYCLE_1)",
@@ -6213,7 +6265,9 @@ def vote_cases(before, after, output):
                 } if triple == "amdgpu11.00" else set()
                 ops = [x for x in checked[:-1] if x not in delays]
                 width = 64 if triple == "amdgpu8.02" else 32
-                if ir[0] == f"define amdgpu_ps float @{fn}(i32 %a, i32 %b, i32 %x, float %y) #1 {{":
+                if phi:
+                    pair = vote_phi_kill(fn, ir, ops)
+                elif ir[0] == f"define amdgpu_ps float @{fn}(i32 %a, i32 %b, i32 %x, float %y) #1 {{":
                     pair = vote_both(ir, ops, width, triple)
                 elif "call void @llvm.amdgcn.kill(i1 %w)" in ir:
                     pair = vote_kill(fn, ir, ops, width, triple)
@@ -6726,6 +6780,40 @@ theorem {name} (active : BitVec 64) (x : BitVec 32) :
     generalize x.setWidth 1 = b
     exact (by decide +kernel : ∀ y : BitVec 1, y = 0 ∨ y = 1) b
   rcases h with h|h <;> simp [h] <;> decide +kernel
+#print axioms {name}
+"""
+    if pair[0] == "wqm_phi_kill":
+        return f"""
+theorem {name} (active odd : BitVec 64) :
+    let taken := andSaveexec (activeMask active odd) active
+    let phi := (xorB taken.exec (BitVec.allOnes 64)).1
+    let joined := (orB taken.exec taken.d).1
+    let input := (andB phi joined).1
+    let dead := (andNot1B joined (wqm input).1).1
+    let live := andNot1B active dead
+    let expected := active &&& vote (active &&& ~~~odd)
+    joined = active ∧ input = active &&& ~~~odd ∧
+      (live.2 = 0 ↔ expected = 0) ∧ (andB joined live.1).1 = expected := by
+  have h : 64 = 32 ∨ 64 = 64 := by decide
+  have join : (active &&& odd) ||| active = active := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp
+    grind
+  have arg : ~~~(active &&& odd) &&& active = active &&& ~~~odd := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [hi]
+    grind
+  have keep (a : BitVec 64) : active &&& ~~~(active &&& ~~~a) = active &&& a := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [hi]
+    grind
+  simp only [andSaveexec, storeExec, activeMask_eq, xorB, orB, withScc,
+    BitVec.xor_allOnes, ← BitVec.and_assoc, BitVec.and_self, join, andB, arg,
+    voteResult h, andNot1B, keep]
+  simp [scc]
 #print axioms {name}
 """
     if pair[0] == "wqm_kill":
@@ -7754,7 +7842,7 @@ def verify(out, proofs):
     goals = {name: pair for pair, name in proofs.items()}
 
     prelude = IMPORTS + LEMMAS
-    if any(pair[0] in ("wqm_vote", "wqm_branch", "wqm_both", "wqm_kill") for pair in goals.values()):
+    if any(pair[0] in ("wqm_vote", "wqm_branch", "wqm_both", "wqm_kill", "wqm_phi_kill") for pair in goals.values()):
         prelude += VOTE_LEMMAS
     if any(pair[-1] in ("bit_select", "scalar_bit_select") for pair in goals.values()):
         prelude += BIT_SELECT_LEMMAS
@@ -8589,6 +8677,7 @@ PAIRED_ASSEMBLY = {
 }
 
 ASSEMBLY_TARGETS = {
+    "amdgpu6.01": "amdgpu6.01-unknown-unknown-unknown-gfx601",
     "amdgpu8.02": "amdgpu8.02-unknown-unknown-unknown-gfx802",
     "amdgpu6.00-amd-amdpal": "amdgpu6.00-amd-amdpal-unknown-gfx600",
     "amdgpu8.03-amd-amdpal": "amdgpu8.03-amd-amdpal-unknown-gfx803",
@@ -9339,7 +9428,7 @@ def cases(before, after, output=None):
     if (
         "@llvm.amdgcn.wqm.vote(" in after
         and "define amdgpu_ps float " in after
-        and "; RUN: llc -global-isel=" in after
+        and ("; RUN: llc -global-isel=" in after or "call void @llvm.amdgcn.kill(" in after)
     ):
         yield from vote_cases(before, after, output)
         return

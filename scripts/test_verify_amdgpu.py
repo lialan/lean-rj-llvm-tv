@@ -734,6 +734,62 @@ end:
         self.assertIsNone(row(text.replace("%f2, %else", "%f1, %else")))
         self.check_proofs([row(text)[-1]], [])
 
+    def test_vote_phi_kill(self):
+        ir = """define amdgpu_ps float @f(float %a, i32 %b, float %c) {
+entry:
+%.1 = fptosi float %a to i32
+%.2 = or i32 %b, %.1
+%.3 = and i32 %.2, 1
+%.not = icmp eq i32 %.3, 0
+br i1 %.not, label %endif1, label %if1
+if1:
+br i1 false, label %if3, label %endif1
+if3:
+br label %endif1
+endif1:
+%.0 = phi i1 [ false, %if3 ], [ false, %if1 ], [ true, %entry ]
+%.4 = call i1 @llvm.amdgcn.wqm.vote(i1 %.0)
+call void @llvm.amdgcn.kill(i1 %.4)
+ret float 0.0
+}"""
+        ops = """v_cvt_i32_f32_e32 v0, v0
+s_mov_b64 s[0:1], exec
+s_mov_b64 s[2:3], -1
+v_or_b32_e32 v0, v1, v0
+v_and_b32_e32 v0, 1, v0
+v_cmp_eq_u32_e32 vcc, 1, v0
+s_and_saveexec_b64 s[4:5], vcc
+; %bb.1: ; %if1
+s_xor_b64 s[2:3], exec, -1
+; %bb.2: ; %endif1
+s_or_b64 exec, exec, s[4:5]
+s_and_b64 s[4:5], s[2:3], exec
+s_wqm_b64 s[4:5], s[4:5]
+s_andn2_b64 s[4:5], exec, s[4:5]
+s_andn2_b64 s[0:1], s[0:1], s[4:5]
+s_cbranch_scc0 .LBB0_6
+; %bb.3: ; %endif1
+s_and_b64 exec, exec, s[0:1]
+v_mov_b32_e32 v0, 0
+s_branch .LBB0_7
+.LBB0_6:
+s_mov_b64 exec, 0
+exp null, off, off, off, off done vm
+s_endpgm
+.LBB0_7:
+; return to shader part epilog"""
+        def row(src, code):
+            checks = "; SI-LABEL: f:\n; SI: ; %bb.0: ; %entry\n"
+            checks += "".join(f"; SI-NEXT: {op}\n" for op in code.splitlines())
+            text = "; RUN: llc < %s -mtriple=amdgpu6.01 | FileCheck --check-prefix=SI %s\n"
+            text += src.replace("entry:", checks + "entry:")
+            return next(verifier.cases("", text))[3]
+
+        self.assertIsNone(row(ir.replace("true, %entry", "false, %entry"), ops))
+        self.assertIsNone(row(ir, ops.replace("s[4:5], s[2:3], exec", "s[4:5], s[2:3], -1")))
+        self.assertIsNone(row(ir, ops.replace("s_cbranch_scc0", "s_cbranch_scc1")))
+        self.check_proofs([row(ir, ops)[-1]], [])
+
     def test_wqm_vote_kill(self):
         text = """; RUN: llc -global-isel=0 -mtriple=amdgpu11.00 < %s | FileCheck %s
 define amdgpu_ps float @f(i32 %v0, i32 %v1) #1 {

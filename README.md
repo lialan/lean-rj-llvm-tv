@@ -768,8 +768,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   for shared comparison predicates, including nested votes and SCC selects.
   For conditional votes it checks the participating lanes in each arm and the restored EXEC.
   For `kill` it checks surviving lanes and the SCC branch on an empty wave.
-  Export behavior is outside the proof.
-  With `--llc-output`, supply the head assembly for each explicit selector RUN.
+  For a vote on a merged predicate it checks the phi mask after reconvergence
+  given the same defined conversion result. Subsequent memory operations
+  and exports are outside the proof.
+  With `--llc-output`, supply the head assembly for each RUN.
   Scheduling and floating-point arithmetic are outside the proof.
 * `ballot` checks the Wave32 mask at a zero branch given shared comparison predicates.
   For `liveness`, Python extracts explicit SGPR reads before overwrite or exit from
