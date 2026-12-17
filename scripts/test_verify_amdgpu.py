@@ -218,6 +218,50 @@ class SliceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "width may differ at 32"):
             verifier.added(ir, ops)
 
+    def test_bfe_width_witness(self):
+        def kernel(sign, offset):
+            op = "i" if sign == "s" else "u"
+            return f"""; RUN: llc -global-isel -mtriple=amdgpu6.00-amd-amdpal < %s | FileCheck %s
+define amdgpu_kernel void @f(ptr addrspace(1) %out, i32 %x, i32 %w) {{
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_load_dwordx4 s[0:3], s[4:5], 0x0
+; CHECK-NEXT: s_waitcnt lgkmcnt(0)
+; CHECK-NEXT: s_lshl_b32 s3, s3, 16
+; CHECK-NEXT: s_or_b32 s3, {offset}, s3
+; CHECK-NEXT: s_bfe_{op}32 s3, s2, s3
+; CHECK-NEXT: s_mov_b32 s2, -1
+; CHECK-NEXT: v_mov_b32_e32 v0, s3
+; CHECK-NEXT: s_mov_b32 s3, 0xf000
+; CHECK-NEXT: buffer_store_dword v0, off, s[0:3], 0
+; CHECK-NEXT: s_endpgm
+  %r = call i32 @llvm.amdgcn.{sign}bfe.i32(i32 %x, i32 123, i32 %w)
+  store i32 %r, ptr addrspace(1) %out, align 4
+  ret void
+}}"""
+
+        proofs = {}
+        for i, sign in enumerate(("s", "u"), 1):
+            old, new = kernel(sign, 59), kernel(sign, 27)
+            (row,) = verifier.cases(old, new)
+            self.assertEqual(row[2], "bfe_width")
+            proofs[row[3][-1]] = f"case{i}"
+            for bad in (
+                new.replace("s3, 27", "s3, 26"),
+                new.replace("i32 123", "i32 122"),
+                new.replace("v0, s3", "v0, s2"),
+                new.replace("s3, s3, 16", "s3, s3, 15"),
+            ):
+                self.assertIsNone(next(verifier.cases(old, bad))[3])
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(verifier, "prepare_model", return_value=ROOT / ".lake/packages/lean-rj-arith"),
+        ):
+            self.assertEqual(
+                verifier.verify(Path(tmp), proofs),
+                {"case1": "MISMATCH", "case2": "MISMATCH"},
+            )
+
     def test_ballot(self):
         ir = """define amdgpu_cs i32 @f(i32 %x, i32 inreg %y) {
 %a = icmp ult i32 %x, 12

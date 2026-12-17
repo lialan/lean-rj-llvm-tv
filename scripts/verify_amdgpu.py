@@ -3773,6 +3773,48 @@ def kernel_field64(ir, b):
     )
 
 
+def bfe_width_witness(ir, a, b):
+    # InstCombine folds width 32 to zero. Scalar BFE retains bit 5 of
+    # the width. Check both revisions at the same single-bit input.
+    m = re.fullmatch(
+        r"define amdgpu_kernel void @[\w.]+\(ptr addrspace\(1\) (%\w+), i32 (%\w+), i32 (%\w+)\)(?: #\d+)? \{ "
+        r"(%\w+) = call i32 @llvm\.amdgcn\.([su])bfe\.i32\(i32 \2, i32 (\d+), i32 \3\) "
+        r"store i32 \4, ptr addrspace\(1\) \1, align 4 ret void \}",
+        " ".join(ir),
+    )
+    require(m and int(m[6]) < 2**32, "unsupported dynamic BFE arguments")
+    offset = int(m[6]) & 31
+    op = "i" if m[5] == "s" else "u"
+
+    def stored(lines):
+        require(
+            len(lines) == 10
+            and lines[:3] == [
+                "s_load_dwordx4 s[0:3], s[4:5], 0x0",
+                "s_waitcnt lgkmcnt(0)",
+                "s_lshl_b32 s3, s3, 16",
+            ]
+            and lines[4:] == [
+                f"s_bfe_{op}32 s3, s2, s3",
+                "s_mov_b32 s2, -1",
+                "v_mov_b32_e32 v0, s3",
+                "s_mov_b32 s3, 0xf000",
+                "buffer_store_dword v0, off, s[0:3], 0",
+                "s_endpgm",
+            ],
+            "unsupported dynamic BFE store",
+        )
+        field = re.fullmatch(r"s_or_b32 s3, (\d+), s3", lines[3])
+        require(
+            field and int(field[1]) < 65536 and int(field[1]) & 31 == offset,
+            "changed BFE descriptor",
+        )
+        return execute(lines[2:8])["v0"]
+
+    (ref,) = bfe(m[5], 32, "s2", hex(int(m[6])), "s3", True)
+    return a, b, "store data at width 32", ("bfe_width", 1 << offset, ref, stored(a), stored(b))
+
+
 def kernel_field(ir, b):
     # Compare the value fed to the store. The load address and store itself
     # are outside the arithmetic model.
@@ -4274,6 +4316,15 @@ theorem {name} : ∀ lane : Fin {wave},
     {lhs} = {rhs} := by decide +kernel
 #print axioms {name}
 """
+    if pair[0] == "bfe_width":
+        _, data, ref, old, new = pair
+        return f"""
+theorem {name} :
+    let s2 : BitVec 32 := {hex(data)}
+    let s3 : BitVec 32 := 32
+    {ref} = 0 ∧ {old} = {new} ∧ {new} ≠ {ref} := by decide +kernel
+#print axioms {name}
+"""
     if pair[0] == "bf8_constant":
         _, width, sat, actual, expected = pair
         relation = "=" if actual == expected else "≠"
@@ -4689,11 +4740,10 @@ def verify(out, proofs):
             single.write_text(IMPORTS + LEMMAS + theorem(name, pair))
             passed.update(check(model, single, out / f"{name}.log") or {})
     for pair, name in proofs.items():
-        if (
-            pair[0] in ("infinity", "bf8_constant")
-            and pair[3] != pair[-1]
-            and passed.get(name) == "PROVED"
-        ):
+        mismatch = pair[0] == "bfe_width" or (
+            pair[0] in ("infinity", "bf8_constant") and pair[3] != pair[-1]
+        )
+        if mismatch and passed.get(name) == "PROVED":
             passed[name] = "MISMATCH"
     return passed
 
@@ -6114,6 +6164,21 @@ def cases(before, after, output=None):
                 ):
                     kind, result = compare_slices(a, b)
                     require(kind == "field", "expected single BFE replacement")
+                elif (
+                    kind == "lowering"
+                    and "-mtriple=amdgpu6.00-amd-amdpal " in runs[line][0]
+                    and ir[0].startswith("define amdgpu_kernel ")
+                    and "s_lshl_b32 s3, s3, 16" in a
+                    and any(x.startswith("s_lshl_b32 s3, s3, ") for x in b)
+                ):
+                    kind = "bfe_width"
+                    require(
+                        ir == [s for x in old[fn].splitlines() if (s := x.partition(";")[0].strip())],
+                        "changed BFE source",
+                    )
+                    a = contiguous_checks(old[fn], base, fn)
+                    b = contiguous_checks(body, new, fn)
+                    result = bfe_width_witness(ir, a, b)
                 elif kind != "changed":
                     result = added(body, b)
                 elif re.search(r"^define (?:amdgpu_ps )?i65 ", body, re.M):
@@ -7905,6 +7970,10 @@ def result_summary(totals):
 def render_comment(template, base, head, totals, revision):
     lines = []
     scopes = {
+        "bfe_width": (
+            "dynamic BFE widths",
+            "At width 32 we compared the GFX6 store data with the intrinsic under InstCombine's masked-width rule. We assume the expected kernel argument layout and completed loads.",
+        ),
         "mul_store": (
             "multiply-based stores",
             "We compared the inputs to the address addition and the stored word given the same completed pointer load. This excludes load readiness.",
@@ -8147,6 +8216,8 @@ def render_comment(template, base, head, totals, revision):
         summary += f". Lean proved a mismatch for both signs of infinity in {mismatches} GFX1250 software {noun}. This comparison alone does not establish a regression"
     if count := totals.get(("bf8_constant", "MISMATCH")):
         summary += f". Lean proved {count} BF8 constant mismatches"
+    if count := totals.get(("bfe_width", "MISMATCH")):
+        summary += f". Lean proved {count} BFE width mismatches present in both revisions"
     excluded = "\nCoverage gaps include " + " and ".join(gaps) + "." if gaps else ""
     scope = ""
     if totals["changed", "PROVED"]:
@@ -8324,6 +8395,9 @@ def main():
             if status == "MISMATCH" and kind == "bf8_constant":
                 _, _, _, actual, expected = by_name[lemma]
                 reason = f"BF8 constant returned {actual:#x}, expected {expected:#x}"
+            elif status == "MISMATCH" and kind == "bfe_width":
+                data = by_name[lemma][1]
+                reason = f"data={data:#x} width=32: both revisions store nonzero, masked intrinsic returns zero"
             elif status == "MISMATCH":
                 _, _, fmt, code, _, limit = by_name[lemma]
                 reason = f"{fmt} +/-Inf selected {code:#x}/{code|128:#x}, expected {limit:#x}/{limit|128:#x}"

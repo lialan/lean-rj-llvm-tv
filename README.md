@@ -464,6 +464,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   of only the EXEC save before the final CMPX.
 * `lds_output` compares ordered LDS read addresses computed from a shared
   input `v0`. It excludes read values, timing and memory validity.
+* `bfe_width` checks a width-32 witness against both GFX6 FileCheck sequences.
+  A `MISMATCH` requires both store words to agree and differ from the intrinsic
+  under InstCombine's masked-width rule. Kernel argument layout and completed
+  loads are assumed. This witness does not establish a new regression.
 * `field` compares the result and SCC for a one-bit BFE replacement.
 * `load` compares packed words given the same completed 16-bit reads. Addresses, waits
   and memory ordering are outside the proof.
