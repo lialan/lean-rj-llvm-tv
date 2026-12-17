@@ -2824,6 +2824,66 @@ define amdgpu_kernel void @f() {
 
         self.check_proofs([compare("v0")], [compare("v1")])
 
+    def test_global_cfs(self):
+        load = """; RUN: llc -mtriple=amdgpu13.10 < %s | FileCheck %s
+define amdgpu_kernel void @f(ptr addrspace(1) %in, ptr addrspace(1) %out) {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0: ; %entry
+; CHECK-NEXT: global_load_b32 v1, v0, s[0:1] scope:SCOPE_SYS cfs:CFS_64B
+; CHECK-NEXT: s_wait_loadcnt 0x0
+; CHECK-NEXT: global_store_b32 v0, v1, s[2:3]
+; CHECK-NEXT: s_endpgm
+entry:
+  %val = load volatile i32, ptr addrspace(1) %in, align 4, !amdgpu.cfs !{i32 2}
+  store i32 %val, ptr addrspace(1) %out, align 4
+  ret void
+}"""
+        store = load.replace(
+            "@f(ptr addrspace(1) %in,", "@f(i32 %val,"
+        ).replace(
+            "%val = load volatile i32, ptr addrspace(1) %in",
+            "store volatile i32 %val, ptr addrspace(1) %out",
+        ).replace("  store i32 %val, ptr addrspace(1) %out, align 4\n", "")
+        store = store.replace("global_load", "global_store").replace(
+            "s_wait_loadcnt 0x0\n; CHECK-NEXT: global_store_b32 v0, v1, s[2:3]", "s_wait_storecnt 0x0"
+        )
+        atomic = load.replace("%out) {", "%out, i32 %x) {").replace(
+            "load volatile i32, ptr addrspace(1) %in, align 4",
+            'atomicrmw add ptr addrspace(1) %in, i32 %x syncscope("agent") acquire',
+        ).replace(
+            "global_load_b32 v1, v0, s[0:1] scope:SCOPE_SYS",
+            "global_atomic_add_u32 v1, v0, v2, s[0:1] th:TH_ATOMIC_RETURN scope:SCOPE_DEV",
+        ).replace(
+            "s_wait_loadcnt 0x0",
+            "s_wait_loadcnt 0x0\n; CHECK-NEXT: global_inv scope:SCOPE_DEV\n; CHECK-NEXT: s_wait_loadcnt 0x0",
+        )
+
+        def proof(text):
+            asm = checked_assembly(text, "amdgpu13.10-unknown-unknown-unknown-gfx1310")
+            (row,) = verifier.cases("", text, lambda line: [asm])
+            self.assertEqual(row[2], "global_cfs")
+            self.assertIsNotNone(row[3], row[4])
+            (missing,) = verifier.cases("", text, lambda line: [asm.replace(" cfs:CFS_64B", "")])
+            self.assertIsNone(missing[3])
+            return row[3][-1]
+
+        self.assertEqual(proof(load), proof(store))
+        self.check_proofs(
+            [proof(load), proof(atomic)],
+            [
+                proof(load.replace("!{i32 2}", "!{i32 1}")),
+                proof(store.replace("SCOPE_SYS", "SCOPE_DEV")),
+                proof(atomic.replace(" th:TH_ATOMIC_RETURN", "")),
+            ],
+        )
+        for bad in (
+            load.replace(" cfs:CFS_64B", "").replace("s[2:3]", "s[2:3] cfs:CFS_64B"),
+            store.replace("s_wait_storecnt 0x0", "s_wait_storecnt 0x1"),
+            atomic.replace("global_inv scope:SCOPE_DEV", "global_inv scope:SCOPE_SYS"),
+        ):
+            (row,) = verifier.cases("", bad)
+            self.assertIsNone(row[3])
+
     def test_cfs_dataflow(self):
         def kernel(dst, policy=256, size=64):
             return f"""; RUN: llc -global-isel=1 -mtriple=amdgpu13.10 < %s | FileCheck %s

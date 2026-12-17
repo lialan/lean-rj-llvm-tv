@@ -4180,6 +4180,62 @@ def arithmetic_dataflow(a, b, xcnt):
     return result
 
 
+def global_cfs(ir, ops):
+    # Associate the IR metadata with the memory operation itself, even
+    # when legalization inserts a wait or invalidation immediately after it.
+    require(
+        len(ir) in (5, 6) and ir[1] == "entry:" and ir[-2:] == ["ret void", "}"],
+        "unexpected CFS kernel",
+    )
+    inst, sep, metadata = ir[2].partition(", !amdgpu.cfs ")
+    field = re.fullmatch(r"!\{i32 ([123])\}", metadata)
+    require(sep and field, "missing CFS metadata")
+    if re.fullmatch(r"store volatile i32 %\w+, ptr addrspace\(1\) %\w+, align 4", inst):
+        opcode, scope, hint = "global_store_b32", 3, 0
+        waits = ["s_wait_storecnt 0x0"]
+        require(len(ir) == 5, "unexpected volatile store kernel")
+    else:
+        val, _, op = inst.partition(" = ")
+        require(
+            re.fullmatch(r"%\w+", val) and len(ir) == 6
+            and re.fullmatch(rf"store i32 {val}, ptr addrspace\(1\) %\w+, align 4", ir[3]),
+            "unexpected CFS result store",
+        )
+        if re.fullmatch(r"load volatile i32, ptr addrspace\(1\) %\w+, align 4", op):
+            opcode, scope, hint = "global_load_b32", 3, 0
+            waits = ["s_wait_loadcnt 0x0"]
+        else:
+            require(
+                re.fullmatch(
+                    r'atomicrmw add ptr addrspace\(1\) %\w+, i32 %\w+ syncscope\("agent"\) acquire',
+                    op,
+                ),
+                "unsupported CFS operation",
+            )
+            opcode, scope, hint = "global_atomic_add_u32", 2, 1
+            waits = ["s_wait_loadcnt 0x0", "global_inv scope:SCOPE_DEV", "s_wait_loadcnt 0x0"]
+
+    indices = [i for i, line in enumerate(ops) if line.startswith("global_")]
+    expected = [opcode] + (["global_inv"] if hint else [])
+    if len(ir) == 6:
+        expected.append("global_store_b32")
+    require(
+        [ops[i].split()[0] for i in indices] == expected
+        and sum(line.count("cfs:") for line in ops) == 1,
+        "unexpected CFS memory operations",
+    )
+    i = indices[0]
+    policy = re.fullmatch(
+        rf"{opcode} v\d+, v\d+, " + (r"v\d+, " if hint else "")
+        + r"s\[\d+:\d+\]( th:TH_ATOMIC_RETURN)? scope:SCOPE_(SYS|DEV) cfs:CFS_(32|64|128)B",
+        ops[i],
+    )
+    require(policy and ops[i + 1 : i + 1 + len(waits)] == waits, "unexpected CFS policy or waits")
+    actual = {"32": 384, "64": 256, "128": 128}[policy[3]]
+    actual |= {"SYS": 24, "DEV": 16}[policy[2]] | int(bool(policy[1]))
+    return "cfs_policy", int(field[1]), scope, hint, actual
+
+
 def cfs_dataflow(ir, a, b):
     # SIDefines.h encodes CFS in cache policy bits 8:7. The metadata
     # consumed by SIMemoryLegalizer supplies the unshifted field.
@@ -7863,6 +7919,22 @@ def cases(before, after, output=None):
                     kind = "dag_mulhi"
                     result = dag_mulhi(ir, body, new)
                 elif (
+                    kind == "added"
+                    and ir[0].startswith("define amdgpu_kernel ")
+                    and "!amdgpu.cfs " in body
+                    and runs[line][0].strip() == "; RUN: llc -mtriple=amdgpu13.10 < %s"
+                ):
+                    kind = "global_cfs"
+                    contiguous_checks(body, new, fn, atomic=True)
+                    ops = checks(body, new, full=True)
+                    if output:
+                        target = ASSEMBLY_TARGETS["amdgpu13.10"]
+                        require(
+                            function_output(output(line)[-1], fn, target, full=True) == ops,
+                            "emitted CFS kernel disagrees with checks",
+                        )
+                    result = ir, ops, "global cache policy", global_cfs(ir, ops)
+                elif (
                     kind == "changed"
                     and any(" = udiv i64 " in op for op in ir)
                     and re.search(r"-mtriple=amdgpu(?:12\.50|13\.10) ", runs[line][0])
@@ -11501,6 +11573,10 @@ def render_comment(template, base, head, totals, revision):
         "mir_xcnt_values": (
             "XCNT allocation dataflow",
             "We compared register inputs at each operation and program exit, assuming shared instruction results, EXEC and completed loads. This excludes memory timing.",
+        ),
+        "global_cfs": (
+            "global cache policy",
+            "We checked GFX1310 fill size, scope, atomic return hint and adjacent waits. This excludes addresses, values, cache behavior and memory ordering.",
         ),
         "mir_cfs": (
             "volatile LDS DMA cache policy",

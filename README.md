@@ -539,6 +539,11 @@ The `kind` column identifies the property proved. Each check has a limited scope
   have live-ins in each block, including the branch successor.
   It assumes shared instruction results (including undefined values),
   the same active lanes and completed loads. This excludes hardware timing.
+* `global_cfs` checks GFX1310 volatile i32 loads and stores and agent-scope
+  acquire atomic adds. Lean checks the fill size, scope and return hint
+  against the IR. The extractor checks adjacent waits and invalidation
+  and compares the full kernel with supplied assembly. This excludes
+  addresses, values, cache behavior and memory ordering.
 * `mir_cfs` checks GFX1310 volatile global-to-LDS DMA. It requires matching
   fill flags on both memory operands, unchanged addresses and the expected
   XCNT, SAMPLECNT and LOADCNT waits. Lean checks the full policy immediate
