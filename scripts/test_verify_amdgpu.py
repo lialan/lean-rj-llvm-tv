@@ -896,6 +896,9 @@ s_endpgm
             return next(verifier.cases("", text))[3]
 
         self.assertIsNone(row(ir.replace("true, %entry", "false, %entry"), ops))
+        self.assertIsNone(row(ir.replace("icmp eq i32 %.3, 0", "icmp eq i32 %.3, 1"), ops))
+        self.assertIsNone(row(ir, ops.replace("v_or_b32_e32 v0, v1", "v_or_b32_e32 v0, v2")))
+        self.assertIsNone(row(ir, ops.replace("vcc, 1, v0", "vcc, 0, v0")))
         self.assertIsNone(row(ir, ops.replace("s[4:5], s[2:3], exec", "s[4:5], s[2:3], -1")))
         self.assertIsNone(row(ir, ops.replace("s_cbranch_scc0", "s_cbranch_scc1")))
         short = ir.split("%.test0 =")[0] + "ret float 0.0\n}"

@@ -7051,7 +7051,9 @@ theorem {name} (active pred : BitVec {width}) :
 """
     if pair[0] == "wqm_phi_kill":
         return f"""
-theorem {name} (active odd : BitVec 64) :
+theorem {name} (active : BitVec 64) (b converted : Fin 64 → BitVec 32) :
+    let odd := RjArith.laneMask fun i : Fin 64 => (1 &&& (b i ||| converted i)) == 1
+    let even := RjArith.laneMask fun i : Fin 64 => ((b i ||| converted i) &&& 1) == 0
     let taken := andSaveexec (activeMask active odd) active
     let phi := (xorB taken.exec (BitVec.allOnes 64)).1
     let joined := (orB taken.exec taken.d).1
@@ -7060,10 +7062,20 @@ theorem {name} (active odd : BitVec 64) :
     let live := andNot1B active dead
     let survivors := (andB joined live.1).1
     let swap := andSaveexec phi survivors
-    let expected := active &&& vote (active &&& ~~~odd)
-    joined = active ∧ input = active &&& ~~~odd ∧
+    let expected := active &&& vote (active &&& even)
+    joined = active ∧ input = active &&& even ∧
       (live.2 = 0 ↔ expected = 0) ∧ survivors = expected ∧
-      swap.exec = expected &&& ~~~odd ∧ (orB swap.exec swap.d).1 = expected := by
+      swap.exec = expected &&& even ∧ (orB swap.exec swap.d).1 = expected := by
+  intro odd even
+  have complement : even = ~~~odd := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp only [even, odd, BitVec.getLsbD_not, hi, RjArith.getLsbD_laneMask, dite_eq_left]
+    suffices ∀ x : BitVec 32, (x &&& 1#32 == 0) = (!(1#32 &&& x == 1)) from
+      this (b ⟨i, hi⟩ ||| converted ⟨i, hi⟩)
+    intro x
+    rw [BitVec.and_comm 1#32 x, BitVec.and_one_eq_setWidth_ofBool_getLsbD (x := x)]
+    cases x.getLsbD 0 <;> rfl
   have h : 64 = 32 ∨ 64 = 64 := by decide
   have join : (active &&& odd) ||| active = active := by
     apply BitVec.eq_of_getLsbD_eq
@@ -7091,7 +7103,7 @@ theorem {name} (active odd : BitVec 64) :
     intro i hi
     simp [hi]
     grind
-  simp only [andSaveexec, storeExec, activeMask_eq, xorB, orB, withScc,
+  simp only [complement, andSaveexec, storeExec, activeMask_eq, xorB, orB, withScc,
     BitVec.xor_allOnes, ← BitVec.and_assoc, BitVec.and_self, join, andB, arg,
     voteResult h, andNot1B, keep, selectMask, restore]
   simp [scc]

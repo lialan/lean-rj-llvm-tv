@@ -780,8 +780,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   the value retained on a bypass path or selected by the other arm.
   When a multiply follows the merge, the proof stops at its input.
   For `kill` it checks surviving lanes and the SCC branch on an empty wave.
-  For a vote on a merged predicate it checks the phi mask after reconvergence
-  given the same defined conversion result. It also checks which survivors
+  For a vote on a merged predicate it derives the phi mask from each lane's
+  integer input and shared, defined conversion result. Lean checks that
+  testing the low bit of their OR for one selects the complement of the
+  IR's zero test before reconvergence. It also checks which survivors
   enter the atomic swap branch and the EXEC mask at the epilogue. The test
   uses a poison pointer. Address validity, memory effects and exports are
   outside the proof.
