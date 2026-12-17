@@ -551,12 +551,16 @@ The `kind` column identifies the property proved. Each check has a limited scope
   fits a 32-byte fetch window and that explicit 64- or 128-byte requests
   are honored. With `--llc-output` it checks the full head assembly.
   This assumes standard `.p2align` semantics and excludes object layout.
+* `monitor_scope` checks GFX1250 workgroup acquire and seq_cst global
+  monitor loads. Only the scope may change. Lean checks SCOPE_SE and
+  completion before the store reads the result tuple. Supplied assembly
+  must match both revisions. This excludes address calculation, hardware
+  cache behavior and memory ordering.
 * `global_cfs` checks GFX1310 volatile i32 loads and stores and agent-scope
   acquire or seq_cst loads and acquire atomic adds. Lean checks the fill
   size, scope and return hint against the IR. The extractor checks adjacent
   waits and invalidation and compares the full kernel with supplied
-  assembly. This excludes
-  addresses, values, cache behavior and memory ordering.
+  assembly. This excludes addresses, values, cache behavior and memory ordering.
 * `mir_cfs` checks GFX1310 volatile global-to-LDS DMA. It requires matching
   fill flags on both memory operands, unchanged addresses and the expected
   XCNT, SAMPLECNT and LOADCNT waits. Lean checks the full policy immediate

@@ -4284,6 +4284,48 @@ def arithmetic_dataflow(a, b, xcnt):
     return result
 
 
+def monitor_scope(before, after, ir, a, b):
+    # On GFX1250, finalizeLoad raises workgroup monitor loads to SCOPE_SE.
+    # Resolve the metadata reference instead of inferring scope from the name.
+    call = re.fullmatch(
+        r"(%\w+) = call <([24]) x i32> @llvm\.amdgcn\.global\.load\.monitor\.b(64|128)\.v\2i32"
+        r"\(ptr addrspace\(1\) %\w+, i32 [25], metadata (!\d+)\)",
+        ir[-4] if len(ir) >= 4 else "",
+    )
+    require(
+        call and int(call[2]) * 32 == int(call[3])
+        and sum("@llvm.amdgcn.global.load.monitor." in x for x in ir) == 1
+        and re.fullmatch(rf"store <{call[2]} x i32> {call[1]}, ptr addrspace\(1\) %\w+", ir[-3])
+        and ir[-2:] == ["ret void", "}"]
+        and all(
+            re.findall(rf"^[ \t]*{call[4]}\s*=\s*(.*)$", text, re.M) == ['!{ !"workgroup" }']
+            for text in (before, after)
+        ),
+        "expected a workgroup acquire or seq_cst monitor load",
+    )
+    bits = call[3]
+    require(
+        len(a) == len(b) >= 4 and a[:-4] == b[:-4] and a[-3:] == b[-3:]
+        and sum("load_monitor" in op for op in b) == 1,
+        "changed monitor sequence",
+    )
+    load = re.fullmatch(
+        rf"global_load_monitor_b{bits} (v\[\d+:\d+\]), "
+        r"(?:v\[\d+:\d+\], off offset:32|v\d+, s\[\d+:\d+\] (?:offset:32|scale_offset))",
+        a[-4],
+    )
+    scope = re.fullmatch(re.escape(a[-4]) + r" scope:SCOPE_(CU|SE|DEV|SYS)", b[-4])
+    wait = re.fullmatch(r"s_wait_loadcnt 0x([0-9a-f]+)", b[-3])
+    require(
+        load and scope and wait
+        and re.fullmatch(rf"global_store_b{bits} v\[\d+:\d+\], {re.escape(load[1])}, off", b[-2]),
+        "unexpected monitor operands or waits",
+    )
+    dest = vector_result(b[-4], int(call[2]))
+    actual = ("CU", "SE", "DEV", "SYS").index(scope[1])
+    return "monitor_scope", actual, tuple(dest), int(wait[1], 16)
+
+
 def global_cfs(ir, ops):
     # Associate the IR metadata with the memory operation itself, even
     # when legalization inserts a wait or invalidation immediately after it.
@@ -5950,6 +5992,15 @@ theorem {name} (a0 a1 b0 b1 : BitVec 32) :
     BitVec.toNat_append_eq_mul_add]
   repeat' split
   all_goals simp <;> omega
+#print axioms {name}
+"""
+    if pair[0] == "monitor_scope":
+        _, scope, dest, wait = pair
+        return f"""
+theorem {name} :
+    ({scope} : Nat) = 1 ∧
+    safeLoadWait [.issue .atomic {list(dest)}, .loadWait {wait}, .access {list(dest)}] = true := by
+  decide
 #print axioms {name}
 """
     if pair[0] == "cfs_policy":
@@ -8361,6 +8412,19 @@ def cases(before, after, output=None):
                             "emitted loop disagrees with checks",
                         )
                     result = ir, ops, "loop padding", loop_alignment(after, ir, ops)
+                elif (
+                    paired_selector and shader_run[1] == "amdgpu12.50"
+                    and "@llvm.amdgcn.global.load.monitor." in body
+                ):
+                    kind = "monitor_scope"
+                    contiguous_checks(old[fn], base, fn)
+                    contiguous_checks(body, new, fn)
+                    require(
+                        ir == [s for x in old[fn].splitlines() if (s := x.partition(";")[0].strip())],
+                        "changed monitor IR",
+                    )
+                    a, b = checks(old[fn], base, full=True), checks(body, new, full=True)
+                    result = a, b, "monitor scope and wait", monitor_scope(before, after, ir, a, b)
                 elif (
                     kind == "added"
                     and ir[0].startswith("define amdgpu_kernel ")

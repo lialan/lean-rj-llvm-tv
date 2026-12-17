@@ -3177,6 +3177,52 @@ define amdgpu_kernel void @f() {
 
         self.check_proofs([compare("v0")], [compare("v1")])
 
+    def test_monitor_scope(self):
+        old = """; RUN: llc -global-isel=1 -mtriple=amdgpu12.50 < %s | FileCheck %s
+define amdgpu_ps void @f(ptr addrspace(1) %p, ptr addrspace(1) %out) {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0: ; %entry
+; CHECK-NEXT: global_load_monitor_b128 v[4:7], v[0:1], off offset:32
+; CHECK-NEXT: s_wait_loadcnt 0x0
+; CHECK-NEXT: global_store_b128 v[2:3], v[4:7], off
+; CHECK-NEXT: s_endpgm
+entry:
+  %gep = getelementptr i64, ptr addrspace(1) %p, i32 4
+  %v = call <4 x i32> @llvm.amdgcn.global.load.monitor.b128.v4i32(ptr addrspace(1) %gep, i32 5, metadata !7)
+  store <4 x i32> %v, ptr addrspace(1) %out
+  ret void
+}
+!7 = !{ !"workgroup" }
+"""
+        new = old.replace("offset:32", "offset:32 scope:SCOPE_SE")
+
+        def proof(a, b):
+            pair = checked_assembly(a), checked_assembly(b)
+            (row,) = verifier.cases(a, b, lambda line: pair)
+            self.assertEqual(row[2], "monitor_scope")
+            self.assertIsNotNone(row[3], row[4])
+            return row[3][-1]
+
+        self.check_proofs(
+            [proof(old, new)],
+            [
+                proof(old, new.replace("SCOPE_SE", "SCOPE_CU")),
+                proof(old.replace("0x0", "0x1"), new.replace("0x0", "0x1")),
+            ],
+        )
+        for a, b in [
+            (old, new.replace("workgroup", "agent")),
+            (old, new.replace("offset:32", "offset:16")),
+            (old, new.replace("metadata !7", "metadata !8")),
+            (old.replace("[4:7], off", "[0:3], off"), new.replace("[4:7], off", "[0:3], off")),
+            (old, new.replace("s_wait_loadcnt", "s_wait_storecnt")),
+        ]:
+            (row,) = verifier.cases(a, b)
+            self.assertIsNone(row[3])
+        for asm in (old, new):
+            (row,) = verifier.cases(old, new, lambda line: [checked_assembly(asm)] * 2)
+            self.assertIsNone(row[3])
+
     def test_global_cfs(self):
         load = """; RUN: llc -mtriple=amdgpu13.10 < %s | FileCheck %s
 define amdgpu_kernel void @f(ptr addrspace(1) %in, ptr addrspace(1) %out) {
