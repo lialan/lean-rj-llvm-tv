@@ -1708,6 +1708,27 @@ define amdgpu_kernel void @f() {{
         with self.assertRaisesRegex(ValueError, "missing low address carry"):
             verifier.kernel_dataflow(old, new)
 
+    def test_indirect_scalar_loads(self):
+        def ops(dst, addr):
+            return [
+                "s_load_b128 s[0:3], s[4:5], 0x0 nv",
+                "s_wait_kmcnt 0x0",
+                f"s_load_i8 s{dst}, {addr}, 0x2 nv",
+                "s_wait_kmcnt 0x0",
+                f"s_cvt_f32_i32 s0, s{dst}",
+                "v_mov_b32_e32 v1, s0",
+                "global_store_b32 v0, v1, s[2:3]",
+                "s_endpgm",
+            ]
+
+        old, new = ops(4, "s[0:1]"), ops(6, "s[0:1]")
+        good = verifier.arithmetic_dataflow(old, new, True)
+        bad = verifier.kernel_dataflow(old, ops(6, "s[2:3]"))
+        self.check_proofs([good[-1]], [bad[-1]])
+        for i in (1, 3):
+            with self.assertRaisesRegex(ValueError, "pending scalar load"):
+                verifier.kernel_dataflow(old, new[:i] + new[i + 1 :])
+
     def test_prefetch_address(self):
         def body(dst, use, wait="", high=1):
             return f"""; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s

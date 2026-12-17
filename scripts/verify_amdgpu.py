@@ -2640,12 +2640,13 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
             op.startswith("buffer_atomic_") and op.endswith("_f64")
         ):
             addresses.update(regs)
-        if m := re.fullmatch(
-            r"s_load_b(32|64|96|128|256|512) s<(\d+)>, s<2>, (0x[\da-f]+) nv", form
-        ):
+        if (
+            m := re.fullmatch(
+                r"s_load_b(32|64|96|128|256|512) s<(\d+)>, s<2>, (0x[\da-f]+) nv", form
+            )
+        ) and groups[1] == [4, 5]:
             require(
-                groups[1] == [4, 5]
-                and written.isdisjoint(groups[1])
+                written.isdisjoint(groups[1])
                 and int(m[1]) == 32 * int(m[2]),
                 "changed kernarg address or width",
             )
@@ -2690,7 +2691,12 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
             r"|s_(?:mul_u64|add_nc_u64) s<2>, s<2>, (?:s<2>|0x[\da-f]+)"
             r"|s_lshl_b64 s<2>, s<2>, s<1>|s_add_co_i32 s<1>, s<1>, s<1>"
             r"|s_bfe_u32 s<1>, s<1>, 0x[\da-f]+"
-            r"|s_load_(?:b32|[iu]8) s<1>, s<2>, 0x0|s_load_b128 s<4>, s<2>, 0x0"
+            r"|s_load_(?:b32|[iu]8|[iu]16) s<1>, s<2>, 0x[024](?: nv)?"
+            r"|s_load_b128 s<4>, s<2>, 0x0|s_load_b64 s<2>, s<2>, 0x0 nv"
+            r"|s_load_b96 s<3>, s<2>, 0x8 nv"
+            r"|s_(?:cls_i32|clz_i32_u32|sext_i32_i16|cvt_f32_[iu]32) s<1>, s<1>"
+            r"|s_xor_b32 s<1>, s<1>, s<1>|s_sub_co_i32 s<1>, 32, s<1>"
+            r"|s_add_co_i32 s<1>, s<1>, -?\d+"
             r"|s_(?:lshr_b32|pack_ll_b32_b16) s<1>, .+|s_lshl_b64 s<2>, 0xffff, s<1>"
             r"|s_(?:m(?:in|ax)_[iu]32|ashr_i32|bfe_i32|sext_i32_i8|cselect_b32) s<1>, .+"
             r"|v_cmp_[gl][te]_[iu]64_e64 s<1>, s<2>, s<2>|v_readfirstlane_b32 s<1>, v\d+",
@@ -2722,7 +2728,7 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
                     r"|s_wait_loadcnt 0x1|s_cmp_eq_u32 s<1>, [0-3]"
                     r"|ds_load_b64 v\[\d+:\d+\], v\d+"
                     r"|global_store_d16_hi_b16 (?:v\d+, v\d+, s<2>|v\[\d+:\d+\], v\d+, off)"
-                    r"|v_bfi_b32 v\d+, (?:0xffff|s<1>), s<1>, v\d+"
+                    r"|v_bfi_b32 v\d+, (?:0xffff|s<1>), s<1>, v\d+|v_ldexp_f32 v\d+, s<1>, s<1>"
                     r"|v_(?:msad_u8|ashr_pk_u8_i32|med3_i32|max_num_f32_e64|perm_pk16_b4_u4) v.+"
                     r"|flat_(?:load_b128|store_b(?:64|128)) v.+|s_wait_loadcnt_dscnt 0x0"
                     r"|v_(?:m(?:in|ax)3?_num_f(?:16|32|64)(?:_e32)?|max_[iu]32_e32|perm_b32|lshl_or_b32) v.+"
@@ -5697,10 +5703,15 @@ def cases(before, after, output=None):
                         )
                 elif (
                     ir[0].startswith("define amdgpu_kernel ")
-                    and re.search(r"-mtriple=amdgpu(?:12\.5[01]|13\.10) ", runs[line][0])
+                    and kind == "changed"
+                    and re.search(
+                        r"-mtriple=amdgpu(?:12\.5[01](?:-(?:amd)?-amdhsa)?|13\.10) ",
+                        runs[line][0],
+                    )
                     and any(
                         re.match(
-                            r"s_(?:mul_u64|lshl_b64|add_co_i32|add_co_ci_u32) |global_store_d16_hi_b16 "
+                            r"s_(?:mul_u64|lshl_b64|add_co_i32|add_co_ci_u32|cvt_f32_[iu]32) "
+                            r"|global_store_d16_hi_b16 "
                             r"|v_(?:msad_u8|ashr_pk_u8_i32|med3_i32|perm_pk16_b4_u4|pk_\w+) ",
                             x,
                         )
