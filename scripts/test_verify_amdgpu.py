@@ -4266,7 +4266,7 @@ can reassign: %43 from $vgpr1 to $vgpr2
                 proof(scales(asm.replace("8:23", "8:24"), None) + right),
                 proof(left + scales(log.replace(group(16, 8), group(16, 7)), True)),
                 proof(scales(asm.replace("8:23", "7:22"), None) + right),
-                proof(scales(asm.replace("24:39", "497:512"), None) + right),
+                proof((((0, 8), (8, 16), (497, 16), (254, load), None),) + right),
                 proof(left + (((16, 8), (24, 16), (24, 16), None, (16, literal)),)),
             ],
         )
@@ -4280,6 +4280,7 @@ can reassign: %43 from $vgpr1 to $vgpr2
             (log.replace("2139062143", "2139062142"), True),
             (log.replace("COPY renamable $vgpr2", "COPY renamable $vgpr3"), True),
             (asm.replace("0:7", "7:0"), None),
+            (asm.replace("24:39", "497:512"), None),
             (log.replace("early-clobber ", ""), True),
             (log.replace("_vgpr25_", "_vgpr26_", 1), True),
             (asm.replace("ScratchSize: 0", "ScratchSize: 4"), None),
