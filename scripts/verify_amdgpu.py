@@ -8129,12 +8129,18 @@ def function_output(text, fn, target, *, full=False):
 PAIRED_ASSEMBLY = {
     "arithmetic_flow", "async_flow", "async_loop", "atomic_flow", "av_load",
     "barrier_call", "bf16_insert", "bit_stores", "branch_index", "buffer_loop", "bvh_wait",
-    "cfs_flow", "cluster_flow", "division_flow", "image_rename", "lds_fma",
+    "cfs_flow", "cluster_flow", "division_flow", "field", "image_rename", "lds_fma",
     "lds_pointer", "minmax_flow", "mqsad", "packed_scalar", "prefetch",
     "scheduled", "select_loop", "sgpr_rename", "shader_words",
 }
 
 ASSEMBLY_TARGETS = {
+    "amdgpu6.00-amd-amdpal": "amdgpu6.00-amd-amdpal-unknown-gfx600",
+    "amdgpu8.03-amd-amdpal": "amdgpu8.03-amd-amdpal-unknown-gfx803",
+    "amdgpu9.00-amd-amdpal": "amdgpu9.00-amd-amdpal-unknown-gfx900",
+    "amdgpu10.10-amd-amdpal": "amdgpu10.10-amd-amdpal-unknown-gfx1010",
+    "amdgpu11.00-amd-amdpal": "amdgpu11.00-amd-amdpal-unknown-gfx1100",
+    "amdgpu12.00-amd-amdpal": "amdgpu12.00-amd-amdpal-unknown-gfx1200",
     "amdgpu9.00": "amdgpu9.00-unknown-unknown-unknown-gfx900",
     "amdgpu9.06": "amdgpu9.06-unknown-unknown-unknown-gfx906",
     "amdgpu9.42": "amdgpu9.42-unknown-unknown-unknown-gfx942",
@@ -9800,6 +9806,7 @@ def cases(before, after, output=None):
                     result = added(body, b)
                 elif re.search(r"^define (?:amdgpu_ps )?i65 ", body, re.M):
                     arg = re.fullmatch(r"define i65 @\S+\(i65 %[-.\w]+\) \{", ir[0])
+                    paired_selector = True
                     result = wide_change(a, b, live_in="v0" if arg else None)
                 elif (
                     output

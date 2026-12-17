@@ -1091,6 +1091,35 @@ define {signature} @f(i16 %a, i16 %b, i16 %c) {{
                 row, = verifier.cases(before, after, lambda _: pair)
                 self.assertIsNone(row[3])
 
+    def test_field_assembly(self):
+        triple = "amdgpu9.00-amd-amdpal"
+        target = f'"{triple}-unknown-gfx900"'
+
+        def sample(op, wide):
+            text = fixture(op).replace("-mtriple=amdgcn", f"-global-isel -mtriple={triple}")
+            if wide:
+                text = text.replace("i32", "i65").replace(
+                    "  ret", "; CHECK-NEXT: v_mov_b32_e32 v2, 0\n  ret"
+                )
+            asm = checked_assembly(text).split("\n", 1)[1]
+            return text, f".amdgcn_target {target}\n{asm}\n.amd_amdgpu_isa {target}"
+
+        for left, right, wide in [
+            ("v_bfe_u32 v1, v1, 0, 10", "v_and_b32_e32 v1, 0x3ff, v1", True),
+            ("s_bfe_u32 s0, ttmp8, 0x190000", "s_and_b32 s0, ttmp8, 0x1ffffff", False),
+        ]:
+            before, base = sample(left, wide)
+            after, head = sample(right, wide)
+
+            def check(a, b):
+                row, = verifier.cases(before, after, lambda _: [a, b])
+                return row[3]
+
+            self.assertIsNotNone(check(base, head))
+            self.assertIsNone(check(base.replace("gfx900", "gfx906"), head))
+            self.assertIsNone(check(base, head.replace(right, left)))
+            self.assertIsNone(check(head, head))
+
     def test_wide_vector_field(self):
         before = ["v_bfe_u32 v1, v1, 0, 10", "v_lshl_or_b32 v1, v2, 10, v1"]
         after = ["v_lshlrev_b32_e32 v4, 10, v2", "v_and_or_b32 v1, v1, 0x3ff, v4"]
