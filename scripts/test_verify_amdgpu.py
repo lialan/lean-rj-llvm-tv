@@ -4583,6 +4583,54 @@ entry:
         with self.assertRaisesRegex(ValueError, "target"):
             extract(feature="+wavefrontsize32")
 
+    def test_mir_cfs(self):
+        load = (
+            "GLOBAL_LOAD_ASYNC_TO_LDS_B32_SADDR $vgpr0, $sgpr0_sgpr1, $vgpr0, 0, 0, "
+            "implicit-def dead $asynccnt, implicit $exec, implicit $asynccnt :: "
+            '(volatile "amdgpu-cfs0" load (s32) from %ir.in, addrspace 1), '
+            '("amdgpu-cfs0" store (s32) into @lds, addrspace 3)'
+        )
+        legalized = load.replace(", 0, 0,", ", 0, 152,")
+        source = f"""# RUN: llc -mtriple=amdgpu13.10 -verify-machineinstrs -run-pass=si-memory-legalizer %s -o - | FileCheck %s
+---
+name: f
+body: |
+  bb.0:
+    liveins: $sgpr0_sgpr1, $vgpr0
+    ; CHECK-LABEL: name: f
+    ; CHECK: liveins: $sgpr0_sgpr1, $vgpr0
+    ; CHECK-NEXT: S_WAIT_XCNT_soft 0
+    ; CHECK-NEXT: {legalized}
+    ; CHECK-NEXT: S_WAIT_SAMPLECNT_soft 0
+    ; CHECK-NEXT: S_WAIT_LOADCNT_soft 0
+    ; CHECK-NEXT: S_ENDPGM 0
+    {load}
+    S_ENDPGM 0
+...
+"""
+        output = '--- |\n  target triple = "amdgpu13.10"\n...\n' + source.replace(
+            f"    {load}\n",
+            f"    S_WAIT_XCNT_soft 0\n    {legalized}\n"
+            "    S_WAIT_SAMPLECNT_soft 0\n    S_WAIT_LOADCNT_soft 0\n",
+        )
+        (row,) = verifier.mir_cases("", source, lambda line: [output])
+        self.assertEqual(row[2], "mir_cfs")
+        self.assertIsNotNone(row[3], row[4])
+        bad = []
+        for policy in ("24", "128", "280"):
+            (other,) = verifier.mir_cases("", source.replace("152", policy))
+            bad.append(other[3][-1])
+        self.check_proofs([row[3][-1]], bad)
+        for wrong in (
+            source.replace("S_WAIT_LOADCNT_soft 0", "S_WAIT_LOADCNT_soft 1"),
+            source.replace("0, 152,", "4, 152,"),
+            source.replace("amdgpu-cfs0", "amdgpu-cfs1", 1),
+        ):
+            (row,) = verifier.mir_cases("", wrong)
+            self.assertIsNone(row[3])
+        (row,) = verifier.mir_cases("", source, lambda line: [output.replace("152", "24")])
+        self.assertIsNone(row[3])
+
     def test_mir_add_co(self):
         mov = "%1:sreg_64 = S_MOV_B64 target-flags(amdgpu-abs64) @g"
         add = "%2:vgpr_32, %3:sreg_64_xexec = V_ADD_CO_U32_e64 %1.sub0, %0.sub0, 0, implicit $exec"

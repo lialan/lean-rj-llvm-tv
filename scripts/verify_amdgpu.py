@@ -5661,6 +5661,13 @@ theorem {name} (a0 a1 b0 b1 : BitVec 32) :
   all_goals simp <;> omega
 #print axioms {name}
 """
+    if pair[0] == "cfs_policy":
+        _, field, scope, hint, actual = pair
+        return f"""
+theorem {name} :
+    ({actual} : Nat) = ({field} <<< 7) ||| ({scope} <<< 3) ||| {hint} := by decide
+#print axioms {name}
+"""
     if pair[0] == "add_co":
         _, gfx, bits = pair
         return f"""
@@ -10392,6 +10399,33 @@ def check_mir_target(text, triple, blocks, attr=""):
             )
 
 
+def mir_cfs(src, dst):
+    # Both memory operands must carry the same fill size. Only the policy
+    # operand may change when the legalizer inserts the volatile waits.
+    require(
+        len(src) == 3 and len(dst) == 6
+        and src[0] == dst[0] == "liveins: $sgpr0_sgpr1, $vgpr0"
+        and dst[1] == "S_WAIT_XCNT_soft 0"
+        and dst[3:] == ["S_WAIT_SAMPLECNT_soft 0", "S_WAIT_LOADCNT_soft 0", "S_ENDPGM 0"]
+        and src[2] == dst[-1],
+        "unexpected volatile LDS DMA sequence",
+    )
+    load = re.fullmatch(
+        r"GLOBAL_LOAD_ASYNC_TO_LDS_B32_SADDR \$vgpr0, \$sgpr0_sgpr1, \$vgpr0, 0, 0, "
+        r"implicit-def dead \$asynccnt, implicit \$exec, implicit \$asynccnt :: "
+        r'\(volatile ("amdgpu-cfs[01]") load \(s32\) from %ir\.\w+, addrspace 1\), '
+        r'\(\1 store \(s32\) into @\w+, addrspace 3\)',
+        src[1],
+    )
+    policy = re.search(r", 0, (\d{1,3}), implicit-def", dst[2])
+    require(
+        load and policy and src[1].replace(", 0, 0,", f", 0, {policy[1]},") == dst[2],
+        "changed or unsupported LDS DMA operands",
+    )
+    field = 1 if load[1] == '"amdgpu-cfs0"' else 2
+    return "cfs_policy", field, 3, 0, int(policy[1])
+
+
 def allocation_cases(after, documents, output):
     blocks = documents(after)
     require(
@@ -10408,7 +10442,12 @@ def allocation_cases(after, documents, output):
             r"-mattr=\+wavefrontsize64 -run-pass=si-fold-operands -o - %s \| FileCheck %s",
             cmd,
         )
-        if fold:
+        if cmd == (
+            "llc -mtriple=amdgpu13.10 -verify-machineinstrs "
+            "-run-pass=si-memory-legalizer %s -o - | FileCheck %s"
+        ):
+            kind = "mir_cfs"
+        elif fold:
             kind = "mir_add_co"
         elif cmd == (
             "llc -mtriple=amdgcn -mcpu=gfx1250 -run-pass=greedy,virt-reg-rewriter "
@@ -10434,6 +10473,7 @@ def allocation_cases(after, documents, output):
             attr = {
                 "mir_add_co": '"target-features"="+wavefrontsize64"',
                 "mir_lo256": '"target-cpu"="gfx1250"',
+                "mir_cfs": "",
                 "mir_xcnt": "",
             }[kind]
             check_mir_target(text, triple, blocks, attr)
@@ -10482,9 +10522,9 @@ def allocation_cases(after, documents, output):
                 src, dst = src[1:], dst[1:]
                 if fold:
                     pair = mir_add_co(src, dst, int(fold[1].split(".")[0]))
-                elif kind == "mir_lo256":
+                elif kind in ("mir_lo256", "mir_cfs"):
                     src, dst = raw[1:], expected[1:]
-                    pair = mir_lo256(src, dst)
+                    pair = mir_lo256(src, dst) if kind == "mir_lo256" else mir_cfs(src, dst)
                 else:
                     pair = mir_xcnt(dst)
             except ValueError as e:
@@ -10581,7 +10621,9 @@ def mir_cases(before, after, output=None):
                 )
         return
     if not before and any(
-        "greedy,virt-reg-rewriter" in cmd or "-run-pass=si-fold-operands " in cmd
+        "greedy,virt-reg-rewriter" in cmd
+        or "-run-pass=si-fold-operands " in cmd
+        or "-run-pass=si-memory-legalizer " in cmd
         for cmd in commands
     ):
         yield from allocation_cases(after, documents, output)
@@ -11459,6 +11501,10 @@ def render_comment(template, base, head, totals, revision):
         "mir_xcnt_values": (
             "XCNT allocation dataflow",
             "We compared register inputs at each operation and program exit, assuming shared instruction results, EXEC and completed loads. This excludes memory timing.",
+        ),
+        "mir_cfs": (
+            "volatile LDS DMA cache policy",
+            "We checked the GFX13 volatile LDS DMA policy and wait sequence against the two memory operands. This excludes cache behavior and memory ordering.",
         ),
         "mir_add_co": (
             "carry add encodings",

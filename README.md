@@ -365,7 +365,7 @@ trusts the provenance of these files and skips PR comment generation in this
 mode. Missing output leaves checks that depend on it `UNKNOWN`.
 
 For `mir_xcnt`, `mir_xcnt_values`, `mir_add_co`, `mir_add64`, `mir_lo256`,
-`mir_ordered`, `mir_wait`, `mir_clause`, `mir_round` and `mir_ovfl`,
+`mir_cfs`, `mir_ordered`, `mir_wait`, `mir_clause`, `mir_round` and `mir_ovfl`,
 `--llc-output` needs only the head revision. It checks the target triple and
 compares every emitted instruction with the expectations after resolving
 virtual register names. For allocation checks it also matches the emitted CPU
@@ -539,6 +539,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   have live-ins in each block, including the branch successor.
   It assumes shared instruction results (including undefined values),
   the same active lanes and completed loads. This excludes hardware timing.
+* `mir_cfs` checks GFX1310 volatile global-to-LDS DMA. It requires matching
+  fill flags on both memory operands, unchanged addresses and the expected
+  XCNT, SAMPLECNT and LOADCNT waits. Lean checks the full policy immediate
+  including system scope. Cache behavior and wait sufficiency are excluded.
 * `mir_add_co` checks the availability of the selected `V_ADD_CO_U32` encoding
   after operand folding. The model permits e32 on GFX9 and e64 on GFX9–13.
   It excludes operand constraints, carry arithmetic and relocation handling.
