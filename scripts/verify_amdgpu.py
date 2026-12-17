@@ -6130,8 +6130,8 @@ private def irEqual {w : Nat} (a b : RjArith.Vgpr w) : BitVec w :=
 -- Project the unmodified U32 compare onto the lanes of either wave size.
 private def voteCmp {w : Nat} (ne : Bool) (active : BitVec w) (a b : RjArith.Vgpr w) :=
   let cmp := fun i : Fin w => laneCompare .b32 false 0 a[i] 0 b[i] 0
-  RjArith.integerCompareResult (if ne then .notEqual else .equal)
-    (RjArith.laneMask fun i => (cmp i).1) (RjArith.laneMask fun i => (cmp i).2) &&& active
+  activeMask active (RjArith.integerCompareResult (if ne then .notEqual else .equal)
+    (RjArith.laneMask fun i => (cmp i).1) (RjArith.laneMask fun i => (cmp i).2))
 
 private theorem voteCmp_eq {w : Nat} (ne : Bool) (active : BitVec w) (a b : RjArith.Vgpr w) :
     voteCmp ne active a b = (if ne then ~~~(irEqual a b) else irEqual a b) &&& active := by
@@ -6141,7 +6141,8 @@ private theorem voteCmp_eq {w : Nat} (ne : Bool) (active : BitVec w) (a b : RjAr
     · intro h
       simpa using congrArg (BitVec.setWidth 32) h
     · exact congrArg (BitVec.setWidth 64)
-  cases ne <;> simp [voteCmp, RjArith.integerCompareResult, laneCompare, laneValue,
+  rw [voteCmp, activeMask_eq, BitVec.and_comm active]
+  cases ne <;> simp [RjArith.integerCompareResult, laneCompare, laneValue,
     laneOperand, widen, irEqual]
 """
 
@@ -7313,11 +7314,10 @@ def theorem(name, pair):
         return f"""
 theorem {name} (active : BitVec 64) (a b : RjArith.Vgpr 64) (i : Nat) (hi : i < 64) :
     let src := active &&& ~~~(irEqual a b)
-    let dst := activeMask active (voteCmp true active a b)
+    let dst := voteCmp true active a b
     dst = src ∧ (packedVote dst).getLsbD i = quadAny src i := by
-  have mask : activeMask active (voteCmp true active a b) = active &&& ~~~(irEqual a b) := by
-    rw [activeMask_eq, voteCmp_eq]
-    rw [BitVec.and_comm _ active, ← BitVec.and_assoc, BitVec.and_self]
+  have mask : voteCmp true active a b = active &&& ~~~(irEqual a b) := by
+    rw [voteCmp_eq, BitVec.and_comm _ active]
     rfl
   exact ⟨mask, by simp only [mask, voteLane (by decide) _ i hi]⟩
 #print axioms {name}
