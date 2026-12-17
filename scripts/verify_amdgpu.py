@@ -578,7 +578,9 @@ def parse(text):
                 continue
             require(
                 label.strip().removeprefix("{{^}}").removesuffix("{{.*$}}")
-                in (match[1] + ":", "@" + match[1]),
+                in (match[1] + ":", "@" + match[1])
+                or label.strip() == "name: " + match[1]
+                and all("-stop-after=" in cmd for cmd, ps in runs.values() if prefix in ps),
                 "unmatched function label for " + match[1],
             )
         blocks[match[1]] = block
@@ -3323,7 +3325,7 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
             r"s_(?:bcnt1_i32_b(?:32|64)|mul_i32|mul_hi_u32|add_co_u32|and_b32|lshl_b32|not_b32) s<1>, .+"
             r"|s_(?:and|or)_b64 s<2>, .+|s_or_b32 s<1>, .+"
             r"|s_xor_b64 s<2>, s<2>, s<2>|s_lshr_b64 s<2>, s<2>, 31"
-            r"|s_(?:mul_u64|add_nc_u64) s<2>, s<2>, (?:s<2>|0x[\da-f]+)"
+            r"|s_(?:mul_u64|add_nc_u64|sub_nc_u64) s<2>, s<2>, (?:s<2>|0x[\da-f]+)"
             r"|s_lshl_b64 s<2>, s<2>, s<1>|s_add_co_i32 s<1>, s<1>, s<1>"
             r"|s_bfe_u32 s<1>, (?:s<1>|ttmp[67]), 0x[\da-f]+"
             r"|s_getreg_b32 s<1>, hwreg\(HW_REG_IB_STS2, (?:6|21), 4\)"
@@ -3339,6 +3341,19 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
             form,
         ):
             count = len(groups[0])
+        elif re.fullmatch(r"s_sub_co_u32 s<1>, s<1>, s<1>", form):
+            count = 1
+        elif re.fullmatch(r"v_(?:add|sub)_co_u32 v0, s<1>, s<1>, (?:s<1>|v0)", form):
+            # The first SGPR receives the carry, possibly aliasing a source.
+            count = 1
+        elif re.fullmatch(r"v_(?:add|sub)_co_ci_u32_e64 v1, s<1>, s<1>, 0, s<1>", form):
+            count = 1
+        elif re.fullmatch(r"s_(?:add|sub)_co_ci_u32 s<1>, s<1>, s<1>", form):
+            require(
+                shape and shape[-1] == form.replace("_co_ci_", "_co_"),
+                "missing low carry or borrow",
+            )
+            count = 1
         elif form == "s_add_co_ci_u32 s<1>, s<1>, 0":
             require(
                 shape and shape[-1] == "s_add_co_u32 s<1>, s<1>, s<1>",
@@ -6748,6 +6763,7 @@ def cases(before, after, output=None):
                     and any(
                         re.match(
                             r"s_(?:mul_u64|xor_b32|lshl_b64|add_co_i32|add_co_ci_u32|cvt_f32_[iu]32) "
+                            r"|s_(?:add|sub)_nc_u64 s\[|[sv]_(?:add|sub)_co_u32 (?:v0, )?s\d+, s\d+, "
                             r"|global_store_d16_hi_b16 |buffer_load_(?:u8|b128) .* null offen.* nv$"
                             r"|v_(?:msad_u8|ashr_pk_u8_i32|med3_i32|perm_pk16_b4_u4|pk_\w+) ",
                             x,

@@ -1942,6 +1942,36 @@ define amdgpu_kernel void @f(i64 %a, i64 %b) {{
         self.assertEqual(row[2], "arithmetic_flow")
         self.assertIsNotNone(row[3])
 
+    def test_carry_alias(self):
+        def kernel(dst, carry, out):
+            return f"""; RUN: llc -stop-after=amdgpu-isel < %s | FileCheck --check-prefix=MIR %s
+; RUN: llc -mtriple=amdgpu13.10 < %s | FileCheck %s
+define amdgpu_kernel void @f() {{
+; MIR-LABEL: name: f
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_load_b64 s[6:7], s[4:5], 0x34 nv
+; CHECK-NEXT: s_wait_kmcnt 0x0
+; CHECK-NEXT: v_add_co_u32 v0, s{dst}, s6, v0
+; CHECK-NEXT: v_add_co_ci_u32_e64 v1, s{dst}, s7, 0, s{carry}
+; CHECK-NEXT: v_cndmask_b32_e64 v3, 0, 1, s{out}
+; CHECK-NEXT: global_store_b8 v2, v3, s[2:3]
+; CHECK-NEXT: s_endpgm
+  ret void
+}}"""
+
+        old = kernel(4, 4, 4)
+        new = kernel(6, 6, 6)
+        (row,) = verifier.cases(old, new)
+        self.assertEqual(row[2], "arithmetic_flow")
+        self.check_proofs([row[3][-1]], [])
+        for bad in (kernel(6, 4, 6), kernel(6, 6, 4), kernel(7, 7, 7)):
+            (row,) = verifier.cases(old, bad)
+            self.assertEqual(row[-1], "different arithmetic inputs")
+        for bad in (new.replace("name: f", "name: g"), new.replace("-stop-after=amdgpu-isel", "")):
+            with self.assertRaisesRegex(ValueError, "label"):
+                verifier.parse(bad)
+
     def test_wide_arithmetic_inputs(self):
         def kernel(dst, high):
             wait = "; CHECK-NEXT: s_wait_xcnt 0x0\n" if dst == 4 else ""
