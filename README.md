@@ -408,7 +408,9 @@ For kernel dataflow checks, the extractor rejects reads and overwrites of
 pending global, buffer and typed buffer load results on the fallthrough
 path. A partial LOADCNT wait retains the newest requested number of
 tuples in each class, assuming in-order completion within that class.
-Async transfers to LDS do not advance these queues. For DS loads and
+Async transfers to LDS do not advance these queues. A flat B128 load
+requires both LOADCNT and DSCNT to reach zero after issue, either
+separately or in a combined wait. For DS loads and
 returning DS atomics, Lean checks reads and overwrites with `safeDsWait`
 alongside any XCNT obligations. This assumes one ordered DSCNT token
 per result tuple.

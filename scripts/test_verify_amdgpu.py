@@ -2770,6 +2770,25 @@ define amdgpu_kernel void @f(i64 %a, i64 %b) {{
             ops = ["ds_load_b64 v[0:2], v3", "s_endpgm"]
             verifier.kernel_dataflow(ops, ops)
 
+    def test_flat_load_waits(self):
+        load = "flat_load_b128 v[0:3], v[0:1]"
+        read = "v_readfirstlane_b32 s1, v3"
+        write = "v_mov_b32_e32 v2, 0"
+        vm = "s_wait_loadcnt 0x0"
+        ds = "s_wait_dscnt 0x0"
+        for seq in (
+            [load, vm, read],
+            [load, ds, write],
+            [load, ds, "s_wait_loadcnt 0x1", read],
+            [load, vm, "flat_load_b128 v[4:7], v[4:5]", ds, "v_mov_b32_e32 v7, 0"],
+        ):
+            with self.assertRaisesRegex(ValueError, "pending vector load"):
+                verifier.kernel_trace([*seq, "s_endpgm"], {})
+        for waits in ([vm, ds], [ds, vm], ["s_wait_loadcnt_dscnt 0x0"]):
+            verifier.kernel_trace([load, *waits, read, write, "s_endpgm"], {})
+        with self.assertRaisesRegex(ValueError, "invalid vector load"):
+            verifier.kernel_trace([load.replace("0:3", "0:2"), "s_endpgm"], {})
+
     def test_kernel_load_readiness(self):
         first = "global_load_b128 v[0:3], v8, s[2:3]"
         last = "global_load_b128 v[4:7], v8, s[2:3] offset:16"
