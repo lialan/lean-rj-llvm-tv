@@ -465,7 +465,9 @@ The `kind` column identifies the property proved. Each check has a limited scope
   excludes mixed pipelines, other counters and hardware timing.
 * `mir_xcnt_values` compares input words before and after register allocation,
   including load addresses, buffer store data and implicit uses at program
-  exit. It assumes shared instruction results (including undefined values),
+  exit. The extractor checks that physical reads before local definitions
+  have live-ins in each block, including the branch successor.
+  It assumes shared instruction results (including undefined values),
   the same active lanes and completed loads. This excludes hardware timing.
 * `mir_add_co` checks the availability of the selected `V_ADD_CO_U32` encoding
   after operand folding. The model permits e32 on GFX9 and e64 on GFX9–13.

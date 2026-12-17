@@ -3232,7 +3232,9 @@ entry:
 
     def test_mir_xcnt_values(self):
         load = "S_LOAD_DWORDX2_IMM {}, 0, 0 :: (dereferenceable invariant load (s64))"
+        live = "liveins: $sgpr4_sgpr5"
         src = [
+            live,
             "%0:sreg_64 = COPY $sgpr4_sgpr5",
             "%1:sreg_64_xexec = " + load.format("%0"),
             "S_BRANCH %bb.1",
@@ -3241,8 +3243,12 @@ entry:
             "S_ENDPGM 0, implicit %1, implicit %2",
         ]
         dst = [
+            "successors: %bb.1(0x80000000)",
+            live,
             "$sgpr4_sgpr5 = " + load.format("$sgpr4_sgpr5"),
             "S_BRANCH %bb.1",
+            "bb.1:",
+            live,
             "S_WAIT_XCNT 0",
             "$sgpr6 = S_MOV_B32 1",
             "S_ENDPGM 0, implicit $sgpr4_sgpr5, implicit $sgpr6",
@@ -3250,6 +3256,7 @@ entry:
         store = "BUFFER_STORE_DWORD_VBUFFER_OFFEN {}, {}, {}, {}, 0, 0, 0, implicit $exec :: (store (s32))"
         resource = "$sgpr0_sgpr1_sgpr2_sgpr3"
         before = [
+            f"liveins: {resource}, $sgpr8, $vgpr0, $vgpr1",
             f"%0:sgpr_128 = COPY {resource}",
             "%1:sreg_32 = COPY $sgpr8",
             "%2:vgpr_32 = COPY $vgpr0",
@@ -3259,6 +3266,7 @@ entry:
             "S_ENDPGM 0, implicit %4",
         ]
         after = [
+            f"liveins: $vgpr1, $vgpr0, $sgpr8, {resource}",
             store.format("$vgpr0", "$vgpr1", resource, "$sgpr8"),
             "S_WAIT_XCNT 0",
             "$sgpr8 = S_MOV_B32 1",
@@ -3267,9 +3275,19 @@ entry:
         values = verifier.mir_xcnt_values
         self.check_proofs([values(src, dst), values(before, after)], [])
         for bad in [
-            [dst[0].replace("IMM $sgpr4_sgpr5", "IMM $sgpr2_sgpr3"), *dst[1:]],
+            [dst[0], *dst[2:]],
+            [*dst[:5], *dst[6:]],
+            [*dst[:5], "liveins: $sgpr4", *dst[6:]],
+            [*dst[:5], live + ", $sgpr5", *dst[6:]],
+            [*dst[:5], live + ", $sgpr6", *dst[6:]],
+            [*dst[:5], "liveins: $sgpr6_sgpr7", *dst[6:]],
+            [
+                *dst[:2],
+                dst[2].replace("IMM $sgpr4_sgpr5", "IMM $sgpr2_sgpr3"),
+                *dst[3:],
+            ],
             [*dst[:-1], dst[-1].replace("$sgpr6", "$sgpr5")],
-            [*dst[:3], "$sgpr6 = S_MOV_B32 2", dst[-1]],
+            [*dst[:-2], "$sgpr6 = S_MOV_B32 2", dst[-1]],
             [op.replace("$sgpr6", "$sgpr5") for op in dst],
         ]:
             with self.assertRaises(ValueError):
@@ -3280,7 +3298,9 @@ entry:
             ("$sgpr8", "$sgpr9"),
         ]:
             with self.assertRaises(ValueError):
-                values(before, [after[0].replace(old, new), *after[1:]])
+                values(before, [after[0], after[1].replace(old, new), *after[2:]])
+        with self.assertRaises(ValueError):
+            values(before[1:], after)
 
     def test_mir_xcnt(self):
         load = "$sgpr0 = S_LOAD_DWORD_IMM $sgpr0_sgpr1, 0, 0 :: (dereferenceable invariant load (s32))"

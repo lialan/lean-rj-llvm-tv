@@ -8825,14 +8825,30 @@ def mir_xcnt_values(src, dst):
 
     def trace(ops, virtual):
         defs, shape, steps = {}, [], []
+        available, incoming = set(), None
+        if not virtual and ops[:1] == ["successors: %bb.1(0x80000000)"]:
+            ops = ops[1:]
         for i, line in enumerate(ops):
+            if line == "bb.1:" and i and ops[i - 1] == "S_BRANCH %bb.1":
+                # Virtual definitions span the edge. Physical words must be
+                # declared again in the successor before any local read.
+                incoming, available = available, set()
+                continue
+            if line.startswith("liveins: "):
+                require(not i or ops[i - 1] == "bb.1:", "misplaced XCNT live-ins")
+                for reg in line.removeprefix("liveins: ").split(", "):
+                    _, words = physical(reg)
+                    require(available.isdisjoint(words), "overlapping XCNT live-ins")
+                    available.update(words)
+                require(
+                    incoming is None or available <= incoming, "undefined XCNT live-in"
+                )
+                continue
             if not virtual:
                 line = re.sub(r"\b(?:renamable|killed) ", "", line)
                 if line.startswith(("S_WAIT_", "S_NOP ")):
                     continue
-            if line == "bb.1:" and virtual and i and ops[i - 1] == "S_BRANCH %bb.1":
-                continue
-            if line == "S_BRANCH %bb.1" and virtual:
+            if line == "S_BRANCH %bb.1":
                 require(ops[i + 1 : i + 2] == ["bb.1:"], "missing XCNT successor")
             dest, _, op = line.rpartition(" = ")
             writes, kind = (), ""
@@ -8852,6 +8868,7 @@ def mir_xcnt_values(src, dst):
                         bank == kind and len(inputs) == len(writes),
                         "changed copy width or bank",
                     )
+                    require(available.issuperset(inputs), "missing XCNT copy live-in")
                     steps.append(((), tuple(zip(writes, inputs))))
                     defs[m[1]] = kind, writes
                     continue
@@ -8873,6 +8890,9 @@ def mir_xcnt_values(src, dst):
             form = re.sub(
                 r"%\d+|\$(?:[sv]gpr\d+(?:_sgpr\d+)*|vcc_lo|vcc_hi)", operand, op
             )
+            if not virtual:
+                require(available.issuperset(reads), "missing XCNT live-in")
+                available.update(writes)
             results = tuple(
                 (w, slot(("result", len(shape), j))) for j, w in enumerate(writes)
             )
@@ -9273,9 +9293,9 @@ def allocation_cases(after, documents, output):
                     prop, compare = "mir_xcnt_values", mir_xcnt_values
                 elif fold and any("V_ADDC_U32" in op for op in src):
                     prop, compare = "mir_add64", mir_add64
-                    src, dst = raw, expected
                 else:
                     continue
+                src, dst = (raw, expected) if fold else (raw[1:], expected[1:])
                 try:
                     values = compare(src, dst)
                 except ValueError as e:
