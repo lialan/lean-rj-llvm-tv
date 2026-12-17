@@ -885,6 +885,38 @@ define amdgpu_ps float @f(i32 %a, i32 %b) {
         (row,) = verifier.cases(old, ir, lambda line: [asm.replace("v0, v1", "v1, v0"), asm])
         self.assertIsNotNone(row[3], row[4])
 
+    def test_bitop_selector_output(self):
+        for cmd, signature in (
+            ("-global-isel -mtriple=amdgpu9.50--", "half"),
+            ("-global-isel=0 -mtriple=amdgpu9.50--", "amdgpu_ps half"),
+            ("-O0 -mtriple=amdgpu9.50--", "amdgpu_ps half"),
+            ("-global-isel -mtriple=amdgpu12.50-- -mattr=-real-true16", "half"),
+            ("-global-isel=0 -mtriple=amdgpu12.50-- -mattr=+real-true16", "half"),
+        ):
+            after = f"""; RUN: llc {cmd} < %s | FileCheck %s
+define {signature} @f(i16 %a, i16 %b, i16 %c) {{
+; CHECK-LABEL: f:
+; CHECK-NEXT: v_bitop3_b32 v0, v0, v2, v1 bitop3:0x96
+  %x = xor i16 %a, %b
+  %y = xor i16 %x, %c
+  %r = bitcast i16 %y to half
+  ret half %r
+}}"""
+            before = after.replace(
+                "v_bitop3_b32 v0, v0, v2, v1 bitop3:0x96",
+                "v_xor_b32_e32 v0, v0, v1\n; CHECK-NEXT: v_xor_b32_e32 v0, v0, v2",
+            )
+            target = (
+                "amdgpu9.50-unknown-unknown-unknown-gfx950"
+                if "9.50" in cmd else "amdgpu12.50-unknown-unknown-unknown-gfx1250"
+            )
+            left, right = (checked_assembly(s, target) for s in (before, after))
+            row, = verifier.cases(before, after, lambda _: (left, right))
+            self.assertIsNotNone(row[3], row[4])
+            for pair in (("", right), (left, right.replace("0x96", "0x97"))):
+                row, = verifier.cases(before, after, lambda _: pair)
+                self.assertIsNone(row[3])
+
     def test_wide_shader_logic(self):
         body = """define amdgpu_ps double @f(i64 inreg %a, i64 inreg %b, i32 inreg %c) {
   %z = zext i32 %c to i64

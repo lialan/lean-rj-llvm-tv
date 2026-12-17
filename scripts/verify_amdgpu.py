@@ -7409,8 +7409,10 @@ PAIRED_ASSEMBLY = {
 
 ASSEMBLY_TARGETS = {
     "amdgpu9.50": "amdgpu9.50-unknown-unknown-unknown-gfx950",
+    "amdgpu9.50--": "amdgpu9.50-unknown-unknown-unknown-gfx950",
     "amdgpu12.5": "amdgpu12.5-unknown-unknown-unknown-gfx12-5-generic",
     "amdgpu12.50": "amdgpu12.50-unknown-unknown-unknown-gfx1250",
+    "amdgpu12.50--": "amdgpu12.50-unknown-unknown-unknown-gfx1250",
     "amdgpu12.50--amdhsa": "amdgpu12.50-unknown-amdhsa-unknown-gfx1250",
     "amdgpu12.50-amd-amdhsa": "amdgpu12.50-amd-amdhsa-unknown-gfx1250",
     "amdgpu12.50--amdpal": "amdgpu12.50-unknown-amdpal-unknown-gfx1250",
@@ -8305,8 +8307,13 @@ def cases(before, after, output=None):
                     for inst in body.splitlines()
                     if (s := inst.partition(";")[0].strip())
                 ]
-                shader_run = ir[0].startswith("define amdgpu_ps ") and re.fullmatch(
-                    r"; RUN: llc -global-isel=[01] -mtriple=(amdgpu(?:9\.50|12\.50)) < %s",
+                half_bitop = ir[0].startswith("define half ") and any(
+                    op.startswith("v_bitop3_") for op in a + b
+                )
+                shader_run = (ir[0].startswith("define amdgpu_ps ") or half_bitop) and re.fullmatch(
+                    r"; RUN: llc (?:-global-isel(?:=[01])?|-O0) "
+                    r"-mtriple=(amdgpu(?:9\.50|12\.50)(?:--)?)"
+                    r"(?: -mattr=[+-]real-true16)? < %s",
                     runs[line][0].strip(),
                 )
                 paired_shader = shader_run and kind == "changed"

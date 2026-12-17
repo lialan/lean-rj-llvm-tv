@@ -640,11 +640,13 @@ The `kind` column identifies the property proved. Each check has a limited scope
   before use and compares both words written by the global store. It assumes
   the same output pointer and stable transpose results for matching addresses
   across the wave. It does not model the transpose itself or interference.
-* For GFX950 and GFX1250 pixel shader tests with explicit `-global-isel=0`
-  or `-global-isel=1`, `--llc-output` checks the target and full instruction
-  sequence including delays. Added functions use the head output. Changed
-  functions require both revisions. The proof covers the selected result
-  words and assumes the shader input register layout.
+* For GFX950 and GFX1250 pixel shaders and half-returning BITOP3 tests,
+  `--llc-output` checks the target and full instruction sequence including
+  delays. Supported runs use `-global-isel`, `-global-isel=0`, `-global-isel=1`
+  or `-O0`, including bare triples ending in `--` and real-true16 toggles.
+  Added functions use the head output. Changed functions require both
+  revisions. The proof covers the selected result words and assumes the
+  input register layout.
 * For added i32 and i64 BFE tests, `--llc-output` checks the full head
   assembly on GFX600 AMD PAL and bare GFX600 and GFX802 targets. A partial
   function check may omit the standard entry wait and return. Both must
