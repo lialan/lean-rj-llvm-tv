@@ -1329,6 +1329,11 @@ body: |
         ):
             self.assertIsNone(compare(after.replace(old, new)))
 
+        # KMCNT retires the kernarg address even without an XCNT wait.
+        early = kernel("s6", [ready, "s_mov_b32 s4, 0x3ff", dual, "s_mov_b32 s6, 0"])
+        self.assertEqual(compare(early)[-1], compare(after)[-1])
+        self.assertIsNone(compare(early.replace(ready, wait)))
+
     def test_sad_rename(self):
         def kernel(reg, mask, cmp):
             return [

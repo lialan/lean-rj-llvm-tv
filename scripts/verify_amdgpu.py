@@ -2446,6 +2446,8 @@ def buffer_loop_inputs(ops):
             label = op[:-1]
             shape.append("loop")
         elif op == "s_wait_kmcnt 0x0":
+            # Kernarg reads have completed before the buffer request.
+            pending.clear()
             ready = True
         elif op == "v_and_b32_e32 v0, 0x3ff, v0":
             regs["v0"] = f"({regs['v0']} &&& 0x3ff)"
