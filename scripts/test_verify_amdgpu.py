@@ -3453,6 +3453,65 @@ body: |
         ):
             self.assertIsNone(next(verifier.ordered_cases({"k": bad}, 2))[3])
 
+    def test_ordered_cfg(self):
+        mov = "$vgpr30 = V_MOV_B32_e32 $vgpr95, implicit $exec"
+        extra = mov.replace("vgpr30", "vgpr33")
+        store = "DS_WRITE_B32_gfx9 $vgpr96, $vgpr30, 0, 0, implicit $exec"
+        wait = "S_WAITCNT_DEPCTR .VaVdst_1"
+        split = "successors: %bb.1, %bb.2"
+        branch = "S_CBRANCH_SCC1 %bb.2, implicit undef $scc"
+
+        def check(ops):
+            src = ["bb.0:", *ops, "S_ENDPGM 0"]
+            dst = src.copy()
+            dst.insert(dst.index(store), wait)
+            dst[2:2] = [
+                "S_SETREG_IMM32_B32 2, 2074, implicit-def $mode, implicit $mode",
+                "S_WAIT_LOADCNT_DSCNT .Loadcnt_0_Dscnt_0",
+                "S_WAIT_KMCNT 0",
+            ]
+            body = "\n".join(
+                [
+                    "name: k",
+                    "tracksRegLiveness: false",
+                    "body: |",
+                    "; CHECK-LABEL: name: k",
+                    "; CHECK: bb.0:",
+                    *("; CHECK-NEXT: " + s for s in dst[1:]),
+                    *src,
+                ]
+            )
+            return next(verifier.ordered_cases({"k": body}, 2))[3]
+
+        join = [
+            split,
+            mov,
+            extra,
+            branch,
+            "bb.1:",
+            "successors: %bb.2",
+            extra,
+            "bb.2:",
+            store,
+        ]
+        self.assertEqual(
+            check(join)[-1], ("ordered", ((1, (True,)), (1, (True, True))))
+        )
+        self.assertIsNone(check([*join[:3], branch.replace("bb.2", "bb.1"), *join[4:]]))
+        loop = [
+            "successors: %bb.1",
+            mov,
+            "bb.1:",
+            split,
+            extra,
+            store,
+            branch.replace("bb.2", "bb.1"),
+            "bb.2:",
+        ]
+        self.assertEqual(check(loop)[-1], ("ordered", ((1, (True,)),)))
+        loop[4] = mov
+        self.assertIsNone(check(loop))
+
     def test_ordered_wait(self):
         mov = "$vgpr30 = V_MOV_B32_e32 $vgpr31, implicit $exec"
         trans = "$vgpr32 = V_EXP_F32_e32 $vgpr29, implicit $mode, implicit $exec"

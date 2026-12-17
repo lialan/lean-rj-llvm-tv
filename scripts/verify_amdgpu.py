@@ -8373,10 +8373,10 @@ def ordered_paths(name, body):
         if s.strip() and not s.lstrip().startswith((";", "#"))
     ]
     loop = False
-    if (
-        raw[1:4] == ["tracksRegLiveness: false", "body: |", "bb.0:"]
-        and "bb.1:" not in raw
-    ):
+    untracked = raw[1:4] == ["tracksRegLiveness: false", "body: |", "bb.0:"]
+    if untracked:
+        del raw[1]
+    if untracked and "bb.1:" not in raw:
         checks = re.findall(r"^ *; CHECK(-[\w-]+|): +(.+)$", body, re.M)
         require(
             raw[0] == "name: " + name
@@ -8386,7 +8386,7 @@ def ordered_paths(name, body):
             and all(k == "-NEXT" for k, _ in checks[2:]),
             "incomplete MIR checks",
         )
-        src, dst = raw[4:], [s for _, s in checks[1:]]
+        src, dst = raw[3:], [s for _, s in checks[1:]]
     elif "bb.1:" not in raw:
         src, dst = checked_block(name, body, "CHECK")
     else:
@@ -8410,8 +8410,9 @@ def ordered_paths(name, body):
             "successors: %bb.3(0x40000000), %bb.2(0x40000000)",
             "successors: %bb.1(0x80000000)",
         ]
-        require(loop or edges == diamond, "unsupported CFG")
-        dst = [s for s in dst if not s.startswith("successors:")]
+        if not untracked:
+            require(loop or edges == diamond, "unsupported CFG")
+            dst = [s for s in dst if not s.startswith("successors:")]
     entry = [
         "S_SETREG_IMM32_B32 2, 2074, implicit-def $mode, implicit $mode",
         "S_WAIT_LOADCNT_DSCNT .Loadcnt_0_Dscnt_0",
@@ -8420,6 +8421,12 @@ def ordered_paths(name, body):
     start = 2 if "bb.1:" in raw else 0
     require(dst[start : start + 3] == entry, "missing expert mode setup")
     ops = [s.removeprefix("early-clobber ") for s in dst[:start] + dst[start + 3 :]]
+    if start and untracked:
+        # Keep explicit successor lists in place when comparing the MIR.
+        ops = [
+            re.sub(r"\(0x[0-9a-fA-F]+\)", "", s) if s.startswith("successors:") else s
+            for s in ops
+        ]
     require(
         ops
         and ops[-1] == "S_ENDPGM 0"
@@ -8439,6 +8446,33 @@ def ordered_paths(name, body):
             continue
         else:
             blocks[-1].append(s)
+    if untracked:
+        require(len(blocks) == 3, "unsupported block count")
+        first, middle, last = blocks
+        split = "successors: %bb.1, %bb.2"
+        if first[:1] == [split]:
+            require(
+                first[-1] == "S_CBRANCH_SCC1 %bb.2, implicit undef $scc"
+                and middle[:1] == ["successors: %bb.2"],
+                "unsupported join",
+            )
+            return src, dst, [first[1:-1] + arm + last for arm in ([], middle[1:])]
+        require(
+            first[:1] == ["successors: %bb.1"]
+            and middle[:1] == [split]
+            and middle[-1] == "S_CBRANCH_SCC1 %bb.1, implicit undef $scc"
+            and not last
+            and len(middle) >= 4
+            and middle[-2].startswith("DS_WRITE_B32_gfx9 "),
+            "unsupported self-loop",
+        )
+        # The first iteration must discharge all entry dependencies. Later
+        # iterations cannot create new ones if the store operands are invariant.
+        operands = set(map(int, re.findall(r"vgpr(\d+)", middle[-2])))
+        for op in middle[1:-2]:
+            if not op.startswith("S_WAITCNT_DEPCTR "):
+                require(operands.isdisjoint(valu_event(op)[3]), "loop interference")
+        return src, dst, [first[1:] + middle[1:-1]]
     require(len(blocks) == 4, "unsupported block count")
     if loop:
         require(
