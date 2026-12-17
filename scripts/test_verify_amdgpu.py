@@ -2242,6 +2242,26 @@ body: |
             with self.assertRaises(ValueError):
                 words("\n".join(copy).replace(old, new).splitlines(), False)
 
+    def test_emitted_encodings(self):
+        cmd = "; RUN: llc -mtriple=amdgpu13.10 -show-mc-encoding < %s"
+        op = "s_wait_samplecnt 0x0"
+        encoding = "; encoding: [0x00,0x00,0xc2,0xbf]"
+        block = f"; GCN-NEXT: {op} {encoding}"
+        asm = (
+            f"f:\n  {op}     {encoding}\n.Lfunc_end0:\n"
+            '.amd_amdgpu_isa "amdgpu13.10-unknown-unknown-unknown-gfx1310"\n'
+        )
+
+        def match(pair):
+            verifier.match_assembly(pair, cmd, "f", block, {"GCN"}, block, {"GCN"})
+
+        self.assertEqual(verifier.checks(block, {"GCN"}), [op])
+        match([asm, asm])
+        for bad in (asm.replace("0xc2", "0xc3"), asm.replace(encoding, "")):
+            for pair in ([asm, bad], [bad, asm]):
+                with self.assertRaisesRegex(ValueError, "assembly disagrees"):
+                    match(pair)
+
     def test_image_rename(self):
         wqm = ["s_mov_b32 s4, exec_lo", "s_wqm_b32 exec_lo, exec_lo"]
         restore = "s_and_b32 exec_lo, exec_lo, s4"

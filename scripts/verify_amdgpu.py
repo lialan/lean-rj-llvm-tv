@@ -651,7 +651,10 @@ def assembly_item(line, full):
     line = line.strip()
     if full and line.startswith(";") and not line.startswith(("; @", "; %bb.0:")):
         return " ".join(line.split())
-    return line.partition(";")[0].strip()
+    op, _, comment = line.partition(";")
+    if full and comment.lstrip().startswith("encoding:"):
+        return f"{op.rstrip()} ; {comment.strip()}"
+    return op.strip()
 
 
 def checks(block, prefixes, *, full=False):

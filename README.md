@@ -388,8 +388,9 @@ function and ALU delays. The proofs do not evaluate delay timing.
 
 These comparisons also preserve standalone annotations such as async stage
 markers, inline assembly register constraints and lane spills at their positions
-in the instruction stream. They ignore trailing instruction comments, including
-printed encodings, and the function and entry block descriptions.
+in the instruction stream. They compare printed `encoding:` bytes on each
+instruction without independently decoding them. They ignore other trailing
+comments and the function and entry block descriptions.
 
 For assembly checks that track XCNT, Lean checks both instruction streams
 independently with `safeXWait`. An early zero wait is allowed. A wait for
