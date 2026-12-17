@@ -4327,6 +4327,31 @@ def monitor_scope(before, after, ir, a, b):
     return "monitor_scope", actual, tuple(dest), int(wait[1], 16)
 
 
+def zero_wait(ir, ops, fn):
+    require(
+        ir[0] == f"define amdgpu_ps void @{fn}() {{"
+        and ir[-2:] == ["ret void", "}"] and len(ir) in (4, 5),
+        "unsupported wait shader",
+    )
+    counters = []
+    for inst in ir[1:-2]:
+        m = re.fullmatch(r"call void @llvm\.amdgcn\.s\.wait\.(\w+)\(i16 0\)", inst)
+        require(m, "expected a zero wait intrinsic")
+        counters.append(m[1])
+    require(
+        counters in (["loadcnt", "dscnt"], ["storecnt", "dscnt"])
+        or len(counters) == 1
+        and counters[0] in {"loadcnt", "storecnt", "dscnt", "kmcnt", "samplecnt", "bvhcnt", "expcnt"},
+        "unsupported wait counters",
+    )
+    require(
+        ops == ["s_wait_" + "_".join(counters) + " 0x0", "s_endpgm"],
+        "wrong wait opcode or threshold",
+    )
+    fields = {"loadcnt": "vmcnt", "storecnt": "vscnt"}
+    return "zero_wait", tuple(fields.get(c, c) for c in counters)
+
+
 def bvh_removal(cmd, fn, old, base, body, new):
     # Do not infer BVH availability from image support. Accept only the
     # default GFX1310 subtarget and known unrelated selector options.
@@ -6278,6 +6303,21 @@ theorem {name} :
         return f"""
 theorem {name} :
     ({load_size}, {store_size}) = ((256 : Nat) >>> {read}, (256 : Nat) >>> {write}) := by decide
+#print axioms {name}
+"""
+    if pair[0] == "zero_wait":
+        fields = ", ".join(f"{field} := 0" for field in pair[1])
+        ready = " ∧ ".join(f"c.{field}.toNat = 0" for field in pair[1])
+        return f"""
+open RjIsa in
+theorem {name} (c : WaitCounters) (h : c.Valid) :
+    WaitTarget.satisfied {{ {fields} }} c = true ↔ {ready} := by
+  simp [WaitCounters.Valid, WaitCounters.vmcntMax, WaitCounters.lgkmcntMax,
+    WaitCounters.expcntMax, WaitCounters.vscntMax, WaitCounters.dscntMax,
+    WaitCounters.kmcntMax, WaitCounters.tensorcntMax, WaitCounters.asynccntMax,
+    WaitCounters.samplecntMax, WaitCounters.bvhcntMax] at h
+  simp [WaitTarget.satisfied, BitVec.le_def]
+  omega
 #print axioms {name}
 """
     if pair[0] == "bvh_wait":
@@ -8672,7 +8712,11 @@ def cases(before, after, output=None):
                 )
                 shader_run = (ir[0].startswith("define amdgpu_ps ") or half_bitop) and selector_run
                 paired_selector = shader_run and kind == "changed"
-                if output and shader_run and kind == "added":
+                wait_shader = (
+                    kind == "added" and ir[0].startswith("define amdgpu_ps ")
+                    and any("@llvm.amdgcn.s.wait." in inst for inst in ir)
+                )
+                if output and shader_run and kind == "added" and not wait_shader:
                     require(shader_run[1] in ASSEMBLY_TARGETS, "unsupported assembly target")
                     target = ASSEMBLY_TARGETS[shader_run[1]]
                     require(
@@ -8680,7 +8724,25 @@ def cases(before, after, output=None):
                         == checks(body, new, full=True),
                         "emitted shader disagrees with checks",
                     )
-                if kind == "changed" and "s_wait_bvhcnt 0x0" in a and "s_wait_bvhcnt 0x0" not in b:
+                if wait_shader:
+                    kind = "zero_wait"
+                    require(
+                        not target_override and re.fullmatch(
+                            r"; RUN: llc -global-isel=[01] -mtriple=amdgpu12\.00"
+                            r"(?: -mattr=-bvh-ray-tracing-insts)? < %s", runs[line][0].strip()
+                        ),
+                        "unsupported wait target",
+                    )
+                    ops = contiguous_checks(body, new, fn)
+                    proof = zero_wait(ir, ops, fn)
+                    if output:
+                        target = ASSEMBLY_TARGETS["amdgpu12.00"]
+                        require(
+                            function_output(output(line, head_only=True)[-1], fn, target, full=True) == ops,
+                            "emitted wait disagrees with checks",
+                        )
+                    result = ir[1:-2], ops, "zero wait readiness", proof
+                elif kind == "changed" and "s_wait_bvhcnt 0x0" in a and "s_wait_bvhcnt 0x0" not in b:
                     kind = "bvh_wait"
                     require(not target_override, "function overrides BVH subtarget")
                     result = bvh_removal(runs[line][0], fn, old[fn], base, body, new)
@@ -12436,6 +12498,10 @@ def render_comment(template, base, head, totals, revision):
             "GFX950 loop alignment",
             "We checked the padding policy for an eight-byte loop header at every word offset, assuming standard .p2align semantics. This excludes final object layout and loop arithmetic.",
         ),
+        "zero_wait": (
+            "GFX1200 zero waits",
+            "We checked the zero wait instructions, including combined load or store and DS waits. Lean proves readiness exactly when the requested counters are zero for a valid counter snapshot. This excludes timing and instruction legality.",
+        ),
         "bvh_wait": (
             "GFX1310 BVH wait removal",
             "We checked that only a zero BVH wait was removed. Lean proves it is already satisfied for valid counters with no outstanding BVH operations. This assumes GFX1310 has no BVH producers and excludes instruction legality.",
@@ -12766,9 +12832,9 @@ def main():
             after = fetch(head, path)
             extract = mir_cases if path.endswith(".mir") else cases
 
-            def read_output(line, *, base_line=None):
+            def read_output(line, *, base_line=None, head_only=False):
                 run = after.splitlines()[line - 1]
-                head_only = (
+                head_only = head_only or (
                     not before
                     or run.removeprefix("# RUN: ") in ORDERED_RUNS
                     or (

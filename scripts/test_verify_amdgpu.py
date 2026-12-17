@@ -3223,6 +3223,52 @@ entry:
             (row,) = verifier.cases(old, new, lambda line: [checked_assembly(asm)] * 2)
             self.assertIsNone(row[3])
 
+    def test_zero_wait(self):
+        run = "; RUN: llc -global-isel=1 -mtriple=amdgpu12.00 < %s | FileCheck %s\n"
+        added = run.replace("< %s", "-mattr=-bvh-ray-tracing-insts < %s")
+        body = """define amdgpu_ps void @f() {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_wait_loadcnt_dscnt 0x0
+; CHECK-NEXT: s_endpgm
+  call void @llvm.amdgcn.s.wait.loadcnt(i16 0)
+  call void @llvm.amdgcn.s.wait.dscnt(i16 0)
+  ret void
+}"""
+        target = verifier.ASSEMBLY_TARGETS["amdgpu12.00"]
+
+        def extract(text, asm):
+            def output(line, *, head_only):
+                self.assertTrue(head_only)
+                self.assertEqual(line, 2)
+                return [asm]
+
+            (row,) = verifier.cases(run + text, run + added + text, output)
+            return row[3]
+
+        single = body.replace("loadcnt_dscnt", "bvhcnt").replace("loadcnt", "bvhcnt")
+        single = single.replace("  call void @llvm.amdgcn.s.wait.dscnt(i16 0)\n", "")
+        proofs = []
+        for text in (body, body.replace("loadcnt", "storecnt"), single):
+            asm = checked_assembly(text, target)
+            proofs.append(extract(text, asm)[-1])
+            for bad in (asm.replace("0x0", "0x1"), asm.replace("gfx1200", "gfx1310")):
+                self.assertIsNone(extract(text, bad))
+        self.assertEqual(proofs, [
+            ("zero_wait", ("vmcnt", "dscnt")),
+            ("zero_wait", ("vscnt", "dscnt")),
+            ("zero_wait", ("bvhcnt",)),
+        ])
+        self.check_proofs(proofs, [])
+        for bad in (
+            body.replace("i16 0", "i16 1"),
+            body.replace("loadcnt_dscnt", "loadcnt"),
+            body.replace("loadcnt_dscnt", "storecnt_dscnt"),
+            body.replace("CHECK-NEXT: s_wait", "CHECK: s_wait"),
+            body.replace("ret void", "call void @other()\n  ret void"),
+        ):
+            self.assertIsNone(extract(bad, checked_assembly(bad, target)))
+
     def test_bvh_wait(self):
         old = """; RUN: llc -mtriple=amdgpu13.10 < %s | FileCheck %s
 define i32 @f(i32 %x) {

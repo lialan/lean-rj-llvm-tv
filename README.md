@@ -556,6 +556,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   completion before the store reads the result tuple. Supplied assembly
   must match both revisions. This excludes address calculation, hardware
   cache behavior and memory ordering.
+* `zero_wait` checks GFX1200 pixel shader waits with zero thresholds,
+  including paired load or store and DS waits. For a valid counter snapshot,
+  Lean proves readiness exactly when the requested counters are zero.
+  This assumes the opcode-to-counter mapping and excludes hardware timing.
 * `bvh_wait` requires deletion of exactly one zero BVHCNT wait on
   GFX1310 with all other checked instructions unchanged, including delays.
   Lean proves the wait is satisfied for any valid counter state with
