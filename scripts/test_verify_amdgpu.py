@@ -4204,12 +4204,35 @@ can reassign: %43 from $vgpr1 to $vgpr2
         def scales(text, mode):
             return verifier.wmma_scales(text, "f", mode)[1]
 
-        self.assertEqual(scales(asm, None), (255,))
-        self.assertEqual(scales(log, True), (0,))
+        call = (
+            "  %v = tail call <8 x float> @llvm.amdgcn.wmma.scale.f32.16x16x128."
+            "f8f6f4.v8f32.v16i32.v16i32(i32 0, <16 x i32> %a, i32 0, <16 x i32> %b, "
+            "i16 0, <8 x float> zeroinitializer, i32 0, i32 0, i32 %.x, i32 0, i32 0, "
+            "i32 0, i1 false, i1 false)"
+        )
+        other = call.replace("%v =", "%w =").replace("%.x", "0").replace(
+            "0, i1 false", "2139062143, i1 false"
+        )
+        forms = verifier.wmma_scale_forms(call + "\n" + other)
+        self.assertEqual(forms, ((True, False), (False, True)))
+        with self.assertRaisesRegex(ValueError, "unsupported WMMA"):
+            verifier.wmma_scale_forms(call.replace("%.x", "undef"))
+        left, right = scales(asm, None), scales(log, True)
+        self.assertEqual(left, ((255, None),))
+        self.assertEqual(right, ((None, 0),))
+
+        def proof(ops):
+            return "wmma_scale", forms, left + right, ops
+
         self.check_proofs(
-            [("wmma_scale", (255,), (0,))],
-            [("wmma_scale", scales(asm.replace("v255", "v256"), None), (0,)),
-             ("wmma_scale", (0,), scales(log.replace("killed $vgpr0", "killed $vgpr300"), True))],
+            [proof(right + left)],
+            [
+                proof(scales(asm.replace("v255", "v256"), None) + right),
+                proof(left + scales(log.replace("killed $vgpr0", "killed $vgpr300"), True)),
+                proof(left + ((None, None),)),
+                proof(left + left),
+                proof(((255, 0), (None, None))),
+            ],
         )
         for text, mode in [
             (asm.replace("ScratchSize: 0", "ScratchSize: 4"), None),

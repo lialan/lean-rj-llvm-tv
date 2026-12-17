@@ -526,8 +526,11 @@ The `kind` column identifies the property proved. Each check has a limited scope
 * `wmma_scale` needs both revisions' llc output for the ordinary GFX1250
   run and all three assertions-enabled register allocation runs (including
   stderr). Lean validates physical scale VGPRs with the gfx1250 decoder
-  predicate, which restricts them to v0–v255. The
-  extractor checks the reported zero scratch size and occupancy of one in
+  predicate, which restricts them to v0–v255. For both revisions Lean
+  compares the multiset of scale operand pairs against the IR, distinguishing
+  immediate zero from a VGPR in each slot. This allows scheduling changes
+  and does not establish the values in those registers or identify individual
+  calls. The extractor checks the reported zero scratch size and occupancy of one in
   assembly, and whether local reassignment candidates appear in the final
   three runs. It does not prove allocator decisions or hardware occupancy.
 * `mir_ordered` checks GFX1250 DS and global load dependencies assuming

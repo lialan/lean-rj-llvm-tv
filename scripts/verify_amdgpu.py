@@ -5480,10 +5480,22 @@ theorem {name} :
 #print axioms {name}
 """
     if pair[0] == "wmma_scale":
-        _, old, new = pair
+        _, forms, old, new = pair
+
+        def operand(reg):
+            return "none" if reg is None else f"some {reg}"
+
+        def scales(ops):
+            return "[" + ", ".join(f"({operand(a)}, {operand(b)})" for a, b in ops) + "]"
+
         return f"""
 theorem {name} :
-    ({list(old)} ++ {list(new)}).all RjIsa.Encoding.scaleVgpr = true := by decide
+    (let expected := {str(list(forms)).lower()}
+     let valid := fun (ops : List (Option Nat × Option Nat)) =>
+       (ops.map fun (a, b) => (a.isSome, b.isSome)).Perm expected ∧
+       (ops.all fun (a, b) =>
+         a.all RjIsa.Encoding.scaleVgpr && b.all RjIsa.Encoding.scaleVgpr) = true
+     valid {scales(old)} ∧ valid {scales(new)}) := by decide
 #print axioms {name}
 """
     if pair[0] == "lo256":
@@ -7217,13 +7229,34 @@ def wmma_scales(text, fn, mode):
             r"> .* = V_WMMA_SCALE_F32_16X16X128_F8F6F4_f8_f8_w32_threeaddr "
             rf"[^,]+, [^,]+, 8, 0, {scale}, {scale}(?:, 0){{10}}, implicit \$exec"
         )
-    regs = []
+    scales = []
     for line in lines:
         match = re.fullmatch(pattern, line)
         require(match, "unexpected WMMA scale operands")
-        regs.extend(int(x) for x in match.groups() if x is not None)
-    require(regs, "no physical WMMA scales")
-    return lines, tuple(regs)
+        scales.append(tuple(int(x) if x is not None else None for x in match.groups()))
+    require(any(x is not None for pair in scales for x in pair), "no physical WMMA scales")
+    return lines, tuple(scales)
+
+
+def wmma_scale_forms(ir):
+    # Scheduling can reorder calls. Keep the two scale positions together
+    # so that the proof can compare the multiset of operand pairs.
+    call = "call <8 x float> @llvm.amdgcn.wmma.scale.f32.16x16x128."
+    # The test uses 0x7f7f7f7f as its only nonzero scale literal.
+    scale = r"i32 (0|%[\w.]+|2139062143)"
+    pattern = (
+        r"  %[\w.]+ = tail " + re.escape(call)
+        + r"f8f6f4\.v8f32\.v16i32\.v16i32\(i32 0, <16 x i32> [^,]+, "
+        r"i32 0, <16 x i32> [^,]+, i16 0, <8 x float> zeroinitializer, "
+        rf"i32 0, i32 0, {scale}, i32 0, i32 0, {scale}, i1 false, i1 false\)"
+    )
+    forms = []
+    for line in ir.splitlines():
+        if call in line:
+            match = re.fullmatch(pattern, line)
+            require(match, "unsupported WMMA scale call")
+            forms.append((match[1] != "0", match[2] != "0"))
+    return tuple(forms)
 
 
 def wmma_cases(before, after, output):
@@ -7241,11 +7274,11 @@ def wmma_cases(before, after, output):
             + "--check-prefix=" + check + " %}"
         )
     names = re.findall(r"^define amdgpu_kernel void @(\w+)\(", after, re.M)
-    count = after.count("call <8 x float> @llvm.amdgcn.wmma.scale.f32.16x16x128.")
+    forms = wmma_scale_forms(after)
     require(
         before.replace("-stress-regalloc=16 ", "-stress-regalloc=24 ") == after
         and after.splitlines()[:4] == runs and after.count("RUN:") == 4
-        and len(names) == after.count("define ") == 1 and count > 0
+        and len(names) == after.count("define ") == 1 and forms
         and re.findall(r"^; (?:CHECK|(?:NO-)?REASSIGN).*", after, re.M)
         == ["; REASSIGN: can reassign:", "; NO-REASSIGN: GREEDY REGISTER ALLOCATION",
             "; CHECK: ; ScratchSize: 0", "; CHECK: ; Occupancy: 1"],
@@ -7255,11 +7288,12 @@ def wmma_cases(before, after, output):
     for line, mode in enumerate([None, False, True, False], 1):
         try:
             (a, old), (b, new) = [wmma_scales(t, fn, mode) for t in output(line)]
-            require(len(a) == len(b) == count, "missing WMMA instructions")
+            require(len(a) == len(b) == len(forms), "missing WMMA instructions")
         except ValueError as e:
             yield fn, line, "wmma_scale", None, str(e)
         else:
-            yield fn, line, "wmma_scale", (a, b, "scale VGPRs", ("wmma_scale", old, new)), ""
+            proof = ("wmma_scale", forms, old, new)
+            yield fn, line, "wmma_scale", (a, b, "scale VGPRs", proof), ""
 
 
 def cases(before, after, output=None):
