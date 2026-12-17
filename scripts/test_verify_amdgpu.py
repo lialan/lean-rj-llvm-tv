@@ -1688,6 +1688,24 @@ define amdgpu_kernel void @f(i64 %a, i64 %b) {{
         )
         self.assertIsNone(compare(new.replace("v2, v0,", "v2, v1,")))
 
+    def test_scalar_product_dispatch(self):
+        def kernel(pair):
+            return f"""; RUN: llc -mtriple=amdgpu13.10 -mattr=-flat-for-global < %s | FileCheck %s
+define amdgpu_kernel void @f(i64 %a, i64 %b) {{
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_mul_u64 {pair}, s[0:1], s[2:3]
+; CHECK-NEXT: v_mov_b64_e32 v[0:1], {pair}
+; CHECK-NEXT: buffer_store_b64 v[0:1], off, s[8:11], null
+; CHECK-NEXT: s_endpgm
+  %m = mul i64 %a, %b
+  ret void
+}}"""
+
+        (row,) = verifier.cases(kernel("s[4:5]"), kernel("s[6:7]"))
+        self.assertEqual(row[2], "arithmetic_flow")
+        self.assertIsNotNone(row[3])
+
     def test_wide_arithmetic_inputs(self):
         def kernel(dst, high):
             wait = "; CHECK-NEXT: s_wait_xcnt 0x0\n" if dst == 4 else ""

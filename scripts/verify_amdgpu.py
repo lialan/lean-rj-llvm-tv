@@ -5952,6 +5952,8 @@ def cases(before, after, output=None):
                     and (
                         "-mtriple=amdgpu13.10 " in runs[line][0]
                         and any(" = mul i64 " in x for x in ir)
+                        and any(x.startswith("v_mul_lo_u32 ") for x in b)
+                        and any(x.startswith("global_load_b") for x in b)
                         and any(x.startswith("buffer_store_b") for x in b)
                         or any(x.startswith("global_store_b") for x in b)
                         and (
