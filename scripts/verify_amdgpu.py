@@ -5482,16 +5482,20 @@ theorem {name} :
     if pair[0] == "wmma_scale":
         _, forms, old, new = pair
 
-        def source(literal):
-            return "none" if literal is None else f"some {str(literal).lower()}"
+        def source(value):
+            literal, word = value
+            return f"({str(literal).lower()}, {word})"
+
+        def form(value):
+            return "none" if value is None else f"some {source(value)}"
 
         def operand(scale):
             if scale is None:
                 return "none"
-            reg, literal = scale
-            return f"some ({reg}, {str(literal).lower()})"
+            reg, value = scale
+            return f"some ({reg}, {source(value)})"
 
-        expected = ", ".join(f"({source(a)}, {source(b)})" for a, b in forms)
+        expected = ", ".join(f"({form(a)}, {form(b)})" for a, b in forms)
 
         def allocations(ops):
             return "[" + ", ".join(
@@ -5500,8 +5504,9 @@ theorem {name} :
 
         return f"""
 theorem {name} :
-    (let expected : List (Option Bool × Option Bool) := [{expected}]
-     let valid := fun (ops : List (Nat × Nat × Nat × Option (Nat × Bool) × Option (Nat × Bool))) =>
+    (let Scale := Bool × Nat
+     let expected : List (Option Scale × Option Scale) := [{expected}]
+     let valid := fun (ops : List (Nat × Nat × Nat × Option (Nat × Scale) × Option (Nat × Scale))) =>
        (ops.map fun (_, _, _, a, b) => (a.map Prod.snd, b.map Prod.snd)).Perm expected ∧
        (ops.all fun (d, x, y, a, b) =>
          let separate := fun (r n : Nat) => d + 8 ≤ r || r + n ≤ d
@@ -7213,8 +7218,8 @@ def tensor_cases(after, output):
 
 
 def wmma_writes(line, assembly, sources):
-    # Track the literal and low TR8 word only. Any other definition kills
-    # the corresponding scale, including a write to part of a tuple.
+    # (True, n) is a literal. (False, n) is the low TR8 word at LDS address n.
+    # Other writes kill the corresponding word, even in a larger tuple.
     if not assembly:
         dst, _, op = line.partition(" = ")
         require("implicit-def $vgpr" not in line, "implicit WMMA register write")
@@ -7224,8 +7229,13 @@ def wmma_writes(line, assembly, sources):
             src = [int(i) for i in re.findall(r"vgpr(\d+)", op)]
             require(len(regs) == len(src), "invalid WMMA register copy")
             return {d: sources.get(r) for d, r in zip(regs, src)}
-        literal = op == "V_MOV_B32_e32 2139062143, implicit $exec"
+        literal = re.fullmatch(r"V_MOV_B32_e32 (\d+), implicit \$exec", op)
         load = op.startswith("DS_LOAD_TR8_B64 ")
+        if load:
+            address = re.fullmatch(
+                r"DS_LOAD_TR8_B64 (?:killed )?renamable \$vgpr(\d+), 0, 0, implicit \$exec",
+                op.partition(" :: ")[0],
+            )
     else:
         code, _, args = line.partition(" ")
         if code.startswith(("s_load_", "s_wait_", "v_cmp_o_", "buffer_store_")) or code in {
@@ -7245,15 +7255,24 @@ def wmma_writes(line, assembly, sources):
             group = re.fullmatch(r"v\[(\d+):(\d+)\]", dst)
             require(group and int(group[1]) <= int(group[2]) < 512, "invalid WMMA destination")
             regs = list(range(int(group[1]), int(group[2]) + 1))
-        literal = code in {"v_dual_mov_b32", "v_mov_b32_e32"} and src == "0x7f7f7f7f"
+        literal = (
+            code in {"v_dual_mov_b32", "v_mov_b32_e32"}
+            and dst == f"v{regs[0]}"
+            and re.fullmatch(r"(0x[0-9a-f]+|0|[1-9]\d*)", src)
+        )
         load = code == "ds_load_tr8_b64"
+        if load:
+            address = re.fullmatch(r"v(\d+)", src)
     writes = dict.fromkeys(regs)
     if load:
         require(len(regs) == 2 and regs[1] == regs[0] + 1, "invalid WMMA TR8 load")
-        writes[regs[0]] = False
+        base = sources.get(int(address[1])) if address else None
+        require(base and base[0], "unknown WMMA TR8 address")
+        writes[regs[0]] = (False, base[1])
     elif literal:
-        require(len(regs) == 1, "invalid WMMA scale literal")
-        writes[regs[0]] = True
+        value = int(literal[1], 0)
+        require(len(regs) == 1 and value < 2**32, "invalid WMMA literal")
+        writes[regs[0]] = (True, value)
     return writes
 
 
@@ -7304,8 +7323,9 @@ def wmma_scales(text, fn, mode):
         if token is None:
             return None
         reg = int(token)
-        require(sources.get(reg) is not None, "unknown WMMA scale producer")
-        return reg, sources[reg]
+        value = sources.get(reg)
+        require(value and (not value[0] or value[1] == 0x7F7F7F7F), "unknown WMMA scale producer")
+        return reg, value
 
     lines, allocations, sources = [], [], {}
     pending = []
@@ -7379,20 +7399,22 @@ def wmma_scale_forms(ir):
         r"i32 0, <16 x i32> [^,]+, i16 0, <8 x float> zeroinitializer, "
         rf"i32 0, i32 0, {scale}, i32 0, i32 0, {scale}, i1 false, i1 false\)"
     )
-    # None denotes immediate zero. A register holds either the literal
-    # (true) or the low word of a TR8 load (false).
-    sources = {"0": None, "2139062143": True}
-    loads = set()
+    # None denotes an immediate zero, distinct from a load at address zero.
+    sources = {"0": None, "2139062143": (True, 0x7F7F7F7F)}
+    loads = {}
     forms = []
     for line in ir.splitlines():
         load = re.fullmatch(
-            r"  (%[\w.]+) = tail call <2 x i32> @llvm\.amdgcn\.ds\.load\.tr8\.b64\.v2i32\(.*\)", line
+            r"  (%[\w.]+) = tail call <2 x i32> @llvm\.amdgcn\.ds\.load\.tr8\.b64\.v2i32\("
+            r"ptr addrspace\(3\) (?:zeroinitializer|"
+            r"getelementptr \(i8, ptr addrspace\(3\) zeroinitializer, i32 (\d+)\))\)",
+            line,
         )
         if load:
-            loads.add(load[1])
+            loads[load[1]] = int(load[2] or 0)
         extract = re.fullmatch(r"  (%[\w.]+) = extractelement <2 x i32> (%[\w.]+), i64 0", line)
         if extract and extract[2] in loads:
-            sources[extract[1]] = False
+            sources[extract[1]] = (False, loads[extract[2]])
         if call in line:
             match = re.fullmatch(pattern, line)
             require(match, "unsupported WMMA scale call")
