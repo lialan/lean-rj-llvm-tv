@@ -750,7 +750,8 @@ The `kind` column identifies the property proved. Each check has a limited scope
   a nonempty field within the source width. Dynamic offsets carry an explicit
   bound. For out-of-range constant inputs, Lean checks the violated
   precondition, the expected offset modulo the source size and whether
-  the resulting field fits. These diagnostics stay `UNKNOWN` for equivalence.
+  the resulting field fits. A folded low-bit mask must match the unsigned
+  field width. These diagnostics stay `UNKNOWN` for equivalence.
   Target intrinsic count masks do not apply to generic MIR. With
   `--llc-output`, each post-legalizer combiner RUN needs matching head MIR,
   including for the out-of-range diagnostics.

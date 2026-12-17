@@ -9922,7 +9922,7 @@ def mir_field(src, dst, *, diagnose=False):
     reg, bits = ret[1], int(ret[3])
     require(reg.count("gpr") == bits // 32, "wrong register width")
 
-    def output(ops):
+    def output(ops, *, folded_mask=False):
         dynamic_width = None
         end = re.fullmatch(re.escape(reg) + rf" = COPY (%\d+)\([is]{bits}\)", ops[-1])
         require(end, "changed field destination")
@@ -9991,6 +9991,18 @@ def mir_field(src, dst, *, diagnose=False):
                         constant_bits[mask[2]] == bits and 0 <= k < 2**bits,
                         "bad field mask",
                     )
+                    if folded_mask:
+                        # A contiguous low mask encodes an unsigned field at
+                        # offset zero. This recovers only the folded bounds.
+                        require(
+                            x == "v0"
+                            and op == ops[-2]
+                            and m[1] == end[1]
+                            and k > 0
+                            and k == (1 << k.bit_length()) - 1,
+                            "unsupported folded field mask",
+                        )
+                        return "U", 0, k.bit_length()
                     value = f"({x} &&& {k}#{bits})"
             else:
                 raise ValueError(
@@ -10006,7 +10018,7 @@ def mir_field(src, dst, *, diagnose=False):
 
     if diagnose:
         op, offset, width = output(src)
-        new_op, folded, new_width = output(dst)
+        new_op, folded, new_width = output(dst, folded_mask=True)
         require(op == new_op and width == new_width, "changed field operation")
         return "field_domain", bits, offset, width, folded
     lhs, bound = output(src)

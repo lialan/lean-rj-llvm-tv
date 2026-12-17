@@ -2366,6 +2366,33 @@ body: |
             verifier.mir_field(field(src), field(dst), diagnose=True): f"case{i}"
             for i, (src, dst) in enumerate([(72, 8), (63, 63), (72, 9), (56, 56)], 1)
         }
+        for bits in (32, 64):
+            reg = "$vgpr0" if bits == 32 else "$vgpr0_vgpr1"
+            src = [
+                f"%0:_(i{bits}) = COPY {reg}",
+                f"%1:_(i32) = G_CONSTANT i32 {bits}",
+                "%2:_(i32) = G_CONSTANT i32 8",
+                f"%3:_(i{bits}) = G_UBFX %0, %1(i32), %2",
+                f"{reg} = COPY %3(i{bits})",
+            ]
+            dst = [
+                src[0],
+                f"%1:_(i{bits}) = G_CONSTANT i{bits} 255",
+                f"%3:_(i{bits}) = G_AND %0, %1",
+                src[-1],
+            ]
+            pair = verifier.mir_field(src, dst, diagnose=True)
+            self.assertEqual(pair, ("field_domain", bits, bits, 8, 0))
+            proofs[pair] = f"case{bits}"
+            with self.assertRaisesRegex(ValueError, "out of range"):
+                verifier.mir_field(src, dst)
+            for mask in (0, 127, 254):
+                bad = dst.copy()
+                bad[1] = bad[1].replace("255", str(mask))
+                with self.assertRaises(ValueError):
+                    verifier.mir_field(src, bad, diagnose=True)
+        with self.assertRaisesRegex(ValueError, "changed field"):
+            verifier.mir_field(field(64), dst, diagnose=True)
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.object(
@@ -2376,7 +2403,12 @@ body: |
         ):
             self.assertEqual(
                 verifier.verify(Path(tmp), proofs),
-                {"case1": "UNKNOWN", "case2": "UNKNOWN"},
+                {
+                    "case1": "UNKNOWN",
+                    "case2": "UNKNOWN",
+                    "case32": "UNKNOWN",
+                    "case64": "UNKNOWN",
+                },
             )
 
     def test_mir_field(self):
