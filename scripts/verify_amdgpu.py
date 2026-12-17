@@ -3351,13 +3351,42 @@ def check_pending_vgprs(line, pending):
             require(pending.isdisjoint(regs), "pending vector load")
 
 
+def check_kernel_results(ops):
+    # A partial wait retains the newest n outstanding results. Only count
+    # later loads of the same kind as ordered successors, one per tuple.
+    loads = {"global": [], "buffer": [], "tbuffer": []}
+    atomics = set()
+    for line in ops:
+        op = line.split()[0]
+        pending = atomics.copy()
+        for queue in loads.values():
+            for dst in queue:
+                pending.update(dst)
+        check_pending_vgprs(line, pending)
+        if wait := re.fullmatch(r"s_wait_loadcnt(?:_dscnt)? 0x([0-3])", line):
+            n = int(wait[1])
+            for queue in loads.values():
+                del queue[n:]
+            if n == 0:
+                atomics.clear()
+        elif op.startswith(("global_load_b", "buffer_load_", "tbuffer_load_")):
+            width = {"b64": 2, "b128": 4, "xyz": 3}.get(op.split("_")[-1], 1)
+            loads[op.split("_")[0]].insert(0, vector_result(line, width))
+        elif op.startswith(("buffer_atomic_", "global_atomic_")) and re.search(
+            r"\bth:TH_ATOMIC_(?:NT_)?RETURN\b", line
+        ):
+            # CMPSWAP takes a pair but returns the old value in its low word.
+            swap = op == "buffer_atomic_cmpswap_b32"
+            dst = vector_result(line, 2 if swap or op.endswith("64") else 1)
+            atomics.update(dst[:1] if swap else dst)
+
+
 def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
     # Compare the fallthrough path, including one visit to any retry loop.
     # Preserve the order of vector operations, EXEC updates and memory effects.
     # Only copies, fixed lane reads and invariant kernarg loads can move.
     shape, steps, loads = [], [], []
     written, pending, events = set(), set(), []
-    pending_vector = set()
 
     def fresh(key, count):
         return [slots.setdefault((key, j), 256 + len(slots)) for j in range(count)]
@@ -3372,6 +3401,7 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
             steps.append((tuple(reads), tuple(zip(dst, src))))
 
     require(ops[-1:] == ["s_endpgm"], "missing kernel exit")
+    check_kernel_results(ops)
     # Two adjacent broadcasts under the same EXEC commute at distinct VGPRs.
     ops = list(ops)
     order_minima(ops)
@@ -3422,16 +3452,6 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
         require(not re.search(r"[<>{]|\[\[", line), "unresolved kernel operand")
         form = re.sub(r"\bs(?:\d+\b|\[\d+:\d+\])", record, line)
         require(all(r < 106 for r in regs), "special scalar register")
-        check_pending_vgprs(line, pending_vector)
-        if line in ("s_wait_loadcnt 0x0", "s_wait_loadcnt_dscnt 0x0"):
-            pending_vector.clear()
-        elif op.startswith(("buffer_atomic_", "global_atomic_")) and re.search(
-            r"\bth:TH_ATOMIC_(?:NT_)?RETURN\b", line
-        ):
-            # CMPSWAP takes a pair but returns the old value in its low word.
-            swap = op == "buffer_atomic_cmpswap_b32"
-            dst = vector_result(line, 2 if swap or op.endswith("64") else 1)
-            pending_vector.update(dst[:1] if swap else dst)
         if setup:
             # Before the first EXEC write only broadcasts can set v1:v3.
             # Capture each source at issue, including both halves of VOPD.

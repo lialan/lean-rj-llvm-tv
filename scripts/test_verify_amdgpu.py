@@ -2639,6 +2639,7 @@ define amdgpu_kernel void @f(<4 x i32> %src, i32 %off) {{
         store = "store i32 %x, ptr addrspace(7) %b, !amdgpu.cfs !{i32 3}"
         ops = [
             "buffer_load_b32 v0, v0, s[8:11], null offen cfs:CFS_128B",
+            "s_wait_loadcnt 0x0",
             "buffer_store_b32 v0, v1, s[12:15], null offen cfs:CFS_32B",
             "s_endpgm",
         ]
@@ -2736,6 +2737,30 @@ define amdgpu_kernel void @f(i64 %a, i64 %b) {{
         ops.insert(1, "s_wait_xcnt 0x0")
         with self.assertRaisesRegex(ValueError, "different kernel operations"):
             verifier.kernel_dataflow(ops, [x.replace("v0.h", "v0.l") for x in ops])
+
+    def test_kernel_load_readiness(self):
+        first = "global_load_b128 v[0:3], v8, s[2:3]"
+        last = "global_load_b128 v[4:7], v8, s[2:3] offset:16"
+        buf = "buffer_load_b64 v[4:5], off, s[0:3], null"
+        xyz = "tbuffer_load_format_xyz v[4:6], v8, s[0:3], s7 format:78 offen"
+        partial = "s_wait_loadcnt 0x1"
+        read = "v_mov_b16_e32 v3.h, s9"
+        early = "v_dual_mov_b32 v8, s4 :: v_dual_mov_b32 v5, s5"
+        for ops in (
+            [first, last, partial, early],
+            [first, buf, partial, read],
+            [first, partial, read],
+            [first, "s_wait_xcnt 0x0", read],
+            [first, first],
+            [buf, early],
+            [xyz, "v_readfirstlane_b32 s2, v6"],
+        ):
+            with self.assertRaisesRegex(ValueError, "pending vector load"):
+                verifier.kernel_trace([*ops, "s_endpgm"], {})
+        for wait in ("s_wait_loadcnt 0x0", "s_wait_loadcnt_dscnt 0x0"):
+            verifier.kernel_trace([first, last, partial, read, wait, early, "s_endpgm"], {})
+        with self.assertRaisesRegex(ValueError, "invalid vector load"):
+            verifier.kernel_trace([first.replace("0:3", "0:2"), "s_endpgm"], {})
 
     def test_vector_load_readiness(self):
         load = "global_load_b64 v[2:3], v2, s[0:1]"

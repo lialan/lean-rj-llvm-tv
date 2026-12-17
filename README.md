@@ -404,6 +404,12 @@ For `async_loop`, the check covers exit after one
 iteration and after one taken backedge, carrying pending addresses into
 the second iteration. The extractor supplies the events and counter classes.
 
+For kernel dataflow checks, the extractor rejects reads and overwrites of
+pending global, buffer and typed buffer load results on the fallthrough
+path. A partial LOADCNT wait retains the newest requested number of
+tuples in each class, assuming in-order completion within that class.
+Async transfers to LDS do not advance these queues.
+
 The `kind` column identifies the property proved. Each check has a limited scope.
 
 * `abi_roundtrip` isolates each GFX900 function's private segment size and
