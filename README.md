@@ -410,8 +410,9 @@ The `kind` column identifies the property proved. Each check has a limited scope
   mixed-use XOR store. For a full multicast mask, it checks that
   workgroup 15 receives mask zero and the others receive 0x7fff, given the
   four-bit workgroup ID from IB_STS2. Other masks must remain unchanged.
-  It assumes the HSA argument layout, completed loads and the same VMEM
-  result in the first and current active lanes. It does not establish
+  It requires zero KMCNT and LOADCNT waits before using or overwriting
+  pending load results. It assumes the HSA argument layout and the same
+  VMEM result in the first and current active lanes. It does not establish
   uniformity, multicast delivery, memory ordering or store visibility.
 * `av_load` checks GFX1250 and GFX1310 scalar address pairs and four words
   broadcast after a global 128-bit load. GFX1250 must wait for XCNT before

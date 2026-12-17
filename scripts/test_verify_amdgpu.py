@@ -1874,12 +1874,14 @@ body: |
             "s_load_b96 s[12:14], s[4:5], 0x10 nv",
             "s_load_b128 s[16:19], s[4:5], 0x20 nv",
             "s_load_b512 s[32:47], s[4:5], 0x40 nv",
+            "s_wait_kmcnt 0x0",
             "s_mov_b32 s0, 0x3ff",
             "v_dual_mov_b32 v1, 0 :: v_dual_bitop2_b32 v8, s0, v0 bitop3:0x40",
         ]
         copy = start + [
             "global_store_b32 v8, v8, s[12:13] scale_offset",
             "global_load_b32 v2, v1, s[8:9]",
+            "s_wait_loadcnt 0x0",
             "v_readfirstlane_b32 s0, v2",
             "s_add_co_i32 s26, s0, s14",
             "s_getreg_b32 s24, hwreg(HW_REG_IB_STS2, 21, 4)",
@@ -1898,6 +1900,7 @@ body: |
             "s_mov_b32 s31, s39",
             "tensor_load_to_lds s[16:19], s[24:31], s[40:43], s[44:47]",
             "global_load_b32 v2, v1, s[10:11]",
+            "s_wait_loadcnt 0x0",
             "v_readfirstlane_b32 s0, v2",
             "s_add_co_i32 s18, s0, s14",
             "tensor_store_from_lds s[16:19], s[32:39]",
@@ -1906,6 +1909,7 @@ body: |
         mixed = start + [
             "global_store_b32 v8, v8, s[10:11] scale_offset",
             "global_load_b32 v2, v1, s[8:9]",
+            "s_wait_loadcnt 0x0",
             "v_add_nc_u32_e32 v7, s12, v2",
             "v_mov_b64_e32 v[3:4], s[16:17]",
             "v_readfirstlane_b32 s0, v3",
@@ -1944,6 +1948,10 @@ body: |
             ],
         )
         for old, new in (
+            ("s_wait_kmcnt 0x0", "s_wait_kmcnt 0x1"),
+            ("s_wait_loadcnt 0x0", "s_wait_kmcnt 0x0"),
+            ("s_wait_loadcnt 0x0", "v_mov_b32_e32 v2, s14\ns_wait_loadcnt 0x0"),
+            ("s_wait_kmcnt 0x0", "s_mov_b32 s4, 0xff\ns_wait_kmcnt 0x0"),
             ("s[10:11]", "s[8:9]"),
             ("s[32:39]", "s[32:35]"),
             ("IB_STS2, 21", "IB_STS2, 20"),

@@ -6575,11 +6575,19 @@ def tensor_words(ops, mixed):
     saw_xor = False
     inc = 4 if mixed else 6
     args_live = True
+    pending = {"s": set(), "v": set()}
     condition = None
 
     def get(r):
         require(r in regs, "untracked descriptor input")
+        require(r not in pending[r[0]], "tensor load used before wait")
         return regs[r]
+
+    def check_write(words):
+        require(
+            pending[words[0][0]].isdisjoint(words),
+            "tensor load overwritten before wait",
+        )
 
     def scalar(token):
         if re.fullmatch(r"0x[0-9a-f]{1,8}|1[0-5]", token):
@@ -6590,6 +6598,12 @@ def tensor_words(ops, mixed):
     for line in ops[:-1]:
         op, _, rest = line.partition(" ")
         dst, *src = rest.split(", ")
+        if line == "s_wait_kmcnt 0x0":
+            pending["s"].clear()
+            continue
+        if line == "s_wait_loadcnt 0x0":
+            pending["v"].clear()
+            continue
         if op in (
             "s_clause",
             "s_delay_alu",
@@ -6653,6 +6667,8 @@ def tensor_words(ops, mixed):
                 and not uses,
                 "unexpected mixed use",
             )
+            require(re.fullmatch(r"v\d+", dst), "unexpected XOR destination")
+            check_write([dst])
             saw_xor = True
             regs[dst] = f"({get(src[0])} ^^^ ({get(src[1])} &&& 0x3ff#32))"
             continue
@@ -6662,6 +6678,7 @@ def tensor_words(ops, mixed):
                 line,
             )
             require(dual and dual[1] != dual[2], "unsupported dual operation")
+            check_write([dual[1], dual[2]])
             # The dual instructions read the old packed work-item ID together.
             index = f"({get('v0')} &&& {get(dual[3])})"
             regs[dual[1]] = "0"
@@ -6673,6 +6690,7 @@ def tensor_words(ops, mixed):
             == ("v" if op.startswith(("v_mov", "v_add", "global_load")) else "s"),
             "unexpected register class",
         )
+        check_write(words)
         if op == "s_getreg_b32":
             require(
                 rest == f"{dst}, hwreg(HW_REG_IB_STS2, 21, 4)",
@@ -6707,6 +6725,7 @@ def tensor_words(ops, mixed):
             require(offset % 4 == 0, "unaligned kernarg")
             for i, r in enumerate(words):
                 regs[r] = f"arg {offset // 4 + i}"
+            pending["s"].update(words)
         elif op == "global_load_b32":
             require(
                 len(src) == 2
@@ -6716,6 +6735,7 @@ def tensor_words(ops, mixed):
                 "unexpected VMEM address",
             )
             regs[dst] = f"vm {loads} lane"
+            pending["v"].add(dst)
             loads += 1
         elif op == "v_readfirstlane_b32":
             require(len(src) == 1 and src[0].startswith("v"), "unexpected lane read")
@@ -6741,7 +6761,9 @@ def tensor_words(ops, mixed):
             )
             for r in words:
                 regs.pop(r, None)
-        args_live &= not {"s4", "s5"}.intersection(words)
+        if {"s4", "s5"}.intersection(words):
+            require(not pending["s"], "kernarg pointer overwritten before wait")
+            args_live = False
     require(
         loads == uses == (1 if mixed else 2)
         and reads == (4 if mixed else 2)
