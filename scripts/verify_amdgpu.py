@@ -5204,7 +5204,8 @@ theorem {name} (id first lo hi baseLo baseHi tid : BitVec 32) (uniform : first =
     if pair[0] == "uniform_words":
         return f"""
 theorem {name} (arg : Nat → BitVec 32) (vm : Nat → Nat → BitVec 32)
-    (_flatId : BitVec 4) (first lane : Nat) (uniform : ∀ i, vm i first = vm i lane) :
+    (packedId : Nat → BitVec 32) (_flatId : BitVec 4)
+    (first lane : Nat) (uniform : ∀ i, vm i first = vm i lane) :
     [{", ".join(pair[1])}] = [{", ".join(pair[2])}] := by
   simp only [uniform, BitVec.add_comm]
 #print axioms {name}
@@ -6567,9 +6568,10 @@ def uniform_buffer(ir, ops, fn):
 
 def tensor_words(ops, mixed):
     # A vector expression is evaluated at the current lane or the first one.
-    regs = {}
+    regs = {"v0": "packedId lane"}
+    tid = "(packedId lane &&& 0x3ff#32)"
     observed, expected = [], []
-    reads = loads = uses = 0
+    reads = loads = uses = stores = 0
     saw_xor = False
     inc = 4 if mixed else 6
     args_live = True
@@ -6594,8 +6596,21 @@ def tensor_words(ops, mixed):
             "s_setreg_imm32_b32",
             "v_nop",
             "global_prefetch_b8",
-            "global_store_b32",
         ) or re.fullmatch(r"s_wait_(?:load|km|tensor)cnt", op):
+            continue
+        if op == "global_store_b32":
+            require(
+                len(src) == 2
+                and src[1].endswith(" scale_offset")
+                and ((stores == loads == 0) or (mixed and stores == uses == 1)),
+                "unexpected tensor output store",
+            )
+            base = register_words(src[1].removesuffix(" scale_offset"))
+            require(len(base) == 2 and base[0].startswith("s"), "wrong output base")
+            value = f"((vm 0 lane + arg {inc}) ^^^ {tid})" if stores else tid
+            expected.extend([f"arg {inc - 2}", f"arg {inc - 1}", tid, value])
+            observed.extend(map(get, [*base, dst, src[0]]))
+            stores += 1
             continue
         if op in ("tensor_load_to_lds", "tensor_store_from_lds"):
             load = op == "tensor_load_to_lds"
@@ -6639,18 +6654,18 @@ def tensor_words(ops, mixed):
                 "unexpected mixed use",
             )
             saw_xor = True
-            expected.append(f"(vm 0 lane + arg {inc})")
-            observed.append(get(src[0]))
-            regs.pop(dst, None)
+            regs[dst] = f"({get(src[0])} ^^^ ({get(src[1])} &&& 0x3ff#32))"
             continue
         if op == "v_dual_mov_b32":
             dual = re.fullmatch(
-                r"v_dual_mov_b32 (v\d+), 0 :: v_dual_bitop2_b32 (v\d+), s\d+, v0 bitop3:0x40",
+                r"v_dual_mov_b32 (v\d+), 0 :: v_dual_bitop2_b32 (v\d+), (s\d+), v0 bitop3:0x40",
                 line,
             )
             require(dual and dual[1] != dual[2], "unsupported dual operation")
+            # The dual instructions read the old packed work-item ID together.
+            index = f"({get('v0')} &&& {get(dual[3])})"
             regs[dual[1]] = "0"
-            regs.pop(dual[2], None)
+            regs[dual[2]] = index
             continue
         words = register_words(dst)
         require(
@@ -6730,7 +6745,8 @@ def tensor_words(ops, mixed):
     require(
         loads == uses == (1 if mixed else 2)
         and reads == (4 if mixed else 2)
-        and saw_xor == mixed,
+        and saw_xor == mixed
+        and stores == (2 if mixed else 1),
         "wrong number of lane reads or tensor uses",
     )
     return "uniform_words", tuple(expected), tuple(observed)
@@ -6755,9 +6771,17 @@ def tensor_cases(after, output):
                 args += ", <4 x i32> %d2, <4 x i32> %d3"
             require(
                 ir[0] == f"define amdgpu_kernel void @{fn}({args}) {{"
-                and block.count(" = insertelement ") == (1 if mixed else 2)
+                and len(ir) == (12 if mixed else 14)
+                and ir[1:4]
+                == [
+                    "%tid = call i32 @llvm.amdgcn.workitem.id.x()",
+                    "%dst = getelementptr i32, ptr addrspace(1) %out, i32 %tid",
+                    "store i32 %tid, ptr addrspace(1) %dst",
+                ]
+                and ir[-2:] == ["ret void", "}"]
                 and block.count(" = load i32,") == (1 if mixed else 2)
-                and block.count("call void @llvm.amdgcn.tensor.") == (1 if mixed else 2),
+                and block.count("call void @llvm.amdgcn.tensor.")
+                == (1 if mixed else 2),
                 "unexpected tensor arguments",
             )
             for i, ptr in enumerate(["p"] if mixed else ["p", "q"]):
@@ -6784,7 +6808,16 @@ def tensor_cases(after, output):
                     re.M,
                 )
                 require(
-                    seq and (not mixed or f" = xor i32 {seq[2]}, %tid" in block),
+                    seq
+                    and seq[0].splitlines()[0].strip() == ir[4 + 4 * i]
+                    and (
+                        not mixed
+                        or ir[-4:-2]
+                        == [
+                            f"%x = xor i32 {seq[2]}, %tid",
+                            "store i32 %x, ptr addrspace(1) %dst",
+                        ]
+                    ),
                     "unsupported tensor insert",
                 )
             ops = kernel_output(text, fn, "amdgpu12.50-amd-amdhsa-unknown-gfx1250")
@@ -10301,7 +10334,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "tensor": (
             "tensor descriptor inserts",
-            "We checked tensor descriptor copies, inserts and any mixed-use XOR input assuming uniform VMEM results and the HSA argument layout. We checked the full multicast mask adjustment given the cluster workgroup ID. This excludes multicast delivery and memory effects.",
+            "We checked tensor descriptor copies, inserts and the output store operands including any mixed-use XOR assuming uniform VMEM results and the HSA argument layout. We checked the full multicast mask adjustment given the cluster workgroup ID. This excludes multicast delivery and memory effects.",
         ),
         "av_load": (
             "128-bit global load broadcasts",

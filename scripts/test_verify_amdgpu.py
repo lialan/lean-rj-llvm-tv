@@ -1874,10 +1874,12 @@ body: |
             "s_load_b96 s[12:14], s[4:5], 0x10 nv",
             "s_load_b128 s[16:19], s[4:5], 0x20 nv",
             "s_load_b512 s[32:47], s[4:5], 0x40 nv",
-            "v_dual_mov_b32 v1, 0 :: v_dual_bitop2_b32 v0, s0, v0 bitop3:0x40",
-            "global_load_b32 v2, v1, s[8:9]",
+            "s_mov_b32 s0, 0x3ff",
+            "v_dual_mov_b32 v1, 0 :: v_dual_bitop2_b32 v8, s0, v0 bitop3:0x40",
         ]
         copy = start + [
+            "global_store_b32 v8, v8, s[12:13] scale_offset",
+            "global_load_b32 v2, v1, s[8:9]",
             "v_readfirstlane_b32 s0, v2",
             "s_add_co_i32 s26, s0, s14",
             "s_getreg_b32 s24, hwreg(HW_REG_IB_STS2, 21, 4)",
@@ -1902,6 +1904,8 @@ body: |
             "s_endpgm",
         ]
         mixed = start + [
+            "global_store_b32 v8, v8, s[10:11] scale_offset",
+            "global_load_b32 v2, v1, s[8:9]",
             "v_add_nc_u32_e32 v7, s12, v2",
             "v_mov_b64_e32 v[3:4], s[16:17]",
             "v_readfirstlane_b32 s0, v3",
@@ -1911,13 +1915,19 @@ body: |
             "v_bitop3_b32 v0, v7, v0, 0x3ff bitop3:0x78",
             "v_readfirstlane_b32 s2, v7",
             "tensor_store_from_lds s[0:3], s[32:39]",
+            "global_store_b32 v8, v0, s[10:11] scale_offset",
             "s_endpgm",
         ]
         words = verifier.tensor_words
+        with self.assertRaises(ValueError):
+            words(mixed[:-2] + ["s_endpgm"], True)
+        with self.assertRaises(ValueError):
+            words([op.replace(" scale_offset", "") for op in mixed], True)
         self.check_proofs(
             [words(copy, False), words(mixed, True)],
             [
                 words([op.replace("s14", "s13") for op in copy], False),
+                words([op.replace("s0, v2", "s0, v0") for op in copy], False),
                 words([op.replace("s18,", "s17,") for op in copy], False),
                 words([op.replace("0xffff7fff", "0xffff3fff") for op in copy], False),
                 words([op.replace("s24, 15", "s24, 14") for op in copy], False),
@@ -1928,6 +1938,9 @@ body: |
                 words([op.replace("s[40:43]", "s[44:47]") for op in copy], False),
                 words([op.replace("s3, v5", "s3, v4") for op in mixed], True),
                 words([op.replace("v0, v7,", "v0, v2,") for op in mixed], True),
+                words([op.replace("v8, v0,", "v8, v7,") for op in mixed], True),
+                words([op.replace("s[10:11]", "s[8:9]") for op in mixed], True),
+                words([op.replace("s0, 0x3ff", "s0, 0xff") for op in copy], False),
             ],
         )
         for old, new in (
@@ -1935,7 +1948,6 @@ body: |
             ("s[32:39]", "s[32:35]"),
             ("IB_STS2, 21", "IB_STS2, 20"),
             ("s24, 15", "s24, 15\ns_and_b32 s25, s25, s32"),
-            ("s0, v2", "s0, v0"),
             ("s0, s14", "s0, s14\ns_mov_b32 exec_lo, 0"),
         ):
             with self.assertRaises(ValueError):
