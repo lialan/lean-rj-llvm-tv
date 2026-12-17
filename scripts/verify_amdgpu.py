@@ -545,7 +545,7 @@ def fetch(sha, path):
         return response.read().decode()
 
 
-def parse(text):
+def parse(text, *, dag_checks=None):
     runs, blocks = {}, {}
     for i, line in enumerate(text.splitlines(), 1):
         if not re.match(r"^\s*;\s*RUN:", line):
@@ -608,9 +608,13 @@ def parse(text):
             count == sum(len(re.findall(pattern, b, re.M)) for b in blocks.values()),
             "checks outside recognized functions",
         )
+        dag = re.compile(rf"^\s*;\s*{re.escape(prefix)}-DAG:", re.M)
+        if dag.search(text):
+            require(dag_checks is not None, "unsupported FileCheck directive")
+            dag_checks.update((fn, prefix) for fn, b in blocks.items() if dag.search(b))
         require(
             not re.search(
-                rf"^\s*;\s*{re.escape(prefix)}-(?:DAG|SAME|EMPTY|COUNT-\d+):",
+                rf"^\s*;\s*{re.escape(prefix)}-(?:SAME|EMPTY|COUNT-\d+):",
                 text,
                 re.M,
             ),
@@ -6295,8 +6299,9 @@ def cases(before, after, output=None):
         and not re.search(r"^; RUN: llc .*?prefix(?:es)?=.*ERR", after, re.M)
     ):
         before, after = [re.sub(negative, "", t, flags=re.M) for t in (before, after)]
-    runs, blocks = parse(after)
-    prev, old = parse(before) if before else (runs, {})
+    dag_checks = set()
+    runs, blocks = parse(after, dag_checks=dag_checks)
+    prev, old = parse(before, dag_checks=dag_checks) if before else (runs, {})
     # Preserve every original llc invocation. Match added RUN lines to
     # the IR instead of pairing unrelated architectures by line number.
     remaining = list(prev.values())
@@ -6310,6 +6315,7 @@ def cases(before, after, output=None):
         configs.append((line, new, base))
     split = split_isel(prev, runs) if remaining else False
     if split:
+        require(not dag_checks, "unordered selector split")
         ((_, original),) = remaining
         require(configs[0][1] != configs[1][1], "missing selector prefixes")
         for fn in old.keys() & blocks.keys():
@@ -6338,6 +6344,11 @@ def cases(before, after, output=None):
             yield fn, 0, kind, None, "no assembly checks"
         for line, new, base in configs:
             kind = "changed" if fn in old and base else "added"
+            # DAG checks do not establish instruction order. Do not drop
+            # them even if all the remaining checks happen to agree.
+            if any((fn, p) in dag_checks for p in new | (base or set())):
+                yield fn, line, kind, None, "unordered FileCheck DAG"
+                continue
             a, b = checks(old.get(fn, ""), base or set()), checks(body, new)
             if split and fn in old:
                 a = checks(old[fn], original)

@@ -32,6 +32,22 @@ class SliceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "RUN"):
             list(verifier.cases(before, before.replace("llc ", "llc -O0 ")))
 
+    def test_local_dag_checks(self):
+        first = fixture("v_mov_b32_e32 v0, v0")
+        second = first[first.index("define"):].replace("@f(", "@g(").replace("f:", "g:")
+        ordered = first + second
+        dag = ordered.replace("CHECK-NEXT:", "CHECK-DAG:", 1)
+        changed = first + second.replace("v0, v0", "v1, v0")
+        for a, b in [(dag, changed), (changed, dag)]:
+            blocked, other = verifier.cases(a, b)
+            self.assertEqual(blocked[0], "f")
+            self.assertIsNone(blocked[3])
+            self.assertIn("DAG", blocked[4])
+            self.assertEqual(other[0], "g")
+            self.assertNotIn("DAG", other[4])
+        with self.assertRaisesRegex(ValueError, "directive"):
+            verifier.parse(dag)
+
     def test_mismatched_label(self):
         with self.assertRaisesRegex(ValueError, "label"):
             verifier.parse(fixture("s_endpgm").replace("LABEL: f:", "LABEL: g:"))
