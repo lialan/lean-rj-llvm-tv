@@ -6160,7 +6160,7 @@ def vote_kill(fn, ir, ops, width, triple):
     return "wqm_kill", width
 
 
-def vote_phi_kill(fn, ir, ops):
+def vote_phi_kill(fn, ir, ops, triple):
     # The conversion result is shared where defined. The false edge from
     # if1 cannot change the phi. Only lanes with bit zero clear vote true.
     require(
@@ -6193,6 +6193,34 @@ def vote_phi_kill(fn, ir, ops):
             "s_endpgm", ".LBB0_7:",
         ],
         "unmatched phi mask or kill branch",
+    )
+    if ir[15:] == ["ret float 0.0", "}"]:
+        require(ops[18:-5] == ["v_mov_b32_e32 v0, 0", "s_branch .LBB0_7"], "unmatched kill return")
+        return ("wqm_phi_kill",)
+
+    # The true arm uses the original phi, not the quad vote. Its descriptor
+    # comes from poison, so only check lane selection and reconvergence.
+    wait = "s_waitcnt vmcnt(0)" + (" expcnt(0)" if triple == "amdgpu6.01" else "")
+    require(
+        ir[15:] == [
+            "%.test0 = fadd nsz arcp float %c, 1.0", "%.test1 = fptosi float %.test0 to i32",
+            "br i1 %.0, label %if2, label %endif2", "if2:",
+            "%.5 = getelementptr inbounds ptr addrspace(8), ptr addrspace(6) poison, i32 31, !amdgpu.uniform !0",
+            "%.6 = load ptr addrspace(8), ptr addrspace(6) %.5, align 16, !invariant.load !0",
+            "%.7 = call i32 @llvm.amdgcn.raw.ptr.buffer.atomic.swap.i32(i32 %.test1, ptr addrspace(8) %.6, i32 4, i32 0, i32 0)",
+            "%.8 = sitofp i32 %.7 to float", "br label %endif2", "endif2:",
+            "%.9 = phi float [ %.8, %if2 ], [ 0.0, %endif1 ]", "ret float %.9", "}",
+        ]
+        and ops[18:-5] == [
+            "v_mov_b32_e32 v0, 0", "s_and_saveexec_b64 s[0:1], s[2:3]",
+            "s_cbranch_execz .LBB0_5", "; %bb.4: ; %if2", "s_mov_b32 s3, 0",
+            "s_load_dwordx2 s[4:5], s[2:3], 0x0", "v_add_f32_e32 v0, 1.0, v2",
+            "v_cvt_i32_f32_e32 v0, v0", "s_waitcnt lgkmcnt(0)", "s_mov_b32 s6, s4",
+            "s_mov_b32 s7, s5", "buffer_atomic_swap v0, off, s[4:7], 0 offset:4 glc",
+            wait, "v_cvt_f32_i32_e32 v0, v0", ".LBB0_5: ; %endif2",
+            "s_or_b64 exec, exec, s[0:1]", "s_branch .LBB0_7",
+        ],
+        "unmatched post-kill branch or EXEC restore",
     )
     return ("wqm_phi_kill",)
 
@@ -6401,7 +6429,7 @@ def vote_cases(before, after, output):
                 ops = [x for x in checked[:-1] if x not in delays]
                 width = 64 if triple == "amdgpu8.02" else 32
                 if phi:
-                    pair = vote_phi_kill(fn, ir, ops)
+                    pair = vote_phi_kill(fn, ir, ops, triple)
                 elif ir[0] == f"define amdgpu_ps float @{fn}(i32 %a, i32 %b, i32 %x, float %y) #1 {{":
                     pair = vote_both(ir, ops, width, triple)
                 elif "call void @llvm.amdgcn.kill(i1 %w)" in ir:
@@ -6953,9 +6981,12 @@ theorem {name} (active odd : BitVec 64) :
     let input := (andB phi joined).1
     let dead := (andNot1B joined (wqm input).1).1
     let live := andNot1B active dead
+    let survivors := (andB joined live.1).1
+    let swap := andSaveexec phi survivors
     let expected := active &&& vote (active &&& ~~~odd)
     joined = active ∧ input = active &&& ~~~odd ∧
-      (live.2 = 0 ↔ expected = 0) ∧ (andB joined live.1).1 = expected := by
+      (live.2 = 0 ↔ expected = 0) ∧ survivors = expected ∧
+      swap.exec = expected &&& ~~~odd ∧ (orB swap.exec swap.d).1 = expected := by
   have h : 64 = 32 ∨ 64 = 64 := by decide
   have join : (active &&& odd) ||| active = active := by
     apply BitVec.eq_of_getLsbD_eq
@@ -6972,9 +7003,20 @@ theorem {name} (active odd : BitVec 64) :
     intro i hi
     simp [hi]
     grind
+  have selectMask (q : BitVec 64) :
+      (active &&& q) &&& ~~~(active &&& odd) = (active &&& q) &&& ~~~odd := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [hi]
+    grind
+  have restore (q : BitVec 64) : (q &&& ~~~odd) ||| q = q := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [hi]
+    grind
   simp only [andSaveexec, storeExec, activeMask_eq, xorB, orB, withScc,
     BitVec.xor_allOnes, ← BitVec.and_assoc, BitVec.and_self, join, andB, arg,
-    voteResult h, andNot1B, keep]
+    voteResult h, andNot1B, keep, selectMask, restore]
   simp [scc]
 #print axioms {name}
 """
@@ -14055,7 +14097,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "wqm_vote": (
             "active quad votes",
-            "We checked vote masks on active lanes against the head IR given the same comparison predicates. This includes conditional EXEC restoration and kill masks where present. It excludes exports, scheduling and floating-point arithmetic.",
+            "We checked vote masks on active lanes against the head IR given the same comparison predicates. This includes conditional EXEC restoration, kill masks and lane selection for the post-kill swap where present. It excludes memory behavior, exports, scheduling and floating-point arithmetic.",
         ),
         "ballot": (
             "ballot masks",

@@ -821,7 +821,18 @@ endif1:
 %.0 = phi i1 [ false, %if3 ], [ false, %if1 ], [ true, %entry ]
 %.4 = call i1 @llvm.amdgcn.wqm.vote(i1 %.0)
 call void @llvm.amdgcn.kill(i1 %.4)
-ret float 0.0
+%.test0 = fadd nsz arcp float %c, 1.0
+%.test1 = fptosi float %.test0 to i32
+br i1 %.0, label %if2, label %endif2
+if2:
+%.5 = getelementptr inbounds ptr addrspace(8), ptr addrspace(6) poison, i32 31, !amdgpu.uniform !0
+%.6 = load ptr addrspace(8), ptr addrspace(6) %.5, align 16, !invariant.load !0
+%.7 = call i32 @llvm.amdgcn.raw.ptr.buffer.atomic.swap.i32(i32 %.test1, ptr addrspace(8) %.6, i32 4, i32 0, i32 0)
+%.8 = sitofp i32 %.7 to float
+br label %endif2
+endif2:
+%.9 = phi float [ %.8, %if2 ], [ 0.0, %endif1 ]
+ret float %.9
 }"""
         ops = """v_cvt_i32_f32_e32 v0, v0
 s_mov_b64 s[0:1], exec
@@ -842,6 +853,21 @@ s_cbranch_scc0 .LBB0_6
 ; %bb.3: ; %endif1
 s_and_b64 exec, exec, s[0:1]
 v_mov_b32_e32 v0, 0
+s_and_saveexec_b64 s[0:1], s[2:3]
+s_cbranch_execz .LBB0_5
+; %bb.4: ; %if2
+s_mov_b32 s3, 0
+s_load_dwordx2 s[4:5], s[2:3], 0x0
+v_add_f32_e32 v0, 1.0, v2
+v_cvt_i32_f32_e32 v0, v0
+s_waitcnt lgkmcnt(0)
+s_mov_b32 s6, s4
+s_mov_b32 s7, s5
+buffer_atomic_swap v0, off, s[4:7], 0 offset:4 glc
+s_waitcnt vmcnt(0) expcnt(0)
+v_cvt_f32_i32_e32 v0, v0
+.LBB0_5: ; %endif2
+s_or_b64 exec, exec, s[0:1]
 s_branch .LBB0_7
 .LBB0_6:
 s_mov_b64 exec, 0
@@ -859,6 +885,14 @@ s_endpgm
         self.assertIsNone(row(ir.replace("true, %entry", "false, %entry"), ops))
         self.assertIsNone(row(ir, ops.replace("s[4:5], s[2:3], exec", "s[4:5], s[2:3], -1")))
         self.assertIsNone(row(ir, ops.replace("s_cbranch_scc0", "s_cbranch_scc1")))
+        short = ir.split("%.test0 =")[0] + "ret float 0.0\n}"
+        direct = ops[:ops.index("s_and_saveexec_b64 s[0:1]")] + ops[ops.index("s_branch .LBB0_7"):]
+        self.assertEqual(row(short, direct)[-1], row(ir, ops)[-1])
+        self.assertIsNone(row(short, ops))
+        self.assertIsNone(row(ir.replace("br i1 %.0,", "br i1 %.4,"), ops))
+        self.assertIsNone(row(ir, ops.replace("s[0:1], s[2:3]", "s[0:1], s[4:5]")))
+        self.assertIsNone(row(ir, ops.replace("execz .LBB0_5", "execz .LBB0_7")))
+        self.assertIsNone(row(ir, ops.replace("exec, exec, s[0:1]", "exec, exec, s[2:3]")))
         self.check_proofs([row(ir, ops)[-1]], [])
 
     def test_wqm_vote_kill(self):

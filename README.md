@@ -774,8 +774,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   For conditional votes it checks the participating lanes in each arm and the restored EXEC.
   For `kill` it checks surviving lanes and the SCC branch on an empty wave.
   For a vote on a merged predicate it checks the phi mask after reconvergence
-  given the same defined conversion result. Subsequent memory operations
-  and exports are outside the proof.
+  given the same defined conversion result. It also checks which survivors
+  enter the atomic swap branch and the EXEC mask at the epilogue. The test
+  uses a poison pointer. Address validity, memory effects and exports are
+  outside the proof.
   With `--llc-output`, supply the head assembly for each RUN.
   Scheduling and floating-point arithmetic are outside the proof.
 * `ballot` checks the Wave32 mask at a zero branch given shared comparison predicates.
