@@ -2062,6 +2062,49 @@ define amdgpu_kernel void @f(ptr addrspace(1) %out) {
         with self.assertRaisesRegex(ValueError, "Attributor"):
             list(verifier.cases(old, new.replace("id.z", "id.y")))
 
+    def test_division_paths(self):
+        def kernel(lo):
+            pair = f"s[{lo}:{lo + 1}]"
+            return [
+                "s_clause 0x1",
+                "s_load_b128 s[0:3], s[4:5], 0x24 nv",
+                "s_load_b64 s[6:7], s[4:5], 0x34 nv",
+                "s_wait_kmcnt 0x0",
+                f"s_or_b64 {pair}, s[2:3], s[6:7]",
+                f"s_cmp_lg_u32 s{lo + 1}, 0",
+                f"s_mov_b32 s{lo + 1}, 0",
+                "s_cbranch_scc0 .LBB0_2",
+                f"s_fmac_f32 s{lo}, s2, 0xcf800000",
+                "s_cvt_u32_f32 s10, s6",
+                f"s_mov_b32 s{lo + 1}, s10",
+                "s_branch .LBB0_3",
+                ".LBB0_2:",
+                f"s_add_co_i32 s{lo}, s2, s6",
+                ".LBB0_3:",
+                f"v_mov_b64_e32 v[0:1], {pair}",
+                "v_mov_b32_e32 v2, 0",
+                "global_store_b64 v2, v[0:1], s[0:1]",
+                "s_endpgm",
+            ]
+
+        old, new = kernel(4), kernel(8)
+        new[8], new[9] = new[9], new[8]
+        self.check_proofs([verifier.division_dataflow(old, new)[-1]], [])
+        for i, src, dst in [
+            (2, "s[4:5]", "s[0:1]"),
+            (5, "s9", "s5"),
+            (7, "_2", "_3"),
+            (8, "s10", "s8"),
+            (9, "s8", "s4"),
+            (10, "s9", "s5"),
+            (13, "s8", "s4"),
+            (15, "s[8:9]", "s[4:5]"),
+        ]:
+            bad = new.copy()
+            bad[i] = bad[i].replace(src, dst)
+            with self.assertRaises(ValueError):
+                verifier.division_dataflow(old, bad)
+
     def test_packed_scalar_splat(self):
         def kernel(dst, src):
             return f"""; RUN: llc -global-isel=0 -mtriple=amdgpu12.51 < %s | FileCheck %s

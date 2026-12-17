@@ -3556,9 +3556,104 @@ def packed_inputs(ops):
     ]
 
 
-def arithmetic_dataflow(a, b, xcnt):
-    result = kernel_dataflow(a, b, kernarg_xcnt=xcnt)
+def division_paths(ops):
+    # Split the SCC diamond at the actual targets. Each path gets a
+    # separate register bank so that neither can inherit the other's writes.
+    jumps = [(i, x) for i, x in enumerate(ops) if x.startswith(("s_branch", "s_cbranch", "."))]
+    require(len(jumps) == 4, "expected one division diamond")
+    (start, cond), (end, jump), (alt, label), (join, merge) = jumps
+    require(
+        re.fullmatch(r"\.LBB\d+_2:", label)
+        and merge == label[:-2] + "3:"
+        and cond == "s_cbranch_scc0 " + label[:-1]
+        and jump == "s_branch " + merge[:-1]
+        and alt == end + 1,
+        "unexpected division branch target",
+    )
+    entry, wide, narrow = ops[:start], ops[start + 1:end], ops[alt + 1:join]
+    tail = ops[join + 1:]
+    if tail[:1] == ["v_nop"]:
+        tail = tail[1:]
+    require(
+        len(entry) >= 7
+        and entry[-4] == "s_wait_kmcnt 0x0"
+        and entry[-3].startswith("s_or_b64 ")
+        and entry[-2].startswith("s_cmp_lg_u32 ")
+        and entry[-1].startswith("s_mov_b32 ")
+        and tail[-2:] == ["global_store_b64 v2, v[0:1], s[0:1]", "s_endpgm"],
+        "unexpected division entry or store",
+    )
+    # Normalize the independent conversion after the accumulating FMAC.
+    for i in range(len(wide) - 1):
+        cvt = re.fullmatch(r"s_cvt_u32_f32 (s\d+), (s\d+)", wide[i])
+        mac = re.fullmatch(r"s_fmac_f32 (s\d+), (s\d+), 0xcf800000", wide[i + 1])
+        if cvt and mac and cvt[1] not in mac.groups() and mac[1] != cvt[2]:
+            wide[i], wide[i + 1] = wide[i + 1], wide[i]
+    return entry[:-3], entry[-3:], wide, narrow, tail
 
+
+def division_dataflow(a, b):
+    slots = {}
+
+    def trace(ops):
+        prefix, test, wide, narrow, tail = division_paths(ops)
+        entry, loads = kernel_trace(prefix + ["s_endpgm"], slots)
+        shape, steps = [entry], []
+        for bank, path in [(0, wide), (128, narrow)]:
+            require(path, "empty division path")
+            for reads, copies in loads:
+                require(
+                    all(r < 106 for r in reads) and all(r < 106 and s >= 256 for r, s in copies),
+                    "unexpected argument setup",
+                )
+                steps.append((tuple(bank + r for r in reads), tuple((bank + r, s) for r, s in copies)))
+            for line in test + path + tail[:-1]:
+                regs = []
+
+                def record(m):
+                    group = register_words(m[0])
+                    require(all(int(r[1:]) < 106 for r in group), "special scalar register")
+                    regs.extend(bank + int(r[1:]) for r in group)
+                    return f"s<{len(group)}>"
+
+                require(not re.search(r"[<>{]|\[\[", line), "unresolved division operand")
+                form = re.sub(r"\bs(?:\d+\b|\[\d+:\d+\])", record, line)
+                shape.append(form)
+                if re.fullmatch(r"s_(?:or_b64|and_b64|mul_u64|(?:add|sub)_nc_u64) s<2>, .+", form):
+                    count = 2
+                elif re.fullmatch(
+                    r"(?:s_(?:mov_b32|cvt_f32_u32|cvt_u32_f32|fmac_f32|mul_f32|trunc_f32|mul_hi_u32"
+                    r"|mul_i32|(?:add|sub)_co(?:_ci)?_[iu]32|or_b32|cselect_b32)|v_s_rcp_f32"
+                    r"|v_readfirstlane_b32) s<1>, .+", form
+                ):
+                    count = 1
+                else:
+                    require(re.fullmatch(
+                        r"s_cmp_(?:lg|eq|ge)_u32 s<1>, (?:0|s<1>)"
+                        r"|v_(?:cvt_f32_u32|cvt_u32_f32|mul_f32|rcp_iflag_f32|mov_b64|mov_b32)_e32 v.+"
+                        r"|v_dual_mov_b32 v2, 0 :: v_dual_mov_b32 v0, s<1>|v_nop"
+                        r"|global_store_b64 v2, v\[0:1\], s<2>", form
+                    ), "unsupported division instruction")
+                    count = 0
+                # FMAC also reads its destination. SCC producers and
+                # consumers stay in order on each path.
+                reads = regs if line.startswith("s_fmac_f32 ") else regs[count:]
+                copies = tuple(
+                    (r, slots.setdefault(("division", len(steps), j), 256 + len(slots)))
+                    for j, r in enumerate(regs[:count])
+                )
+                steps.append((tuple(reads), copies))
+            shape.append("end path")
+        return shape, tuple(steps)
+
+    left, src = trace(a)
+    right, dst = trace(b)
+    require(left == right, "different division paths")
+    check_origins(src, dst)
+    return a, b, "scalar inputs on both division paths", ("trace", src, dst)
+
+
+def check_origins(src, dst):
     # A reordered pair of identical opcodes can have different input origins.
     # Reject these before invoking Lean, which retries a failed batch one by one.
     def origins(steps):
@@ -3567,8 +3662,13 @@ def arithmetic_dataflow(a, b, xcnt):
             yield from (state.get(r, r) for r in reads)
             state.update({dst: state.get(src, src) for dst, src in copies})
 
-    _, src, dst = result[-1]
     require(list(origins(src)) == list(origins(dst)), "different arithmetic inputs")
+
+
+def arithmetic_dataflow(a, b, xcnt):
+    result = kernel_dataflow(a, b, kernarg_xcnt=xcnt)
+    _, src, dst = result[-1]
+    check_origins(src, dst)
     return result
 
 
@@ -6405,6 +6505,16 @@ def cases(before, after, output=None):
                     result = dag_mulhi(ir, body, new)
                 elif (
                     kind == "changed"
+                    and any(" = udiv i64 " in op for op in ir)
+                    and re.search(r"-mtriple=amdgpu(?:12\.50|13\.10) ", runs[line][0])
+                    and any(op.startswith("s_cbranch_scc0 ") for op in b)
+                ):
+                    kind = "division_flow"
+                    contiguous_checks(old[fn], base, fn, comments=("; %bb.1:",))
+                    contiguous_checks(body, new, fn, comments=("; %bb.1:",))
+                    result = division_dataflow(a, b)
+                elif (
+                    kind == "changed"
                     and "-amdgpu-s-branch-bits=4 " in runs[line][0]
                     and re.search(r"-mtriple=amdgpu12\.5[01] ", runs[line][0])
                 ):
@@ -8770,6 +8880,10 @@ def render_comment(template, base, head, totals, revision):
         "cluster_flow": (
             "cluster ID store operands",
             "We compared scalar inputs and checked address reuse under XCNT with a shared TTMP7 value. This excludes Attributor behavior and the hardware ABI.",
+        ),
+        "division_flow": (
+            "scalar division paths",
+            "We compared SGPR inputs on both sides of the SCC branch through the final store, assuming shared operation results and nontrapping FP operations. This excludes division accuracy and pipeline timing.",
         ),
         "packed_scalar": (
             "GFX1251 packed scalar operands",
