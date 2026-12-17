@@ -2062,6 +2062,36 @@ define amdgpu_kernel void @f(ptr addrspace(1) %out) {
         with self.assertRaisesRegex(ValueError, "Attributor"):
             list(verifier.cases(old, new.replace("id.z", "id.y")))
 
+    def test_packed_scalar_splat(self):
+        def kernel(dst, src):
+            return f"""; RUN: llc -global-isel=0 -mtriple=amdgpu12.51 < %s | FileCheck %s
+define amdgpu_kernel void @f() {{
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_mov_b64 s[{dst}:{dst+1}], s[2:3]
+; CHECK-NEXT: v_pk_fma_f64 v[0:3], v[0:3], {src}, {src} neg_hi:[0,1,1]
+; CHECK-NEXT: global_store_b128 v4, v[0:3], s[0:1] scale_offset
+; CHECK-NEXT: s_endpgm
+  ret void
+}}"""
+
+        old, new = kernel(4, "s[4:7]"), kernel(8, "s[8:11]")
+        (row,) = verifier.cases(old, new)
+        self.assertEqual(row[2], "packed_scalar")
+        self.check_proofs([row[3][-1]], [])
+        for bad in (
+            kernel(8, "s[8:9]"),
+            kernel(8, "s[4:7]"),
+            new.replace("s[8:11]", "s[4:7]", 1),
+            new.replace("s[2:3]", "s[0:1]"),
+            new.replace("neg_hi", "neg_lo"),
+        ):
+            (row,) = verifier.cases(old, bad)
+            self.assertIsNone(row[3])
+        for src, dst in [("12.51", "12.50"), ("v_pk_fma_f64", "v_pk_fma_f32")]:
+            (row,) = verifier.cases(old.replace(src, dst), new.replace(src, dst))
+            self.assertIsNone(row[3])
+
     def test_indirect_packed_load(self):
         def kernel(addr):
             return [

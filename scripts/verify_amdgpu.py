@@ -3539,6 +3539,23 @@ def kernel_dataflow(a, b, *, kernarg_xcnt=False):
     return a, b, "fallthrough scalar inputs", ("trace", src, dst)
 
 
+PACKED_SCALAR = re.compile(r"v_pk_(?:add_nc_u64|(?:add|mul|fma)_f64) .*\bs\[")
+
+
+def packed_inputs(ops):
+    # GFX1251 isPackedSingleSGPR64BitInst reads the low 64 bits of
+    # each scalar tuple and broadcasts them to both packed channels.
+    def low_pair(m):
+        lo, hi = map(int, m.groups())
+        require(lo % 4 == 0 and hi == lo + 3 and hi < 106, "bad packed scalar tuple")
+        return f"s[{lo}:{lo + 1}]"
+
+    return [
+        re.sub(r"\bs\[(\d+):(\d+)\]", low_pair, op) if PACKED_SCALAR.match(op) else op
+        for op in ops
+    ]
+
+
 def arithmetic_dataflow(a, b, xcnt):
     result = kernel_dataflow(a, b, kernarg_xcnt=xcnt)
 
@@ -6909,12 +6926,25 @@ def cases(before, after, output=None):
                     kind = "arithmetic_flow"
                     contiguous_checks(old[fn], base, fn)
                     contiguous_checks(body, new, fn)
-                    result = arithmetic_dataflow(
-                        a,
-                        b,
-                        "-mtriple=amdgpu12.5" in runs[line][0]
-                        and re.findall(r"-mattr=(\S+)", runs[line][0]) != ["-wait-xcnt"],
-                    )
+                    if (
+                        re.fullmatch(
+                            r"; RUN: llc -global-isel=[01] -mtriple=amdgpu12\.51 < %s",
+                            runs[line][0].strip(),
+                        )
+                        and any(PACKED_SCALAR.match(x) for x in b)
+                    ):
+                        kind = "packed_scalar"
+                        _, _, label, proof = arithmetic_dataflow(
+                            packed_inputs(a), packed_inputs(b), True
+                        )
+                        result = a, b, label, proof
+                    else:
+                        result = arithmetic_dataflow(
+                            a,
+                            b,
+                            "-mtriple=amdgpu12.5" in runs[line][0]
+                            and re.findall(r"-mattr=(\S+)", runs[line][0]) != ["-wait-xcnt"],
+                        )
                 else:
                     kind, result = compare_slices(a, b)
             except ValueError as e:
@@ -8740,6 +8770,10 @@ def render_comment(template, base, head, totals, revision):
         "cluster_flow": (
             "cluster ID store operands",
             "We compared scalar inputs and checked address reuse under XCNT with a shared TTMP7 value. This excludes Attributor behavior and the hardware ABI.",
+        ),
+        "packed_scalar": (
+            "GFX1251 packed scalar operands",
+            "We compared the low SGPR pair read by each packed FP64 or U64 operand under LLVM's scalar broadcast rule, assuming shared loads and operation results. This excludes hardware and arithmetic semantics.",
         ),
         "arithmetic_flow": (
             "kernel arithmetic operands",
