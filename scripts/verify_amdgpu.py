@@ -5889,21 +5889,23 @@ def kernel_field(ir, b):
     return ir, b, dst, (32, ref, (actual[dst],))
 
 
-VOTE_DEF = """
-private def vote {w : Nat} (a : BitVec w) :=
+VOTE_LANES = """
+private def packedVote {w : Nat} (a : BitVec w) :=
   let q := (a ||| (a >>> 1) ||| (a >>> 2) ||| (a >>> 3)) &&& 0x1111111111111111
   q ||| (q <<< 1) ||| (q <<< 2) ||| (q <<< 3)
-"""
 
-MIR_VOTE_LEMMAS = """
-private def quadAny (a : BitVec 64) (i : Nat) : Bool :=
+private def quadAny {w : Nat} (a : BitVec w) (i : Nat) : Bool :=
   let j := i / 4 * 4
   a.getLsbD j || a.getLsbD (j + 1) || a.getLsbD (j + 2) || a.getLsbD (j + 3)
 
-private theorem voteLane (a : BitVec 64) (i : Nat) (hi : i < 64) :
-    (vote a).getLsbD i = quadAny a i := by
-  have mask (k : Nat) (hk : k < 64) :
-      (0x1111111111111111 : BitVec 64).getLsbD k = decide (k % 4 = 0) := by
+private theorem voteLane {w : Nat} (h : w = 32 ∨ w = 64)
+    (a : BitVec w) (i : Nat) (hi : i < w) :
+    (packedVote a).getLsbD i = quadAny a i := by
+  have mask (k : Nat) (hk : k < w) :
+      (0x1111111111111111 : BitVec w).getLsbD k = decide (k % 4 = 0) := by
+    rcases h with rfl | rfl
+    · exact (by decide +kernel : ∀ j : Fin 32,
+        (0x1111111111111111 : BitVec 32).getLsbD j.val = decide (j.val % 4 = 0)) ⟨k, hk⟩
     exact (by decide +kernel : ∀ j : Fin 64,
       (0x1111111111111111 : BitVec 64).getLsbD j.val = decide (j.val % 4 = 0)) ⟨k, hk⟩
   let q := (a ||| (a >>> 1) ||| (a >>> 2) ||| (a >>> 3)) &&& 0x1111111111111111
@@ -5926,6 +5928,17 @@ private theorem voteLane (a : BitVec 64) (i : Nat) (hi : i < 64) :
 """
 
 VOTE_LEMMAS = """
+-- Avoid reducing the recursive laneMask at concrete wave widths during unification.
+@[irreducible] private def vote {w : Nat} (a : BitVec w) : BitVec w :=
+  RjArith.laneMask fun i : Fin w => quadAny a i.val
+
+private theorem votePacked {w : Nat} (h : w = 32 ∨ w = 64) (a : BitVec w) :
+    vote a = packedVote a := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  unfold vote
+  rw [RjArith.getLsbD_laneMask, dite_eq_left hi, voteLane h _ i hi]
+
 private theorem voteResult {w : Nat}
     (h : w = 32 ∨ w = 64) (a : BitVec w) :
     (wqm a).1 = vote a := by
@@ -5954,7 +5967,7 @@ private theorem voteResult {w : Nat}
       BitVec.add_eq_or_of_and_eq_zero]
     all_goals try simp only [BitVec.and_or_distrib_right, BitVec.or_eq_zero_iff]
     all_goals repeat' first | apply And.intro | apply disj | apply base | decide
-  simp only [wqm, quad, Bool.not_false, withScc, vote, BitVec.ushiftRight_or_distrib,
+  simp only [wqm, quad, Bool.not_false, withScc, votePacked h, packedVote, BitVec.ushiftRight_or_distrib,
     BitVec.or_assoc]
   simpa [q, b, m, BitVec.or_assoc] using mul
 
@@ -5966,7 +5979,7 @@ private theorem voteActive {w : Nat}
   apply BitVec.eq_of_getLsbD_eq
   intro i hi
   have := congrArg (fun x => BitVec.getLsbD x i) hm
-  simp [vote, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ushiftRight, hi, m] at this ⊢
+  simp [votePacked h, packedVote, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ushiftRight, hi, m] at this ⊢
   grind
 
 private theorem voteScc {w : Nat} (h : w = 32 ∨ w = 64) (a : BitVec w) :
@@ -5974,7 +5987,7 @@ private theorem voteScc {w : Nat} (h : w = 32 ∨ w = 64) (a : BitVec w) :
   change scc ((wqm a).1 != 0) = _
   rw [voteResult h]
   by_cases ha : a = 0#w
-  · simp [ha, vote]
+  · simp [ha, votePacked h, packedVote]
   · have hv : vote a ≠ 0#w := by
       intro he
       apply ha
@@ -6957,8 +6970,8 @@ def theorem(name, pair):
         return f"""
 theorem {name} (active pred : BitVec 64) (i : Nat) (hi : i < 64) :
     activeMask active pred = active &&& pred ∧
-    (vote (activeMask active pred)).getLsbD i = quadAny (active &&& pred) i := by
-  rw [activeMask_eq, voteLane _ i hi]
+    (packedVote (activeMask active pred)).getLsbD i = quadAny (active &&& pred) i := by
+  rw [activeMask_eq, voteLane (by decide) _ i hi]
   exact ⟨rfl, rfl⟩
 #print axioms {name}
 """
@@ -6968,7 +6981,7 @@ theorem {name} (active : BitVec 64) (x : BitVec 32) (i : Nat) (hi : i < 64) :
     let src := if x.setWidth 1 = 0 then 0 else active
     let dst := cselect active 0 (x &&& 1)
     x &&& 1 = (x.setWidth 1).setWidth 32 ∧ dst = src ∧
-      (vote dst).getLsbD i = quadAny src i := by
+      (packedVote dst).getLsbD i = quadAny src i := by
   have low : x &&& 1 = (x.setWidth 1).setWidth 32 := by
     apply BitVec.eq_of_getLsbD_eq
     intro i hi
@@ -6980,7 +6993,7 @@ theorem {name} (active : BitVec 64) (x : BitVec 32) (i : Nat) (hi : i < 64) :
       generalize x.setWidth 1 = b
       exact (by decide +kernel : ∀ y : BitVec 1, y = 0 ∨ y = 1) b
     rcases h with h|h <;> simp [h] <;> decide +kernel
-  exact ⟨low, broadcast, by simp only [broadcast, voteLane _ i hi]⟩
+  exact ⟨low, broadcast, by simp only [broadcast, voteLane (by decide) _ i hi]⟩
 #print axioms {name}
 """
     if pair[0] == "wqm_atomic":
@@ -7144,7 +7157,7 @@ theorem {name} ({args} : BitVec {width}) :
     {goal} := by
   have h : {width} = 32 ∨ {width} = 64 := by decide
   try simp only [voteResult h, voteActive h, voteFlip, voteScc h, BitVec.xor_allOnes]
-  all_goals simp [vote, cselect, scc]
+  all_goals simp [votePacked h, packedVote, cselect, scc]
   all_goals split <;> simp_all <;> exact BitVec.allOnes_and
 #print axioms {name}
 """
@@ -8090,9 +8103,7 @@ def verify(out, proofs):
         "wqm_vote", "wqm_branch", "wqm_both", "wqm_kill", "wqm_phi_kill", "wqm_atomic",
     }
     if mir_votes or asm_votes:
-        prelude += VOTE_DEF
-    if mir_votes:
-        prelude += MIR_VOTE_LEMMAS
+        prelude += VOTE_LANES
     if asm_votes:
         prelude += VOTE_LEMMAS
     if any(pair[-1] in ("bit_select", "scalar_bit_select") for pair in goals.values()):
@@ -13002,7 +13013,7 @@ def mir_cases(before, after, output=None):
             except ValueError as e:
                 yield name, line, "mir_vote", None, str(e)
             else:
-                yield name, line, "mir_vote", (raw, dst, "vote inputs", pair), ""
+                yield name, line, "mir_vote", (raw, dst, "vote inputs and quad results", pair), ""
         return
     hazard = (
         "llc -mtriple=amdgpu13.10 -run-pass=si-insert-waitcnts,post-RA-hazard-rec "
@@ -14139,12 +14150,12 @@ def render_comment(template, base, head, totals, revision):
             "We checked EXEC restoration and the store guard for two true votes, assuming any active subset for the atomic. This excludes arithmetic, memory order and timing.",
         ),
         "mir_vote": (
-            "vote input masks",
-            "We checked the active vote inputs after bank legalization given shared comparison bits and an SCC broadcast to active lanes. This excludes later instruction selection.",
+            "legalized quad votes",
+            "We checked the active inputs and per-lane quad results after bank legalization given shared comparison bits and an SCC broadcast to active lanes. This excludes later instruction selection.",
         ),
         "wqm_vote": (
             "active quad votes",
-            "We checked vote masks on active lanes against the head IR given the same comparison predicates. This includes conditional EXEC restoration, kill masks and lane selection for the post-kill swap where present. It excludes memory behavior, exports, scheduling and floating-point arithmetic.",
+            "We checked the OR of active predicates in each group of four lanes against the head IR given the same comparison predicates. This includes conditional EXEC restoration, kill masks and lane selection for the post-kill swap where present. It excludes memory behavior, exports, scheduling and floating-point arithmetic.",
         ),
         "ballot": (
             "ballot masks",
