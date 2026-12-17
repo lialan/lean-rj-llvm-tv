@@ -2647,6 +2647,26 @@ define amdgpu_kernel void @f(i64 %a, i64 %b) {{
         with self.assertRaisesRegex(ValueError, "different kernel operations"):
             verifier.kernel_dataflow(ops, [x.replace("v0.h", "v0.l") for x in ops])
 
+    def test_scalar_load_readiness(self):
+        load = "s_load_b128 s[8:11], s[4:5], 0x24 nv"
+        use = "v_mov_b32_e32 v0, s11"
+        ready = "s_wait_kmcnt 0x0"
+        for wait in ([], ["s_wait_xcnt 0x0"], ["s_wait_kmcnt 0x1"]):
+            for op in (
+                use,
+                "s_mov_b32 s10, 0",
+                "s_load_b32 s12, s[8:9], 0x0 nv",
+                "s_bfe_i64 s[0:1], s[10:11], 0x10000",
+            ):
+                with self.assertRaisesRegex(ValueError, "pending scalar load"):
+                    verifier.scalar_trace([load, *wait, op, "s_endpgm"])
+        buffer = "s_buffer_load_b64 s[0:1], s[0:3], s4 offset:0x0 nv"
+        add = "s_add_f32 s0, s0, s1"
+        with self.assertRaisesRegex(ValueError, "pending scalar load"):
+            verifier.scalar_trace([buffer, add], shader=True)
+        verifier.scalar_trace([buffer, ready, add], shader=True)
+        verifier.scalar_trace([load, "s_mov_b32 s12, 0", ready, use, "s_endpgm"])
+
     def test_constant_load_rename(self):
         def kernel(first, src):
             return f"""; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s

@@ -474,8 +474,9 @@ The `kind` column identifies the property proved. Each check has a limited scope
   overlap. For `s_bfe_i64` with field `0x10000`, a Lean lemma shows that
   only the low word affects the result and SCC. Vector operands, opcodes
   and store layout must match. The model assumes shared instruction results
-  and completed loads at their uses. It excludes wait timing and allocation
-  legality.
+  and completed vector loads at their uses. A scalar load destination cannot
+  be read or overwritten before KMCNT(0), even after XCNT(0). The check
+  excludes hardware timing and allocation legality.
 * `mir_xcnt` checks GFX1250 scalar address waits with XNACK. For a sequence
   of scalar loads or a buffer store, it tracks pending address, descriptor and
   offset words across writes and a single successor. It requires `S_WAIT_XCNT 0`

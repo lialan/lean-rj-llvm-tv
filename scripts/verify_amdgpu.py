@@ -4156,6 +4156,7 @@ def scalar_trace(ops, *, shader=False):
     # Keep vector destinations, operands and instruction order fixed. Record
     # each scalar read before installing the new words of a load or lane read.
     shape, steps = [], []
+    pending = set()
     if not shader:
         require(ops[-1:] == ["s_endpgm"], "missing kernel exit")
         ops = ops[:-1]
@@ -4255,6 +4256,12 @@ def scalar_trace(ops, *, shader=False):
                 r"|global_store_b(?:(?:8|16|32) v\d+, v\d+|(?:64|96|128) v\d+, v\[\d+:\d+\]), s<2>(?: offset:\d+)?"
             )
         require(re.fullmatch(pattern, shape[-1]), "unsupported scalar dataflow")
+        # Check physical hazards before dropping semantically unused words.
+        require(pending.isdisjoint(words), "pending scalar load")
+        if line == "s_wait_kmcnt 0x0":
+            pending.clear()
+        elif load or op == "s_buffer_load_b64":
+            pending.update(words[:count])
         if op == "s_bfe_i64":
             # bfeI64LowBit proves that neither result nor SCC uses the high word.
             words.pop()
@@ -10759,7 +10766,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "sgpr_rename": (
             "scalar register renames",
-            "We compared scalar input words at every use in matched GFX1250 and GFX13 code assuming shared instruction results and completed loads. This excludes scheduling and memory timing.",
+            "We compared scalar input words at every use in matched GFX1250 and GFX13 code assuming shared instruction results. We required KMCNT(0) before reusing scalar load destinations. This excludes vector load timing and scheduling.",
         ),
         "mir_xcnt": (
             "GFX1250 scalar address waits",
