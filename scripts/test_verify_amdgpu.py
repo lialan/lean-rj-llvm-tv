@@ -67,6 +67,66 @@ class SliceTests(unittest.TestCase):
             [good[-1], absent[-1]], [bad[-1], ("abi_roundtrip", 8, (11, 4, 0, 0, 0, 8))]
         )
 
+    def test_abi_records(self):
+        blocks = [
+            [
+                ".amdgpu_info a",
+                ".amdgpu_private_segment_size 16",
+                ".amdgpu_occupancy 8",
+                '.amdgpu_indirect_call "vi"',
+                ".end_amdgpu_info",
+            ],
+            [
+                ".amdgpu_info b",
+                ".amdgpu_private_segment_size 12",
+                '.amdgpu_typeid "vi"',
+                ".end_amdgpu_info",
+            ],
+        ]
+        dump = """Name: .amdgpu.info (34)
+  SectionData (
+    0000: 01080000 00000000 00000204 00000000 |................|
+    0010: 03040000 00000404 00000000 06041000 |................|
+    0020: 00000B04 08000000 09040100 00000108 |................|
+    0030: 00000000 00000000 02040000 00000304 |................|
+    0040: 00000000 04040000 00000604 0C000000 |................|
+    0050: 0A040100 0000                       |......|
+  )
+Name: .amdgpu.strtab (85)
+  SectionData (
+    0000: 00766900 |.vi.|
+  )
+  Section (4) .rela.amdgpu.info {
+    0x2 R_AMDGPU_ABS64 a 0x0
+    0x30 R_AMDGPU_ABS64 b 0x0
+  }
+"""
+        with patch.object(verifier, "abi_tool") as tool:
+
+            def probe(text):
+                tool.side_effect = [
+                    CompletedProcess([], 0, b"obj", b""),
+                    CompletedProcess([], 0, text.encode(), b""),
+                ]
+                return verifier.abi_records(blocks, ROOT)[-1]
+
+            good = probe(dump)
+            wrong_size = probe(dump.replace("0C000000", "00000000"))
+            wrong_occupancy = probe(dump.replace("08000000 0904", "09000000 0904"))
+            for old, new in (
+                ("0x30", "0x31"),
+                ("b 0x0", "a 0x0"),
+                ("00766900", "00766900766900"),
+            ):
+                with self.assertRaises(ValueError):
+                    probe(dump.replace(old, new))
+            tool.reset_mock()
+            blocks[0].insert(1, '.include "other.s"')
+            with self.assertRaises(ValueError):
+                probe(dump)
+            tool.assert_not_called()
+        self.check_proofs([good], [wrong_size, wrong_occupancy])
+
     def test_abi_range(self):
         text = """// RUN: not llvm-mc -triple=amdgpu9.00-amd-amdhsa %s -filetype=null 2>&1 | FileCheck %s
 .amdgpu_info f_truncated

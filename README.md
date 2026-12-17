@@ -382,6 +382,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   reads the corresponding object bytes with `llvm-readobj`. Lean checks
   the occupancy tag, length and little-endian value, or absence of the
   field for legacy inputs. This excludes relocations and other attributes.
+* `abi_records` assembles the GFX900 function records together. Lean checks
+  the full sequence of tags, lengths and payload bytes in `.amdgpu.info`.
+  The extractor checks symbol relocations and the shared type ID string
+  table against the directives. This excludes linking and runtime occupancy.
 * `abi_range` checks `llvm-mc` diagnostics for isolated GFX900 occupancy
   directives. Lean checks the full signed literal against [1, 10] before
   any narrowing to the 32-bit object field.

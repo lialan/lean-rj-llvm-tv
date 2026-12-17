@@ -5109,6 +5109,16 @@ def lean_events(events):
 
 
 def theorem(name, pair):
+    if pair[0] == "abi_records":
+        _, fields, data = pair
+        return f"""
+theorem {name} :
+    ({list(fields)} : List (Nat × Nat)).flatMap (fun (tag, n) =>
+      if tag ∈ [1, 7, 8] then [tag, 8] ++ List.replicate 8 0
+      else [tag, 4, n % 256, n / 256 % 256, n / 65536 % 256, n / 16777216 % 256])
+      = {list(data)} := by decide +kernel
+#print axioms {name}
+"""
     if pair[0] == "abi_roundtrip":
         _, value, payload = pair
         occupancy = "none" if value is None else f"some {value}"
@@ -9982,19 +9992,105 @@ def abi_range(text, bindir):
             yield m[1], 1, "abi_range", None, str(e)
 
 
-def info_occupancy(dump):
-    # The probe emits one function. Parse TLV boundaries, not byte substrings
-    # that could also occur inside other payloads.
+def abi_section(dump, name):
     sections = re.findall(
-        r"Name: \.amdgpu\.info \(\d+\)[^}]*?SectionData \(\n([^)]*)\n +\)",
+        r"Name: " + re.escape(name) + r" \(\d+\)[^}]*?SectionData \(\n([^)]*)\n +\)",
         dump,
     )
-    require(len(sections) == 1, "missing or duplicate .amdgpu.info section")
+    require(len(sections) == 1, f"missing or duplicate {name} section")
     data = bytearray()
     for line in sections[0].splitlines():
         m = re.fullmatch(r"\s*([0-9A-Fa-f]+): ([0-9A-Fa-f ]+)\|.*\|", line)
-        require(m and int(m[1], 16) == len(data), "invalid .amdgpu.info dump")
+        require(m and int(m[1], 16) == len(data), f"invalid {name} dump")
         data.extend(bytes.fromhex(m[2]))
+    return data
+
+
+def abi_records(blocks, bindir):
+    # Assemble the records together so an occupancy field can move the
+    # following relocations and affect the next function's record.
+    tags = {
+        "info": 1,
+        "flags": 2,
+        "num_sgpr": 3,
+        "num_vgpr": 4,
+        "num_agpr": 5,
+        "private_segment_size": 6,
+        "occupancy": 11,
+        "use": 7,
+        "call": 8,
+        "indirect_call": 9,
+        "typeid": 10,
+    }
+    entries, relocs, probe = [], [], []
+    strings, offsets = bytearray(b"\0"), {}
+    pos = 0
+    for block in blocks:
+        attrs = {"flags": "0", "num_sgpr": "0", "num_vgpr": "0"}
+        seen = set()
+        for line in block[:-1]:
+            m = re.fullmatch(r"\.amdgpu_(\w+) (\S+)", line)
+            require(m and m[1] in tags and m[1] not in seen, "unsupported ABI record")
+            seen.add(m[1])
+            attrs[m[1]] = m[2]
+        require(
+            "info" in seen and block[-1] == ".end_amdgpu_info", "invalid ABI record"
+        )
+        for field, tag in tags.items():
+            if field not in attrs:
+                continue
+            raw = attrs[field]
+            if tag in (1, 7, 8):
+                require(re.fullmatch(r"[a-zA-Z_]\w*", raw), "invalid ABI symbol")
+                relocs.append(f"0x{pos + 2:X} R_AMDGPU_ABS64 {raw} 0x0")
+                n = 0
+                pos += 10
+            else:
+                if tag in (9, 10):
+                    require(re.fullmatch(r'"[a-zA-Z0-9_]+"', raw), "invalid type ID")
+                    if raw not in offsets:
+                        offsets[raw] = len(strings)
+                        strings.extend(raw[1:-1].encode() + b"\0")
+                    n = offsets[raw]
+                else:
+                    require(
+                        re.fullmatch(r"[0-9]{1,10}", raw) and int(raw) < 2**32,
+                        "invalid ABI scalar",
+                    )
+                    n = int(raw)
+                pos += 6
+            entries.append((tag, n))
+        probe.extend(block)
+    obj = abi_tool(
+        bindir,
+        "llvm-mc",
+        [GFX9_TRIPLE, "-filetype=obj"],
+        ("\n".join(probe) + "\n").encode(),
+    )
+    require(obj.returncode == 0 and not obj.stderr, "cannot assemble ABI records")
+    dump = abi_tool(
+        bindir, "llvm-readobj", ["-r", "--sections", "--section-data", "-"], obj.stdout
+    )
+    require(dump.returncode == 0 and not dump.stderr, "cannot read ABI records")
+    text = dump.stdout.decode()
+    tables = re.findall(r"Section \(\d+\) \.rela\.amdgpu\.info \{\n([^}]*)\}", text)
+    require(
+        len(tables) == 1
+        and [s.strip() for s in tables[0].strip().splitlines()] == relocs,
+        "wrong ABI relocations",
+    )
+    if offsets:
+        require(
+            abi_section(text, ".amdgpu.strtab") == strings, "wrong ABI string table"
+        )
+    data = abi_section(text, ".amdgpu.info")
+    pair = ("abi_records", tuple(entries), tuple(data))
+    return probe, [data.hex(), *relocs], "combined records", pair
+
+
+def info_occupancy(dump):
+    # Parse TLV boundaries rather than matching bytes inside other payloads.
+    data = abi_section(dump, ".amdgpu.info")
     require(data[:2] == b"\x01\x08", "missing INFO_FUNC")
     pos = 10
     # The only scalar attributes of this probe are the default flags, SGPR
@@ -10082,6 +10178,12 @@ def abi_roundtrip(text, bindir):
             )
         except ValueError as e:
             yield name[1], 2, "abi_roundtrip", None, str(e)
+    if len(starts) > 1:
+        blocks = [lines[i : j + 1] for i, j in zip(starts, ends)]
+        try:
+            yield ".amdgpu.info", 2, "abi_records", abi_records(blocks, bindir), ""
+        except ValueError as e:
+            yield ".amdgpu.info", 2, "abi_records", None, str(e)
 
 
 ABI_TESTS = {
