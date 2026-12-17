@@ -2236,6 +2236,49 @@ define amdgpu_kernel void @f() {{
             early = prefix[:2] + [save] + prefix[2:] + [wait, adds, load] + tail
             verifier.arithmetic_dataflow(old, early, True)
 
+    def test_async_loop(self):
+        old = """; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
+define amdgpu_kernel void @f() {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_mov_b32 s6, s2
+; CHECK-NEXT: s_mov_b32 s7, exec_lo
+; CHECK-NEXT: s_mov_b32 exec_lo, 63
+; CHECK-NEXT: s_mov_b32 exec_lo, s7
+; CHECK-NEXT: .LBB8_1: ; %loop
+; CHECK-NEXT: ; =>This Inner Loop Header: Depth=1
+; CHECK-NEXT: v_mov_b32_e32 v3, s6
+; CHECK-NEXT: global_load_async_to_lds_b32 v3, v1, s[0:1] offset:12
+; CHECK-NEXT: ; asyncmark(stages=GLOBAL_LOAD_ASYNC_TO_LDS)
+; CHECK-NEXT: s_cmp_lt_u32 s6, s3
+; CHECK-NEXT: s_mov_b32 s6, s5
+; CHECK-NEXT: s_cbranch_scc1 .LBB8_1
+; CHECK-NEXT: ; %bb.2: ; %exit
+; CHECK-NEXT: global_store_b32 v1, v3, s[0:1]
+; CHECK-NEXT: s_endpgm
+  ret void
+}"""
+        new = old.replace("s6", "s8")
+
+        def compare(text):
+            ((_, _, kind, result, error),) = verifier.cases(old, text)
+            self.assertEqual(kind, "async_loop")
+            return result[-1] if result else error
+
+        self.check_proofs(
+            [compare(new)],
+            [
+                compare(new.replace("s8, s2", "s8, s3")),
+                # First iteration still agrees. Only the backedge sees the error.
+                compare(new.replace("s8, s5", "s9, s5")),
+            ],
+        )
+        self.assertEqual(compare(new.replace("scc1 .LBB8_1", "scc1 .LBB8_2")), "bad backedge")
+        self.assertEqual(
+            compare(new.replace("stages=GLOBAL_LOAD_ASYNC_TO_LDS", "stages=TENSOR")),
+            "changed async stages",
+        )
+
     def test_async_setup(self):
         def body(ops):
             return (

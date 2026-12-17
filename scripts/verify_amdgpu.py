@@ -2767,15 +2767,18 @@ def order_partial_products(ops):
         i += 3
 
 
-def async_events(block, prefixes, fn):
+def async_events(block, prefixes, fn, *, loop=False):
     marks = set(
-        re.findall(r"; (?:wait_asyncmark\([01], |asyncmark\()stages=[\w|]+\)", block)
+        re.findall(r"; (?:wait_asyncmark\([012], |asyncmark\()stages=[\w|]+\)", block)
     )
-    lines = contiguous_checks(block, prefixes, fn, comments=marks)
+    if loop:
+        marks.update({"; %bb.2: ; %exit", "; %bb.2: ; %epilog"})
+    lines = contiguous_checks(block, prefixes, fn, loop=loop, comments=marks)
     return [
         line.split()[0] if line not in marks else line
         for line in lines
         if line in marks
+        or loop and line.startswith((".LBB", "s_cbranch_"))
         or line.startswith(
             ("tensor_", "global_", "cluster_", "ds_", "s_wait_tensor", "s_wait_async")
         )
@@ -2994,7 +2997,7 @@ def scheduled_kernel(a, b, xcnt):
     return a, b, "load and store inputs", ("scheduled", src, dst)
 
 
-def kernel_trace(ops, slots, *, kernarg_xcnt=False):
+def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
     # Compare the fallthrough path, including one visit to any retry loop.
     # Preserve the order of vector operations, EXEC updates and memory effects.
     # Only copies, fixed lane reads and invariant kernarg loads can move.
@@ -3080,7 +3083,31 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
                     or form in ("v_nop", "global_prefetch_b8 v0, s<2> scope:SCOPE_SE"),
                     "unsupported async setup",
                 )
-        if barrier:
+        if loop is not None:
+            if re.fullmatch(r"\.LBB\d+_\d+:", line):
+                require(not loop, "multiple loop headers")
+                loop.append(len(steps))
+            if op.startswith("s_cbranch_"):
+                require(op == "s_cbranch_scc1", "unsupported conditional branch")
+                require(len(loop) == 1 and line.split()[-1] + ":" in ops, "bad backedge")
+                loop.append(len(steps))
+            if re.fullmatch(
+                r"s_cbranch_scc1 \.LBB\d+_\d+|s_cmp_lt_[iu]32 s<1>, s<1>"
+                r"|global_load_async_to_lds_b32 v\d+, v\d+, s<2> offset:(?:8|12)",
+                form,
+            ):
+                if op == "global_load_async_to_lds_b32":
+                    addresses.update(regs)
+                shape.append(form)
+                step(regs)
+                continue
+            # Keep all loop reads explicit, even copies. Each corresponding
+            # instruction supplies a shared result after its inputs agree.
+            if loop and re.fullmatch(r"s_mov_b32 s<1>, (?:s<1>|exec_lo|-?\d+)", form):
+                shape.append(form)
+                step(regs[1:], regs[:1], fresh(len(shape), 1))
+                continue
+        if barrier or loop == []:
             # A barrier does not change EXEC. Keep each save at its actual
             # issue point but share its value until the next EXEC write.
             if form == "s_mov_b32 s<1>, exec_lo":
@@ -3092,6 +3119,7 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
                     "unsupported barrier EXEC update",
                 )
                 exec_version += 1
+        if barrier:
             if line == "s_barrier_wait -1":
                 # Ignore the wait position within a run of pure VGPR adds.
                 # Preserve its order relative to all memory operations.
@@ -3112,6 +3140,8 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
                 continue
         if re.fullmatch(r"s_clause 0x[1236]", line):
             continue
+        if loop and op in ("s_wait_kmcnt", "s_wait_xcnt"):
+            shape.append(form)
         if line == "s_wait_kmcnt 0x0":
             pending.clear()
             kernarg_addresses.clear()
@@ -3137,6 +3167,7 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
                 and int(m[1]) == 32 * int(m[2]),
                 "changed kernarg address or width",
             )
+            require(not loop, "loop kernarg load")
             loads.append(form)
             step([], groups[0], fresh(form, len(groups[0])))
             if kernarg_xcnt:
@@ -3146,7 +3177,7 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
         if m := re.fullmatch(
             r"s_mov_b(32|64) s<(\d+)>, (s<\2>|-?\d+|0x[\da-f]+)", form
         ):
-            require(int(m[1]) == 32 * int(m[2]), "wrong move width")
+            require(not loop and int(m[1]) == 32 * int(m[2]), "wrong move width")
             src = groups[1] if len(groups) == 2 else fresh(m[3], len(regs))
             step([], groups[0], src)
             continue
@@ -3250,6 +3281,40 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
         if op.startswith("s_load_"):
             pending.update(regs[:count])
     return (shape, sorted(loads)), tuple(steps)
+
+
+def async_loop(a, b):
+    slots = {}
+
+    def split(ops):
+        bounds = []
+        shape, steps = kernel_trace(ops, slots, kernarg_xcnt=True, loop=bounds)
+        require(len(bounds) == 2, "expected one backedge")
+        start, end = bounds
+        written, live = set(), []
+        for reads, copies in steps[start:]:
+            live.extend(r for r in reads if r not in written)
+            require(all(src >= 256 for _, src in copies), "untracked loop copy")
+            written.update(dst for dst, _ in copies)
+        return shape, steps[:start], steps[start:end], steps[end:], live
+
+    left, entry, body, tail, src = split(a)
+    right, other, iteration, exit_ops, dst = split(b)
+    require(left == right and len(src) == len(dst), "different loop operations")
+    # Include values used only on exit. Pair all reads before the first
+    # definition and check the relation at entry and again on the backedge.
+    pairs = sorted(set(zip(src, dst)))
+    require(len(pairs) == len(set(src)) == len(set(dst)), "inconsistent live inputs")
+
+    def trace(prefix, loop, suffix, index):
+        live = tuple(pair[index] for pair in pairs)
+        observe = (live, ())
+        reset = ((), tuple((r, 256 + len(slots) + i) for i, r in enumerate(live)))
+        return prefix + (observe, reset) + loop + (observe,) + suffix
+
+    return a, b, "loop entry and backedge inputs", (
+        "trace", trace(entry, body, tail, 0), trace(other, iteration, exit_ops, 1)
+    )
 
 
 def kernel_dataflow(a, b, *, kernarg_xcnt=False):
@@ -6122,14 +6187,15 @@ def cases(before, after, output=None):
                     )
                     and "; asyncmark(" in body
                     and "s_mov_b32 exec_lo, 63" in b
-                    and not any(x.startswith("s_cbranch_") for x in b)
                 ):
-                    kind = "async_flow"
+                    loop = any(x.startswith("s_cbranch_") for x in a + b)
+                    kind = "async_loop" if loop else "async_flow"
                     require(
-                        async_events(old[fn], base, fn) == async_events(body, new, fn),
+                        async_events(old[fn], base, fn, loop=loop)
+                        == async_events(body, new, fn, loop=loop),
                         "changed async stages",
                     )
-                    result = kernel_dataflow(a, b, kernarg_xcnt=True)
+                    result = async_loop(a, b) if loop else kernel_dataflow(a, b, kernarg_xcnt=True)
                 elif (
                     kind == "changed"
                     and ir[0].startswith("define amdgpu_kernel ")
@@ -8360,6 +8426,10 @@ def render_comment(template, base, head, totals, revision):
         "prefetch": (
             "prefetch address words",
             "We compared pointer words and shader load results, checking XCNT before GFX1250 address reuse. This assumes shared load and first-lane results and excludes cache behavior and hardware timing.",
+        ),
+        "async_loop": (
+            "asynchronous loop operands",
+            "We compared stage order and scalar inputs at loop entry, an arbitrary iteration and exit. This assumes shared operation results and excludes memory effects and hardware timing.",
         ),
         "async_flow": (
             "asynchronous transfer operands",
