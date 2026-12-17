@@ -5454,6 +5454,21 @@ theorem {name} :
     {actual} = [0, 1] ∧ ({requested} : List (BitVec 1)) ≠ {actual} := by decide +kernel
 #print axioms {name}
 """
+    if pair[0] == "bf8_snan":
+        # Instantiate the low return byte of the same pack, including MODE.
+        _, width, low = pair
+        witness = "0x7c01" if width == 16 else "0x7f800001"
+        regs = sorted(set(re.findall(rf"\b{REG}\b", low)) - {"v0"})
+        zeros = "".join(f"    let {reg} : BitVec 32 := 0\n" for reg in regs)
+        return f"""
+theorem {name} :
+    let v0 : BitVec 32 := {witness}
+    let mode : BitVec 32 := 0
+{zeros}    let byte := {low}.setWidth 8
+    Format.f{width}.classify (v0.setWidth {width}) = .signalingNaN ∧
+    byte = 0x7f ∧ Format.bf8E5M2.classify byte = .quietNaN := by decide +kernel
+#print axioms {name}
+"""
     if pair[0] == "fp8_zero":
         _, width, fmt, code, nan = pair
         bf8 = str(fmt == "bf8").lower()
@@ -5943,7 +5958,10 @@ def verify(out, proofs):
                 if result and result.get(name) == "PROVED":
                     passed[name] = "UNKNOWN"
     for pair, name in proofs.items():
-        if pair[0] in ("scale_order", "field_domain") and passed.get(name) == "PROVED":
+        if (
+            pair[0] in ("scale_order", "field_domain", "bf8_snan")
+            and passed.get(name) == "PROVED"
+        ):
             # A diagnostic theorem does not prove the original property.
             passed[name] = "UNKNOWN"
         mismatch = pair[0] in ("bfe_width", "mixed_ovfl") or (
@@ -7705,6 +7723,13 @@ def cases(before, after, output=None):
                             result = fp8_call(ir, b, gfx13=True)
                     else:
                         result = saturated_pack(ir, b)
+                        _, half, fmt = fp8_conversion(ir)
+                        if fmt == "bf8":
+                            yield fn, line, kind, result, ""
+                            kind = "bf8_snan"
+                            _, _, packed, _ = result[-1]
+                            pair = (kind, 16 if half else 32, packed[0])
+                            result = ir, b, "BF8 model signaling NaN witness", pair
                 elif (
                     kind == "added"
                     and " = select i1 " in body
@@ -10709,6 +10734,10 @@ def render_comment(template, base, head, totals, revision):
             "BF8 infinity constants",
             "We checked the low return bits of scalar and packed infinity constants against OCP E5M2 conversion with the IR saturation flag.",
         ),
+        "bf8_snan": (
+            "GFX13 BF8 signaling NaNs",
+            "The assumed OCP model alone cannot establish hardware signaling NaN preservation.",
+        ),
         "fp8_zero": (
             "Software FP8 signed zeros",
             "We checked the sign bit selected for both zero inputs through the infinity and NaN selections and result packing.",
@@ -10802,6 +10831,7 @@ def render_comment(template, base, head, totals, revision):
             label = {
                 "file": "unsupported file" + ("s" if n != 1 else ""),
                 "removed": "removed tests",
+                "bf8_snan": "GFX13 BF8 signaling NaN cases under the OCP model",
             }.get(kind, kind + " cases")
             gaps.append(f"{n} {label}" if kind == "file" else f"{n} unchecked {label}")
     mismatches = totals.get(("fp8_inf", "MISMATCH"), 0)
@@ -10826,7 +10856,11 @@ def render_comment(template, base, head, totals, revision):
     if totals["added", "PROVED"] or totals["added", "NATIVE"]:
         scope += "\nFor added tests, we compared IR operations with expected instructions on defined inputs."
     for kind, (_, description) in scopes.items():
-        if totals[kind, "PROVED"] or totals.get((kind, "MISMATCH")):
+        if (
+            totals[kind, "PROVED"]
+            or totals.get((kind, "MISMATCH"))
+            or (kind == "bf8_snan" and totals[kind, "UNKNOWN"])
+        ):
             scope += "\n" + description
     output, exit_status = result_summary(totals)
     mir = any(kind.startswith("mir_") for kind, _ in totals)
@@ -11022,6 +11056,9 @@ def main():
                 reason = "bv_decide uses native evaluation"
             if passed.get(lemma) == "UNKNOWN" and by_name[lemma][0] == "ordered":
                 reason = "ordering of second matrix-scale increment unknown"
+            if passed.get(lemma) == "UNKNOWN" and kind == "bf8_snan":
+                width = by_name[lemma][1]
+                reason = f"OCP model quiets an f{width} signaling NaN to 0x7f, GFX13 hardware unverified"
             if lemma and lemma not in passed:
                 reason = "Lean did not prove the goal, see proofs.log"
             if status == "MISMATCH" and kind == "bf8_constant":

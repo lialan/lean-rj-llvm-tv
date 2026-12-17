@@ -1152,6 +1152,27 @@ ret i8 %r
         self.assertIsNone(check(text, asm + asm))
         self.assertIsNone(check(text.replace("-NEXT", ""), asm))
 
+        bf = text.replace("Float8E4M3FN", "Float8E5M2").replace("_fp8_", "_bf8_")
+        emitted = asm.replace("_fp8_", "_bf8_")
+        pack, diagnostic = verifier.cases("", bf, lambda _: [emitted])
+        self.assertEqual(diagnostic[2], "bf8_snan")
+        totals = Counter({("fp8", "PROVED"): 1, ("bf8_snan", "UNKNOWN"): 1})
+        draft = verifier.render_comment(
+            ROOT / "docs/PR-comment-template.md", "a" * 40, "b" * 40, totals, "c" * 40
+        )
+        self.assertIn("cannot establish hardware signaling NaN preservation", draft)
+        self.assertIsNone(check(bf, asm))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            verifier, "prepare_model", return_value=ROOT
+        ):
+            proofs = {pack[3][-1]: "case1", diagnostic[3][-1]: "case2"}
+            self.assertEqual(
+                verifier.verify(Path(tmp), proofs),
+                {"case1": "PROVED", "case2": "UNKNOWN"},
+            )
+            with patch.object(verifier, "check", return_value={}):
+                self.assertEqual(verifier.verify(Path(tmp), proofs), {})
+
     def test_fp8_bytes(self):
         ir = """define <2 x i8> @f(<2 x half> %x) {
 %r = call <2 x i8> @llvm.convert.to.arbitrary.fp.v2i8.v2f16(<2 x half> %x, metadata !"Float8E4M3FN", metadata !"round.tonearest", i1 true)
