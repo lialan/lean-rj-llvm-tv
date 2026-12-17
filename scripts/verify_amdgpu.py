@@ -3759,6 +3759,7 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
 
 def async_loop(a, b):
     slots = {}
+    paths = []
 
     def split(ops):
         bounds = []
@@ -3768,7 +3769,9 @@ def async_loop(a, b):
         # Check both immediate exit and one taken backedge. The latter
         # carries pending addresses into writes before the next issue.
         repeated = events[:last] + events[first:]
-        check_kernel_results(ops[:branch] + ops[header:])
+        second = ops[:branch] + ops[header:]
+        check_kernel_results(second)
+        paths.extend((ops, second))
         written, live = set(), []
         for reads, copies in steps[start:]:
             live.extend(r for r in reads if r not in written)
@@ -3791,7 +3794,8 @@ def async_loop(a, b):
         return prefix + (observe, reset) + loop + (observe,) + suffix
 
     pair = "trace", trace(entry, body, tail, 0), trace(other, iteration, exit_ops, 1)
-    return a, b, "loop entry and backedge inputs", xcnt_proof(pair, *before, *after)
+    proof = xcnt_proof(pair, *before, *after)
+    return a, b, "loop entry and backedge inputs", kernel_ds_proof(proof, paths)
 
 
 def kernel_dataflow(a, b, *, kernarg_xcnt=False):
@@ -3799,7 +3803,8 @@ def kernel_dataflow(a, b, *, kernarg_xcnt=False):
     left, src, before = kernel_trace(a, slots, kernarg_xcnt=kernarg_xcnt)
     right, dst, after = kernel_trace(b, slots, kernarg_xcnt=kernarg_xcnt)
     require(left == right, "different kernel operations")
-    return a, b, "fallthrough scalar inputs", xcnt_proof(("trace", src, dst), before, after)
+    proof = xcnt_proof(("trace", src, dst), before, after)
+    return a, b, "fallthrough scalar inputs", kernel_ds_proof(proof, (a, b))
 
 
 PACKED_SCALAR = re.compile(r"v_pk_(?:add_nc_u64|(?:add|mul|fma)_f64) .*\bs\[")
@@ -3877,6 +3882,14 @@ def fp64_sign_output(text, fn):
     return ops, fp64_signs(ops)
 
 
+DS_RESULT = re.compile(r"ds_(?:load_b|\w+_rtn_[biu])(32|64|128) ")
+
+
+def kernel_ds_proof(proof, paths):
+    traces = tuple(ds_events(ops) for ops in paths if any(DS_RESULT.match(x) for x in ops))
+    return ("ds_wait", proof, traces) if traces else proof
+
+
 def ds_events(ops):
     # Between DS issues and waits only the set of VGPR accesses matters.
     # Record both sides of dual instructions, including overwrites.
@@ -3888,7 +3901,7 @@ def ds_events(ops):
             touched.clear()
 
     for line in ops:
-        if wait := re.fullmatch(r"s_wait_dscnt 0x([0-9a-f]+)", line):
+        if wait := re.fullmatch(r"s_wait_(?:loadcnt_)?dscnt 0x([0-9a-f]+)", line):
             flush()
             events.append(f".wait {int(wait[1], 16)}")
             continue
@@ -3896,7 +3909,11 @@ def ds_events(ops):
         for lo, hi in re.findall(r"\bv(?:\[)?(\d+)(?::(\d+)\])?", line):
             require(int(lo) <= int(hi or lo) < 512, "invalid DS trace VGPR")
             touched.update(range(int(lo), int(hi or lo) + 1))
-        if issue:
+        if result := DS_RESULT.match(line):
+            flush()
+            regs = vector_result(line, int(result[1]) // 32)
+            events.append(f".issue {regs}")
+        elif issue:
             flush()
             dst = re.match(r"\w+ v(?:\[(\d+):(\d+)\]|(\d+)), ", line)
             require(dst, "invalid DS result")
@@ -4094,7 +4111,9 @@ def check_origins(src, dst):
 def arithmetic_dataflow(a, b, xcnt):
     result = kernel_dataflow(a, b, kernarg_xcnt=xcnt)
     pair = result[-1]
-    _, src, dst = pair[1] if pair[0] == "capture" else pair
+    while pair[0] in ("capture", "ds_wait"):
+        pair = pair[1]
+    _, src, dst = pair
     check_origins(src, dst)
     return result
 
@@ -5369,12 +5388,12 @@ def lean_events(events):
 
 def theorem(name, pair):
     capture = intro = ""
-    if pair[0] in ("capture", "ds_wait"):
+    while pair[0] in ("capture", "ds_wait"):
         kind, pair, paths = pair
         event, check = ("XEvent", "safeXWait") if kind == "capture" else ("DsEvent", "safeDsWait")
         checks = ", ".join("[" + ", ".join(path) + "]" for path in paths)
-        capture = f"([{checks}] : List (List {event})).all {check} = true ∧\n    "
-        intro = "\n  refine ⟨by decide +kernel, ?_⟩"
+        capture += f"([{checks}] : List (List {event})).all {check} = true ∧\n    "
+        intro += "\n  refine ⟨by decide +kernel, ?_⟩"
     if pair[0] == "abi_records":
         _, fields, data = pair
         return f"""

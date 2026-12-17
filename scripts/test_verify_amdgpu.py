@@ -2738,6 +2738,38 @@ define amdgpu_kernel void @f(i64 %a, i64 %b) {{
         with self.assertRaisesRegex(ValueError, "different kernel operations"):
             verifier.kernel_dataflow(ops, [x.replace("v0.h", "v0.l") for x in ops])
 
+    def test_kernel_ds_waits(self):
+        def trace(wait, use, address="s_wait_xcnt 0x0"):
+            ops = [
+                "global_prefetch_b8 v0, s[6:7] scope:SCOPE_SE",
+                address,
+                "s_mov_b32 s7, 0",
+                "ds_add_rtn_u64 v[2:3], v0, v[2:3]",
+                wait,
+                use,
+                "s_endpgm",
+            ]
+            return verifier.arithmetic_dataflow(ops, ops, True)[-1]
+
+        read = "v_readfirstlane_b32 s1, v3"
+        done = "s_wait_dscnt 0x0"
+        both = "s_wait_loadcnt_dscnt 0x0"
+        good = trace(done, read)
+        theorem = verifier.theorem("checkBoth", good)
+        self.assertIn("safeDsWait", theorem)
+        self.assertIn("safeXWait", theorem)
+        self.check_proofs(
+            [good, trace(both, "v_mov_b32_e32 v2, 0")],
+            [
+                trace("s_wait_loadcnt 0x0", read),
+                trace("s_wait_xcnt 0x0", "v_mov_b32_e32 v2, 0"),
+                trace(done, read, "s_wait_kmcnt 0x0"),
+            ],
+        )
+        with self.assertRaisesRegex(ValueError, "invalid vector load"):
+            ops = ["ds_load_b64 v[0:2], v3", "s_endpgm"]
+            verifier.kernel_dataflow(ops, ops)
+
     def test_kernel_load_readiness(self):
         first = "global_load_b128 v[0:3], v8, s[2:3]"
         last = "global_load_b128 v[4:7], v8, s[2:3] offset:16"
