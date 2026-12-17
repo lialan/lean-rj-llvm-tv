@@ -6704,6 +6704,30 @@ private theorem dotPack (units grid : Int) (neg : Bool) :
 
 
 def theorem(name, pair):
+    if pair[0] == "vote_vcc":
+        return f"""
+theorem {name} (active pred : BitVec 64) :
+    activeMask active pred = active &&& pred := activeMask_eq _ _
+#print axioms {name}
+"""
+    if pair[0] == "vote_sgpr":
+        return f"""
+theorem {name} (active : BitVec 64) (x : BitVec 32) :
+    x &&& 1 = (x.setWidth 1).setWidth 32 ∧
+    cselect active 0 (x &&& 1) = (if x.setWidth 1 = 0 then 0 else active) := by
+  have low : x &&& 1 = (x.setWidth 1).setWidth 32 := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [BitVec.getLsbD_setWidth]
+    grind
+  refine ⟨low, ?_⟩
+  simp only [cselect, BitVec.and_assoc, BitVec.and_self, low]
+  have h : x.setWidth 1 = 0 ∨ x.setWidth 1 = 1 := by
+    generalize x.setWidth 1 = b
+    exact (by decide +kernel : ∀ y : BitVec 1, y = 0 ∨ y = 1) b
+  rcases h with h|h <;> simp [h] <;> decide +kernel
+#print axioms {name}
+"""
     if pair[0] == "wqm_kill":
         width = pair[1]
         return f"""
@@ -10371,8 +10395,39 @@ def check_generic_body(doc, entry, dst):
         require(key in names, "undefined emitted MIR operand")
         return names[key] + (m[2] or "")
 
-    actual = re.sub(r"(%[0-9]+)(:_|:sreg_32|:sreg_64|:vgpr_32)?", resolve, "\n".join(mir_body(doc)))
+    actual = re.sub(r"(%[0-9]+)(:_|:sreg_32|:sreg_64|:vgpr_32|:sgpr|:vgpr|:vcc)?", resolve, "\n".join(mir_body(doc)))
     require(actual.splitlines() == entry + dst, "llc differs from generic MIR checks")
+
+
+def mir_vote(entry, src, dst):
+    # Both the scalar comparison and G_TRUNC supply bit zero. A vector
+    # comparison already produces the lane predicate in the VCC bank.
+    scalar = entry == ["bb.0:", "liveins: $sgpr0, $sgpr1"]
+    bank = "sgpr" if scalar else "vgpr"
+    require(entry == ["bb.0:", f"liveins: ${bank}0, ${bank}1"], "unexpected vote inputs")
+    trunc = scalar and len(src) == 3
+    inputs = range(1 if trunc else 2)
+    raw = [f"%{i}:_(s32) = COPY ${bank}{i}" for i in inputs]
+    ops = [f"%{i}:{bank}(s32) = COPY ${bank}{i}" for i in inputs]
+    if trunc:
+        raw.append("%1:_(s1) = G_TRUNC %0")
+    else:
+        cmp = "G_ICMP intpred(ne), %0"
+        raw.append(f"%2:_(s1) = {cmp}, %1")
+        result = "sgpr(i32)" if scalar else "vcc(s1)"
+        ops.append(f"%2:{result} = {cmp}(s32), %1")
+    if scalar:
+        n = len(ops)
+        ops.extend([
+            f"%{n}:sgpr(i32) = G_CONSTANT i32 1",
+            f"%{n+1}:sgpr(i32) = G_AND %{n-1}, %{n}",
+            f"%{n+2}:vcc(s1) = G_AMDGPU_COPY_VCC_SCC %{n+1}(i32)",
+        ])
+    call = "G_INTRINSIC_CONVERGENT intrinsic(@llvm.amdgcn.wqm.vote)"
+    raw.append(f"%{len(raw)}:_(s1) = {call}, %{len(raw)-1}")
+    ops.append(f"%{len(ops)}:vcc(s1) = {call}, %{len(ops)-1}(s1)")
+    require(src == raw and dst == ops, "unmatched vote predicate or register bank")
+    return ("vote_sgpr",) if scalar else ("vote_vcc",)
 
 
 def mir_field(src, dst, *, diagnose=False):
@@ -12575,6 +12630,36 @@ def mir_cases(before, after, output=None):
         return actual
 
     commands = runs(after)
+    if commands == [
+        "llc -mtriple=amdgpu8.03 -run-pass='amdgpu-reg-bank-select,amdgpu-reg-bank-legalize' "
+        "%s -o - | FileCheck %s"
+    ] and "@llvm.amdgcn.wqm.vote" in after:
+        blocks = documents(after)
+        require(blocks and not re.search(r'"target-(cpu|features)"', after), "unexpected vote target")
+        line = after.splitlines().index("# RUN: " + commands[0]) + 1
+        actual = emitted(line, "amdgpu8.03", blocks)
+        for name in sorted(documents(before).keys() - blocks.keys()):
+            yield name, line, "removed", None, "removed test"
+        for name, doc in blocks.items():
+            try:
+                raw = mir_body(doc)
+                checks = re.findall(r"^\s*; CHECK([\w-]*): +(.+)$", doc, re.M)
+                require(
+                    len(raw) >= 5 and checks[:3] == [
+                        ("-LABEL", "name: " + name), ("", raw[1]), ("-NEXT", "{{  $}}"),
+                    ] and all(k == "-NEXT" for k, _ in checks[3:]),
+                    "incomplete vote bank checks",
+                )
+                dst = mir_operations([op for _, op in checks[3:]])
+                require(len(dst) == len(checks) - 3, "unexpected vote block")
+                pair = mir_vote(raw[:2], raw[2:], dst)
+                if actual:
+                    check_generic_body(actual[name], raw[:2], dst)
+            except ValueError as e:
+                yield name, line, "mir_vote", None, str(e)
+            else:
+                yield name, line, "mir_vote", (raw, dst, "vote inputs", pair), ""
+        return
     hazard = (
         "llc -mtriple=amdgpu13.10 -run-pass=si-insert-waitcnts,post-RA-hazard-rec "
         "%s -o - | FileCheck -check-prefix=GFX1310 %s"
@@ -13705,6 +13790,10 @@ def render_comment(template, base, head, totals, revision):
             "offset calculations",
             "We checked byte offsets on the listed path, assuming the same descriptor and selected lane, with IR no-wrap premises where used. This excludes access validity and load merging.",
         ),
+        "mir_vote": (
+            "vote input masks",
+            "We checked the active vote inputs after bank legalization given shared comparison bits and an SCC broadcast to active lanes. This excludes later instruction selection.",
+        ),
         "wqm_vote": (
             "active quad votes",
             "We checked vote masks on active lanes against the head IR given the same comparison predicates. This includes conditional EXEC restoration and kill masks where present. It excludes exports, scheduling and floating-point arithmetic.",
@@ -13910,6 +13999,7 @@ def main():
                             "si-mode-register " in run
                             or "-run-pass=legalizer " in run
                             or "print<gisel-value-tracking>" in run
+                            or "amdgpu-reg-bank-select,amdgpu-reg-bank-legalize" in run
                             or "amdgpu-postlegalizer-combiner " in run
                             or (
                                 "si-optimize-exec-masking " in run

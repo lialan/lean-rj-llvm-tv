@@ -759,6 +759,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   path. The IR arithmetic wraps at 32 bits. The final instruction immediate is added
   without wrapping. Any required IR `nuw` hypotheses appear in the theorem. The check
   excludes access validity and the legality of merging loads.
+* `mir_vote` checks the GFX803 vote input after register bank legalization.
+  Scalar inputs broadcast bit zero to active lanes. Vector comparisons use VCC
+  directly. This assumes shared comparison bits and models the SCC copy as
+  an active-lane broadcast. With `--llc-output`, supply the head MIR.
 * `wqm_vote` checks Wave32 and Wave64 pixel shader votes against the head IR.
   Each quad votes on active lanes only. Lean checks the returned selection mask
   for shared comparison predicates, including nested votes and SCC selects.

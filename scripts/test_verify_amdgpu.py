@@ -497,6 +497,48 @@ define amdgpu_kernel void @f(ptr addrspace(1) %out, i32 %x, i32 %w) {{
                 {"case1": "MISMATCH", "case2": "MISMATCH"},
             )
 
+    def test_mir_vote(self):
+        run = ("# RUN: llc -mtriple=amdgpu8.03 -run-pass='amdgpu-reg-bank-select,"
+               "amdgpu-reg-bank-legalize' %s -o - | FileCheck %s\n")
+        entry = "---\nname: f\nlegalized: true\nbody: |\n  bb.0:\n    liveins: $sgpr0, $sgpr1\n"
+        call = "G_INTRINSIC_CONVERGENT intrinsic(@llvm.amdgcn.wqm.vote)"
+        text = run + entry + f"""    ; CHECK-LABEL: name: f
+    ; CHECK: liveins: $sgpr0, $sgpr1
+    ; CHECK-NEXT: {{{{  $}}}}
+    ; CHECK-NEXT: [[X:%[0-9]+]]:sgpr(s32) = COPY $sgpr0
+    ; CHECK-NEXT: [[C:%[0-9]+]]:sgpr(i32) = G_CONSTANT i32 1
+    ; CHECK-NEXT: [[A:%[0-9]+]]:sgpr(i32) = G_AND [[X]], [[C]]
+    ; CHECK-NEXT: [[V:%[0-9]+]]:vcc(s1) = G_AMDGPU_COPY_VCC_SCC [[A]](i32)
+    ; CHECK-NEXT: [[W:%[0-9]+]]:vcc(s1) = {call}, [[V]](s1)
+    %0:_(s32) = COPY $sgpr0
+    %1:_(s1) = G_TRUNC %0
+    %2:_(s1) = {call}, %1
+...
+"""
+        out = '  target triple = "amdgpu8.03"\n' + entry + f"""    %0:sgpr(s32) = COPY $sgpr0
+    %5:sgpr(i32) = G_CONSTANT i32 1
+    %6:sgpr(i32) = G_AND %0, %5
+    %7:vcc(s1) = G_AMDGPU_COPY_VCC_SCC %6(i32)
+    %3:vcc(s1) = {call}, %7(s1)
+...
+"""
+        def row(src, body):
+            return next(verifier.mir_cases("", src, lambda line: [body]))[3]
+
+        self.assertIsNone(row(text, out.replace("%6(i32)", "%5(i32)")))
+        self.assertIsNone(row(text.replace("i32 1", "i32 2"), out.replace("i32 1", "i32 2")))
+        self.assertIsNone(row(text.replace("G_TRUNC %0", "G_TRUNC %1"), out))
+        src = ["%0:_(s32) = COPY $vgpr0", "%1:_(s32) = COPY $vgpr1",
+               "%2:_(s1) = G_ICMP intpred(ne), %0, %1", f"%3:_(s1) = {call}, %2"]
+        dst = ["%0:vgpr(s32) = COPY $vgpr0", "%1:vgpr(s32) = COPY $vgpr1",
+               "%2:vcc(s1) = G_ICMP intpred(ne), %0(s32), %1", f"%3:vcc(s1) = {call}, %2(s1)"]
+        live = ["bb.0:", "liveins: $vgpr0, $vgpr1"]
+        vector = verifier.mir_vote(live, src, dst)
+        dst[2] = dst[2].replace("(ne)", "(eq)")
+        with self.assertRaises(ValueError):
+            verifier.mir_vote(live, src, dst)
+        self.check_proofs([row(text, out)[-1], vector], [])
+
     def test_wqm_vote(self):
         text = """; RUN: llc -global-isel=0 -mtriple=amdgpu10.10 < %s | FileCheck %s
 define amdgpu_ps float @f(i32 %v0, i32 %v1) #1 {
