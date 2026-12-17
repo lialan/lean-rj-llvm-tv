@@ -760,18 +760,19 @@ The `kind` column identifies the property proved. Each check has a limited scope
   without wrapping. Any required IR `nuw` hypotheses appear in the theorem. The check
   excludes access validity and the legality of merging loads.
 * `atomic_vote` checks the store mask for two true votes around a buffer
-  atomic add. Lean checks EXEC restoration and the SCC branch for any
-  subset of active lanes selected for the atomic. This includes the
-  single-vote lowering. For the constant add of five, the extractor also
+  atomic add. Lean checks the SCC branch and the store mask, including
+  the single-vote lowering. For the constant add of five, the extractor also
   checks the count, rank, election and broadcast instructions through the store.
   Modeling BCNT as population and MBCNT as separate low and high prefix counts,
   Lean proves that rank zero selects the first active lane and that the wave
   delta and each active lane's stored word agree with serialized lane order.
   For both combined paths, Lean derives the election mask from the U32
   comparison with zero. CMPX and CMP followed by AND_SAVEEXEC select
-  the same first active lane on nonempty EXEC. Given the prior word
-  at that lane, the pinned
-  `readFirstLane` model returns it regardless of the other lanes' contents.
+  the same first active lane on nonempty EXEC. Lean uses that mask
+  to check EXEC restoration and proves that the election mask is empty
+  exactly when the input EXEC is empty. Given the prior word at the
+  elected lane, the pinned `readFirstLane` model returns it regardless
+  of the other lanes' contents.
   This assumes a shared atomic address and a returning atomic add.
   For varying addends combined by DPP, the extractor checks the complete
   instruction sequence apart from delays and NOPs. Lean tracks ordered

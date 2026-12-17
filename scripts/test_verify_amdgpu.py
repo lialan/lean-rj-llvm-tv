@@ -913,6 +913,8 @@ s_endpgm"""
             ("s_wait_loadcnt 0x0\nv_readfirstlane_b32 s4, v1", "v_readfirstlane_b32 s4, v1\ns_wait_loadcnt 0x0"),
             ("exec_hi, v0", "exec_lo, v0"),
             ("v_cmpx_eq_u32_e32", "v_cmpx_ne_u32_e32"),
+            ("s_cbranch_execz .LBB0_3", "s_cbranch_execnz .LBB0_3"),
+            ("s_or_b64 exec, exec, s[12:13]", "s_or_b64 exec, exec, s[14:15]"),
             ("s14, s[14:15]", "s14, exec"),
             ("s14, s14, 5", "s14, s14, 6"),
             ("s4, v1", "s4, v0"),

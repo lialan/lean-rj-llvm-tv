@@ -5978,7 +5978,7 @@ private def electionMask {w : Nat} (active : BitVec w) :=
 -- CMPX writes EXEC directly. CMP followed by SAVEEXEC intersects it with EXEC again.
 private def atomicBroadcast {w : Nat} (active : BitVec w) (old : BitVec 32) : Prop :=
   let mask := electionMask active
-  (andSaveexec mask active).exec = mask ∧
+  (andSaveexec mask active).exec = mask ∧ (mask = 0 ↔ active = 0) ∧
     (active ≠ 0 →
       (∀ i : Fin w, mask.getLsbD i ↔ i.val = RjArith.Lane.firstActiveLane active) ∧
       ∀ rest : RjArith.Vgpr w, RjArith.Lane.readFirstLane 0 0 active
@@ -5991,7 +5991,8 @@ private theorem atomicBroadcastOk {w : Nat} (hw : w ≤ 64) (active : BitVec w) 
   constructor
   · simp only [mask, electionMask, voteCmp_eq, andSaveexec, storeExec, andB, withScc]
     rw [BitVec.and_comm active, BitVec.and_assoc, BitVec.and_self]
-  intro h
+  by_cases h : active = 0
+  · simp [mask, electionMask, voteCmp_eq, h]
   have elected (i : Fin w) : mask.getLsbD i ↔
       active.getLsbD i = true ∧ BitVec.ofNat 32 (laneRank active.getLsbD i) = 0 := by
     simp only [mask, electionMask, voteCmp_eq, Bool.false_eq_true, ↓reduceIte, irEqual,
@@ -6013,8 +6014,11 @@ private theorem atomicBroadcastOk {w : Nat} (hw : w ≤ 64) (active : BitVec w) 
     · intro hi
       rw [hi]
       exact ⟨live, lower⟩
-  refine ⟨unique, fun rest => ?_⟩
   have chosen := (unique ⟨_, bound⟩).mpr rfl
+  have nonempty : mask ≠ 0 := by
+    intro zero
+    simp [zero] at chosen
+  refine ⟨iff_of_false nonempty h, fun _ => ⟨unique, fun rest => ?_⟩⟩
   change Except.ok (RjArith.Vgpr.lane _ _) = _
   simp [RjArith.Vgpr.lane, RjArith.Vgpr.mapExec, bound, ← BitVec.getLsbD_eq_getElem, chosen]
 
@@ -6166,7 +6170,7 @@ private def atomicMasks {w : Nat} (active pred : BitVec w) : Prop :=
     let source := vote active &&& vote active &&& active
     let first := (wqm active).1
     let outer := andSaveexec active active
-    let inner := andSaveexec (activeMask outer.exec pred) outer.exec
+    let inner := andSaveexec pred outer.exec
     let joined := (orB inner.exec inner.d).1
     let restored := (orB joined outer.d).1
     let second := (wqm restored).1
@@ -6184,7 +6188,7 @@ private theorem atomicMasksOk {w : Nat} (h : w = 32 ∨ w = 64)
     intro i hi
     simp
     grind
-  simp only [orSaveexec, andSaveexec, storeExec, activeMask_eq, orB, andB, withScc,
+  simp only [orSaveexec, andSaveexec, storeExec, orB, andB, withScc,
     ← BitVec.and_assoc, BitVec.and_self, BitVec.or_self, join, voteResult h, voteActive h]
   simp [scc]
 """
@@ -7298,18 +7302,18 @@ theorem {name} (active : BitVec 64) (x : BitVec 32) (i : Nat) (hi : i < 64) :
         _, width, legacy = pair
         wave = str(legacy).lower()
         return f"""
-theorem {name} (active pred : BitVec {width}) (old : BitVec 32) (x : Nat → BitVec 32)
+theorem {name} (active : BitVec {width}) (old : BitVec 32) (x : Nat → BitVec 32)
     (i : Fin {width}) :
     let p := active.getLsbD
     let value := fun j => RjArith.Lane.cndmaskWord false 0 (p j) 0 0 (x j)
-    atomicMasks active pred ∧ atomicBroadcast active old ∧
+    atomicMasks active (electionMask active) ∧ atomicBroadcast active old ∧
       (BitVec.ofNat 32 (laneRank p i) = 0 ↔ ∀ j < i.val, p j = false) ∧
       (∀ a b, scanSum value (a ++ b) =
         (carryLane .add false (scanSum value a) (scanSum value b) false).1) ∧
       old + scanSum value (inclusive {width - 1}) = serialScan p x old {width} ∧
       (carryLane .add false old (scanSum value (shifted {wave} i)) false).1 =
         serialScan p x old i := by
-  refine ⟨atomicMasksOk (by decide) active pred, atomicBroadcastOk (by decide) active old,
+  refine ⟨atomicMasksOk (by decide) active _, atomicBroadcastOk (by decide) active old,
     rankZero (by decide) _ i, ?_, ?_, ?_⟩
   · simp [scanSum, List.sum_append, scanAdd]
   · rw [show inclusive {width - 1} = List.range {width} by decide +kernel]
@@ -7335,15 +7339,15 @@ theorem {name} (active : BitVec {width}) (v0 prior : RjArith.Vgpr {width}) :
 #print axioms {name}
 """
         return f"""
-theorem {name} (active pred : BitVec {width}) (old : BitVec 32) (i : Fin {width}) :
+theorem {name} (active : BitVec {width}) (old : BitVec 32) (i : Fin {width}) :
     let p := active.getLsbD
     let rank := BitVec.ofNat 32 (laneRank p i)
     let total := BitVec.ofNat 32 ((List.range {width}).countP p)
-    atomicMasks active pred ∧ atomicBroadcast active old ∧
+    atomicMasks active (electionMask active) ∧ atomicBroadcast active old ∧
       (rank = 0 ↔ ∀ j < i.val, p j = false) ∧
       old + mulI32 total 5 = serialAdd p old {width} ∧
       integerMadLane 24 false false 0 0 5 rank old = serialAdd p old i := by
-  refine ⟨atomicMasksOk (by decide) active pred, atomicBroadcastOk (by decide) active old,
+  refine ⟨atomicMasksOk (by decide) active _, atomicBroadcastOk (by decide) active old,
     rankZero (by decide) _ i, ?_⟩
   have b := List.countP_le_length (p := active.getLsbD) (l := List.range i.val)
   rw [List.length_range] at b
