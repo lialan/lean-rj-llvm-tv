@@ -453,9 +453,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   shaders. It requires XCNT before reusing GFX1250 address words and assumes
   shared load and first-lane results. It excludes cache behavior and timing.
 * `buffer_loop` compares GFX1250 buffer load inputs and the first EXEC
-  update. It tracks scalar address words pending an XCNT wait, follows
-  index and descriptor reuse, and matches result packing or a dependent
-  flat load. It assumes shared results for identical loads and comparisons.
+  update. It checks address capture and rejects reads or overwrites of
+  pending index and descriptor words before KMCNT(0). It matches packing
+  or a dependent flat load. It assumes shared results for identical loads
+  and comparisons.
   It excludes subsequent iterations, memory ordering and hardware timing.
 * `image_rename` compares single-block GFX13 indexed image sequences for
   an initially active lane. It checks the WQM save and restore when present,

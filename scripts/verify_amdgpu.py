@@ -2861,15 +2861,17 @@ def buffer_loop_inputs(ops):
     )
     require(descriptor, "unexpected descriptor load")
     for i, r in enumerate(register_words(descriptor[1])):
+        require(r not in regs, "overlapping buffer argument loads")
         regs[r] = f"s{100 + i}"
     events = [".issue .km [4, 5]"] * (1 + int(indexed))
     shape, inputs = [indexed], []
     load = label = None
-    ready = False
+    pending = set(regs) - {"v0"}
 
     def read(r):
         if r in ("0", "15", "null", "off"):
             return r if r.isdigit() else "0"
+        require(r not in pending, "pending buffer argument")
         require(r in regs, "undefined buffer operand")
         return regs[r]
 
@@ -2879,6 +2881,7 @@ def buffer_loop_inputs(ops):
         elif op == "s_wait_loadcnt 0x0" and load:
             break
         elif m := re.fullmatch(r"s_mov_b32 (s[014567]), (0|4|0x3ff)", op):
+            require(m[1] not in pending, "pending buffer argument")
             events.append(f".write [{m[1][1:]}]")
             regs[m[1]] = m[2]
         elif load:
@@ -2889,27 +2892,24 @@ def buffer_loop_inputs(ops):
             shape.append("loop")
         elif op == "s_wait_kmcnt 0x0":
             events.append(".complete .km")
-            ready = True
+            pending.clear()
         elif op == "v_and_b32_e32 v0, 0x3ff, v0":
             regs["v0"] = f"({regs['v0']} &&& 0x3ff)"
         elif m := re.fullmatch(r"v_mov_b32_e32 (v[12]), s6", op):
-            require(ready, "missing index wait")
             regs[m[1]] = read("s6")
         elif op == "v_dual_mov_b32 v1, 0 :: v_dual_mov_b32 v2, s6":
-            require(ready, "missing index wait")
             regs["v1"], regs["v2"] = "0", read("s6")
         elif m := re.fullmatch(
             r"v_dual_mov_b32 v1, (s[06]|0|15) :: v_dual_bitop2_b32 v0, (s[14]), v0 bitop3:0x40",
             op,
         ):
-            require(ready or m[1].isdigit(), "missing index wait")
             regs["v1"], regs["v0"] = read(m[1]), f"({regs['v0']} &&& {read(m[2])})"
         elif m := re.fullmatch(
             r"(buffer_load_b(?:32 v[12]|64 v\[(?:2:3|4:5)\]|128 v\[2:5\]), (off|v[12])), "
             r"(s\[0:3\]|s\[8:11\]), (null|s[57])((?: idxen)?(?: offset:4)? th:TH_LOAD_NT(?:_RT)?)",
             op,
         ):
-            require(ready, "missing descriptor wait")
+            require(not pending, "missing descriptor wait")
             load = m[1].split()[1].rstrip(",")
             shape.append((m[1], m[5]))
             addr = [int(r[1:]) for r in register_words(m[3])]

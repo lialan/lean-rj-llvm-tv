@@ -2442,6 +2442,17 @@ body: |
         self.check_proofs([compare(early)[-1]], [compare(unsafe)[-1]])
         self.assertIsNone(compare(early.replace(ready, wait)))
 
+        # XCNT releases the address, but the index and descriptor can still
+        # write their destination words until KMCNT reaches zero.
+        for reg in ("s6", "s1"):
+            clobber = f"s_mov_b32 {reg}, 0"
+            changed = after.replace(ready, f"{clobber}\n; CHECK-NEXT: {ready}")
+            self.assertIsNone(compare(changed))
+        self.assertIsNone(compare(after.replace("s_load_b32 s6", "s_load_b32 s0")))
+        pending = dual.replace("s6", "0").replace("s4", "s1")
+        changed = kernel("s6", [wait, pending, ready, "s_mov_b32 s6, 0"])
+        self.assertIsNone(compare(changed))
+
     def test_sad_rename(self):
         def kernel(reg, mask, cmp):
             return [
