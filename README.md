@@ -370,6 +370,9 @@ names. Without this option the checks use FileCheck expectations alone.
 
 The `kind` column identifies the property proved. Each check has a limited scope.
 
+* `abi_range` checks `llvm-mc` diagnostics for isolated GFX900 occupancy
+  directives. Lean checks the full signed literal against [1, 10] before
+  any narrowing to the 32-bit object field.
 * `abi_flag` checks individual `amdgpu_abi_waves_per_eu` modules with
   `llvm-as`. Lean checks the observed outcome against the Error merge and
   constant i32 requirements. The IR flag does not impose an occupancy range.

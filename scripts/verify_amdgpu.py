@@ -5105,6 +5105,11 @@ def added(body, b):
 
 
 def theorem(name, pair):
+    if pair[0] == "abi_range":
+        return f"""
+theorem {name} : ¬ (1 ≤ ({pair[1]} : Int) ∧ ({pair[1]} : Int) ≤ 10) := by decide
+#print axioms {name}
+"""
     if pair[0] == "abi_flag":
         _, merge, width, expected = pair
         return f"""
@@ -9244,7 +9249,58 @@ def abi_flags(text, bindir):
             yield name, line, "abi_flag", None, str(e)
 
 
+GFX9_TRIPLE = "-triple=amdgpu9.00-amd-amdhsa"
+
+
+def abi_range(text, bindir):
+    run = f"// RUN: not llvm-mc {GFX9_TRIPLE} %s -filetype=null 2>&1 | FileCheck %s"
+    require(text.startswith(run + "\n"), "unsupported occupancy diagnostic target")
+    diagnostic = "expected .amdgpu_occupancy in the range [1, 10]"
+    check = "// CHECK: :[[@LINE-1]]:{{[0-9]+}}: error: " + diagnostic
+    lines = text.splitlines()
+    indices = [
+        i
+        for i, line in enumerate(lines)
+        if line.strip().startswith(".amdgpu_occupancy")
+    ]
+    require(indices, "missing occupancy diagnostics")
+    for i in indices:
+        m = re.fullmatch(r"\.amdgpu_info (\w+)", lines[i - 1].strip())
+        value = re.fullmatch(r"\.amdgpu_occupancy (-?[0-9]{1,19})", lines[i].strip())
+        require(
+            m and value and lines[i + 1 : i + 2] == [check],
+            "unsupported occupancy diagnostic",
+        )
+        n = int(value[1])
+        require(
+            -(1 << 63) <= n < (1 << 63) and str(n) == value[1],
+            "unsupported occupancy literal",
+        )
+        probe = [lines[i - 1], lines[i]]
+        try:
+            result = abi_tool(
+                bindir,
+                "llvm-mc",
+                [GFX9_TRIPLE, "-filetype=null"],
+                ("\n".join(probe) + "\n").encode(),
+            )
+            errors = result.stderr.decode().splitlines()
+            require(
+                result.returncode == 1
+                and errors
+                and re.fullmatch(
+                    r"<stdin>:2:[0-9]+: error: " + re.escape(diagnostic), errors[0]
+                )
+                and sum("error:" in line for line in errors) == 1,
+                "unexpected occupancy diagnostic",
+            )
+            yield m[1], 1, "abi_range", (probe, errors, "range", ("abi_range", n)), ""
+        except ValueError as e:
+            yield m[1], 1, "abi_range", None, str(e)
+
+
 ABI_TESTS = {
+    "llvm/test/MC/AMDGPU/amdgpu-info-err.s": abi_range,
     "llvm/test/Verifier/AMDGPU/module-flag-abi-waves-per-eu.ll": abi_flags,
 }
 
@@ -9662,7 +9718,7 @@ def main():
         label = Path(path).name if shuffle or abi else path[len(ROOT) :]
         try:
             require(
-                path.endswith((".ll", ".mir"))
+                (abi or path.endswith((".ll", ".mir")))
                 and item["status"] in ("added", "modified"),
                 "unsupported file or change type",
             )

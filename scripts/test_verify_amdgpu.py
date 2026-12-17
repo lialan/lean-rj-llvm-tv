@@ -28,6 +28,36 @@ define i32 @f(i32 %x) {{
 
 
 class SliceTests(unittest.TestCase):
+    def test_abi_range(self):
+        text = """// RUN: not llvm-mc -triple=amdgpu9.00-amd-amdhsa %s -filetype=null 2>&1 | FileCheck %s
+.amdgpu_info f_truncated
+    .amdgpu_occupancy 4294967300
+// CHECK: :[[@LINE-1]]:{{[0-9]+}}: error: expected .amdgpu_occupancy in the range [1, 10]
+"""
+        error = b"<stdin>:2:23: error: expected .amdgpu_occupancy in the range [1, 10]"
+        with patch.object(verifier, "abi_tool") as tool:
+            tool.return_value = CompletedProcess([], 1, stderr=error)
+            (row,) = verifier.abi_range(text, ROOT)
+            self.assertIn(b"4294967300", tool.call_args.args[-1])
+            self.assertEqual(row[3][-1], ("abi_range", 4294967300))
+            for code, message in [
+                (0, b""),
+                (1, error.replace(b":2:", b":3:")),
+                (1, error.replace(b"10", b"16")),
+            ]:
+                tool.return_value = CompletedProcess([], code, stderr=message)
+                self.assertIsNone(next(verifier.abi_range(text, ROOT))[3])
+            for changed in [
+                text.replace("9.00", "12.00"),
+                text.replace("4294967300", "9223372036854775808"),
+            ]:
+                with self.assertRaises(ValueError):
+                    list(verifier.abi_range(changed, ROOT))
+        self.check_proofs(
+            [row[3][-1], ("abi_range", -1), ("abi_range", 0), ("abi_range", 11)],
+            [("abi_range", 10)],
+        )
+
     def test_abi_flags(self):
         text = """; RUN: split-file %s %t
 ; RUN: llvm-as --disable-output < %t/large.ll
