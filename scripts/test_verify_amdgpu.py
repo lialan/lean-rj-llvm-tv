@@ -1039,6 +1039,36 @@ ret <2 x i8> %r
             [set_low, verifier.mode_paths(src, src)], [clear_low]
         )
 
+    def test_mir_overflow_output(self):
+        run = "# RUN: llc -mtriple=amdgpu13.10 -passes=si-mode-register %s -o - | FileCheck %s\n"
+        on = "S_SETREG_IMM32_B32 1, 1473, implicit-def $mode, implicit $mode"
+        cvt = "$vgpr4 = V_CVT_PK_FP8_F32_fake16_e64 0, $vgpr0, 0, $vgpr1, undef $vgpr4, 0, implicit $mode, implicit $exec"
+        doc = f"""---
+name: f
+body: |
+  bb.0:
+    liveins: $vgpr0, $vgpr1
+    ; CHECK-LABEL: name: f
+    ; CHECK: liveins: $vgpr0, $vgpr1
+    ; CHECK-NEXT: {{{{  $}}}}
+    ; CHECK-NEXT: {on}
+    ; CHECK-NEXT: {cvt}
+    ; CHECK-NEXT: S_ENDPGM 0
+    {cvt.replace("_fake16", "_sat_fake16")}
+    S_ENDPGM 0
+...
+"""
+        output = '  target triple = "amdgpu13.10"\n' + doc.replace("_sat_", "_")
+        output = output.replace("    " + cvt, "    " + on + "\n    " + cvt)
+
+        def emitted(body):
+            (row,) = verifier.mir_cases("", run + doc, lambda _: [body])
+            return row[3]
+
+        self.assertIsNotNone(emitted(output))
+        self.assertIsNone(emitted(output.replace("1, 1473", "0, 1473")))
+        self.assertIsNone(emitted(output.replace("S_ENDPGM 0", "S_NOP 0\n    S_ENDPGM 0")))
+
     def test_conversion_mode(self):
         cvt = "$vgpr4 = V_CVT_PK_FP8_F32_sat_fake16_e64 0, $vgpr0, 0, $vgpr1, undef $vgpr4, 0, implicit $mode, implicit $exec"
         real = cvt.replace("_sat_", "_")
@@ -1228,6 +1258,19 @@ body: |
             (case,) = verifier.mir_cases(run, run + body)
             return case[3]
 
+        runs = run + run.replace("-passes=", "-run-pass ")
+        output = '  target triple = "amdgpu9.00"\n' + doc
+
+        def emitted(second):
+            (row,) = verifier.mir_cases(runs, runs + doc, lambda n: [{1: output, 2: second}[n]])
+            return row[3]
+
+        self.assertEqual(emitted(output)[-1], extract(doc)[-1])
+        self.assertIsNone(emitted(output.replace("killed $vgpr1_vgpr2", "$vgpr3_vgpr4")))
+        with self.assertRaisesRegex(ValueError, "MODE target"):
+            emitted(output.replace("amdgpu9.00", "amdgpu13.10"))
+        with self.assertRaisesRegex(ValueError, "different MIR functions"):
+            emitted(output.replace("name: f", "name: g"))
         self.assertIsNone(extract(doc.replace("CHECK-NOT", "CHECK")))
         self.assertIsNone(extract(doc.replace("2305", "2177", 1)))
         self.check_proofs(
@@ -1258,6 +1301,20 @@ body: |
             (row,) = verifier.mir_cases(text.split("---")[0], after)
             return row[3]
 
+        output = '  target triple = "amdgpu9.00"\n---' + text.split("---")[1]
+        output = output.replace("bb.0:", "bb.0:\n    successors: %bb.0(0x80000000)")
+        for op, bits in (("$vgpr1_vgpr2 =", 0), ("$vgpr3 =", 3)):
+            output = output.replace(
+                op, f"S_SETREG_IMM32_B32 {bits}, 2177, implicit-def $mode, implicit $mode\n    " + op
+            )
+
+        def emitted(body):
+            (row,) = verifier.mir_cases(text.split("---")[0], text, lambda _: [body])
+            return row[3]
+
+        self.assertEqual(emitted(output)[-1], extract(text)[-1])
+        self.assertIsNone(emitted(output.replace("0, 2177", "3, 2177")))
+        self.assertIsNone(emitted(output.replace("S_BRANCH %bb.0", "S_ENDPGM 0")))
         for old, bad in (
             ("V_FRACT_F64", "V_FRACT_F32"),
             ("S_BRANCH %bb.0", "S_BRANCH %bb.1"),

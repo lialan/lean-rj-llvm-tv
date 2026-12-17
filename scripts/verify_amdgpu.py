@@ -7984,6 +7984,26 @@ def mir_half(src, dst):
     return 16, f"toHalf (v0.setWidth 8).{cast}", f"toHalf {arg}", "inttofp", signed
 
 
+def mode_body(raw, expected):
+    # Complete the two partial GFX9 checks with the unchanged source
+    # operands and terminator. The loop also prints an explicit successor.
+    if raw[-1] == "S_BRANCH %bb.0":
+        ops = {"V_FRACT_F64": raw[3], "V_INTERP_P1LL_F16": raw[4]}
+        return [
+            raw[0],
+            "successors: %bb.0(0x80000000)",
+            raw[1],
+            *(ops.get(op, op + ", implicit-def $mode, implicit $mode") for op in expected),
+            raw[-1],
+        ]
+    if expected[-1] == "S_ENDPGM":
+        return raw
+    body = [op for op in expected if op != "{{ $}}"]
+    if body[0].startswith("liveins:"):
+        body.insert(0, "bb.0:")
+    return body
+
+
 def mir_round_loop(raw, checks):
     # The checked window omits the branch. Quantify over every incoming
     # MODE so that the proof applies equally to entry and the back edge.
@@ -9519,6 +9539,21 @@ def mir_cases(before, after, output=None):
                 else:
                     yield name, line, "mir_exec_output", result, ""
         return
+    mode_outputs = []
+    if output and (rounding or ovfl):
+        for line, run in enumerate(after.splitlines(), 1):
+            if not run.startswith("# RUN: "):
+                continue
+            text = output(line)[-1]
+            triple = run.split("-mtriple=")[1].split()[0]
+            require(
+                re.findall(r'^  target triple = "(.+)"$', text, re.M) == [triple]
+                and not re.search(r'"target-(cpu|features)"', after + text),
+                "unexpected MODE target",
+            )
+            actual = documents(text)
+            require(actual.keys() == blocks.keys(), "different MIR functions")
+            mode_outputs.append(actual)
     prefixes = set()
     for run in commands:
         require(run.startswith("llc ") and "| FileCheck " in run, "unsupported MIR run")
@@ -9618,7 +9653,6 @@ def mir_cases(before, after, output=None):
                 pair = mir_half(src, dst)
             elif kind == "mir_round":
                 pair = mir_round(raw, checks[1:], dst)
-                expected = [prefix + k + ": " + line for k, line in checks[1:]]
             elif kind == "mir_ovfl":
                 pair = mode_paths(raw, expected)
             elif kind == "mir_exec":
@@ -9659,6 +9693,14 @@ def mir_cases(before, after, output=None):
                     yield name, 0, kind, (raw, expected, "field bounds", pair), reason
                     continue
                 pair = mir_field(src, dst)
+            if mode_outputs:
+                expected = mode_body(raw, expected)
+                for actual in mode_outputs:
+                    require(
+                        mir_body(actual[name]) == expected, "llc differs from MODE checks"
+                    )
+            elif rounding:
+                expected = [prefix + k + ": " + line for k, line in checks[1:]]
         except ValueError as e:
             yield name, 0, kind, None, str(e)
         else:
@@ -10351,9 +10393,11 @@ def main():
             extract = mir_cases if path.endswith(".mir") else cases
 
             def read_output(line):
+                run = after.splitlines()[line - 1]
                 head_only = (
                     not before
-                    or after.splitlines()[line - 1] == "# RUN: " + ORDERED_RUN
+                    or run == "# RUN: " + ORDERED_RUN
+                    or (path.endswith(".mir") and "si-mode-register " in run)
                 )
                 revisions = (head,) if head_only else (base, head)
                 files = [
