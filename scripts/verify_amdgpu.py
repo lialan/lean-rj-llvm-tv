@@ -3429,11 +3429,13 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
                 )
         if op.startswith(("global_load_async_", "cluster_load_async_", "global_store_async_")):
             events.append(f".issue .asyncDma {regs}")
-        elif op.startswith("global_load_") or (
-            op.startswith("buffer_atomic_") and op.endswith("_f64")
+        elif (
+            op.startswith("global_load_")
+            or (op.startswith("buffer_atomic_") and op.endswith("_f64"))
+            or (kernarg_xcnt and op.startswith(("buffer_load_", "tbuffer_load_")))
         ):
             events.append(f".issue .load {regs}")
-        elif loop is not None and op == "global_store_b32":
+        elif kernarg_xcnt and op.startswith(("global_store_", "buffer_store_")):
             events.append(f".issue .store {regs}")
         if loop is not None:
             if re.fullmatch(r"\.LBB\d+_\d+:", line):
@@ -3541,8 +3543,10 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
         if line == "s_wait_xcnt 0x0":
             events.append(".wait 0")
             continue
-        if line == "s_wait_loadcnt 0x0":
+        if line in ("s_wait_loadcnt 0x0", "s_wait_loadcnt_dscnt 0x0"):
             events.append(".complete .load")
+        if line == "s_wait_storecnt 0x0":
+            events.append(".complete .store")
         if line == "s_wait_asynccnt 0x0":
             events.append(".complete .asyncDma")
         if (
@@ -7813,7 +7817,7 @@ def cases(before, after, output=None):
                     kind = "atomic_flow"
                     contiguous_checks(old[fn], base, fn)
                     contiguous_checks(body, new, fn)
-                    result = kernel_dataflow(a, b)
+                    result = kernel_dataflow(a, b, kernarg_xcnt=xcnt)
                 elif (
                     kind == "changed"
                     and ir[0].startswith("define amdgpu_kernel ")
@@ -7831,7 +7835,7 @@ def cases(before, after, output=None):
                     kind = "minmax_flow"
                     contiguous_checks(old[fn], base, fn)
                     contiguous_checks(body, new, fn)
-                    result = kernel_dataflow(a, b)
+                    result = kernel_dataflow(a, b, kernarg_xcnt=xcnt)
                 elif kind == "changed" and (
                     "-mtriple=amdgpu12.50 " in runs[line][0]
                     and ir[0].startswith("define void ")

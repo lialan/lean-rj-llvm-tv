@@ -3623,6 +3623,28 @@ define amdgpu_kernel void @f() {
             "changed async stages",
         )
 
+    def test_kernel_memory_addresses(self):
+        def trace(op, wait):
+            ops = [op, wait, "s_mov_b32 s7, 0", "s_endpgm"]
+            return verifier.kernel_dataflow(ops, ops, kernarg_xcnt=True)[-1]
+
+        store = "global_store_b32 v0, v1, s[6:7]"
+        buf = "buffer_store_b32 v0, off, s[4:7], null"
+        load = "buffer_load_b32 v0, off, s[4:7], null"
+        self.check_proofs(
+            [
+                trace(store, "s_wait_storecnt 0x0"),
+                trace(buf, "s_wait_xcnt 0x0"),
+                trace(load, "s_wait_loadcnt 0x0"),
+                trace(load.replace("null", "s8"), "s_wait_loadcnt_dscnt 0x0"),
+            ],
+            [
+                trace(store, "s_wait_loadcnt 0x0"),
+                trace(buf, "s_wait_kmcnt 0x0"),
+                trace(load, "s_wait_storecnt 0x0"),
+            ],
+        )
+
     def test_async_completion_counters(self):
         def trace(op, wait):
             addr = op.split("s[")[1].split(":")[0]
