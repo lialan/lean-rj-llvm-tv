@@ -2713,6 +2713,8 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
                     r"|v_(?:m(?:in|ax)3?_num_f(?:16|32|64)(?:_e32)?|max_[iu]32_e32|perm_b32|lshl_or_b32) v.+"
                     r"|s_cbranch_exec(?:n)?z \.LBB\d+_\d+|\.LBB\d+_\d+:"
                     r"|s_wait_(?:load|store|ds|sample)cnt 0x0|global_(?:wb|inv) scope:SCOPE_(?:DEV|SE)"
+                    r"|ds_store_(?:b32 v\d+, v\d+|b64 v\d+, v\[\d+:\d+\])"
+                    r"|buffer_atomic_(?:min|max)_num_f32 v0, v1, s<4>, s<1> offen th:TH_ATOMIC_NT_RETURN"
                     r"|buffer_atomic_(?:add|min_num|max_num)_f64 v\[0:1\], v2, s<4>, "
                     r"(?:s<1> offen|null idxen offset:4) th:TH_ATOMIC_NT_RETURN"
                     r"|(?:buffer_atomic_(?:add_u(?:32|64)|sub_u(?:32|64)|cmpswap_b32)"
@@ -5334,6 +5336,10 @@ def cases(before, after, output=None):
                     and "-mtriple=amdgpu13.10 " in runs[line][0]
                     and (
                         any(" cfs:" in x for x in a + b)
+                        or any(
+                            re.match(r"buffer_atomic_(?:min|max)_num_f(?:32|64) ", x)
+                            for x in b
+                        )
                         or "-amdgpu-atomic-optimizer-strategy=" in runs[line][0]
                         and any(re.match(r"buffer_atomic_|ds_\w+_rtn_", x) for x in b)
                     )

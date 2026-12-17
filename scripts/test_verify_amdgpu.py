@@ -1617,6 +1617,35 @@ define amdgpu_kernel void @f(ptr addrspace(4) %in) {{
         with self.assertRaisesRegex(ValueError, "scalar dataflow"):
             verifier.scalar_trace([extract.replace("0x10000", "0x10020"), "s_endpgm"])
 
+    def test_atomic_offset_reuse(self):
+        def kernel(offset, use):
+            return f"""; RUN: llc -mtriple=amdgpu13.10 < %s | FileCheck %s
+define amdgpu_kernel void @f() {{
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_load_b256 s[0:7], s[4:5], 0x24 nv
+; CHECK-NEXT: s_wait_kmcnt 0x0
+; CHECK-NEXT: v_dual_mov_b32 v0, s4 :: v_dual_mov_b32 v1, s5
+; CHECK-NEXT: s_mov_b32 s{offset}, 4
+; CHECK-NEXT: buffer_atomic_min_num_f32 v0, v1, s[0:3], s{use} offen th:TH_ATOMIC_NT_RETURN
+; CHECK-NEXT: s_wait_loadcnt 0x0
+; CHECK-NEXT: ds_store_b32 v2, v0
+; CHECK-NEXT: s_endpgm
+  ret void
+}}"""
+
+        def compare(after):
+            (row,) = verifier.cases(kernel(4, 4), after)
+            self.assertEqual(row[2], "atomic_flow")
+            return row[3]
+
+        good = kernel(8, 8)
+        self.check_proofs(
+            [compare(good)[-1]],
+            [compare(kernel(8, 4))[-1], compare(kernel(2, 2))[-1]],
+        )
+        self.assertIsNone(compare(good.replace("ds_store_b32 v2", "ds_store_b32 v1")))
+
     def test_prefetch_address(self):
         def body(dst, use, wait="", high=1):
             return f"""; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
