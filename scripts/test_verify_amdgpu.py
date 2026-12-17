@@ -857,7 +857,7 @@ ret i8 %r
             "s_set_pc_i64 s[30:31]",
         ]
 
-        def extract(ops, output=None, *, target="12.50", strict=False):
+        def rows(ops, output=None, *, target="12.50", strict=False):
             lines = [
                 f"; RUN: llc -mtriple=amdgpu{target} < %s | FileCheck %s",
                 ir[0].replace(" {", " strictfp {") if strict else ir[0],
@@ -865,9 +865,16 @@ ret i8 %r
                 "; CHECK: ; %bb.0:",
             ]
             lines.extend("; CHECK-NEXT: " + op for op in ops)
-            (row,) = verifier.cases("", "\n".join(lines + ir[1:]), output)
-            return row[3]
+            return list(verifier.cases("", "\n".join(lines + ir[1:]), output))
 
+        def extract(*args, **kwargs):
+            return rows(*args, **kwargs)[0][3]
+
+        inf, quiet, signaling = rows(ops)
+        self.assertEqual([r[2] for r in (inf, quiet, signaling)], ["fp8_inf", "fp8_nan", "fp8_nan"])
+        self.assertEqual(quiet[3][-1], ("fp8_nan", 32, "bf8", 0x7E, "quiet", True))
+        self.assertEqual(signaling[3][-1], ("fp8_nan", 32, "bf8", 0x7E, "signaling", False))
+        _, changed_quiet, changed_signaling = rows([op.replace("0x7e", "0xfd") for op in ops])
         bad = extract(ops)[-1]
         fixed = extract([op.replace("0x7c", "0x7b") for op in ops])[-1]
         for target in ("12.50", "13.10"):
@@ -901,17 +908,26 @@ ret i8 %r
             return_value=ROOT,
         ):
             self.assertEqual(
-                verifier.verify(Path(tmp), {bad: "case1", fixed: "case2"}),
-                {"case1": "MISMATCH", "case2": "PROVED"},
+                verifier.verify(Path(tmp), {
+                    bad: "case1", fixed: "case2",
+                    quiet[3][-1]: "case3", signaling[3][-1]: "case4",
+                    changed_quiet[3][-1]: "case5", changed_signaling[3][-1]: "case6",
+                }),
+                {
+                    "case1": "MISMATCH", "case2": "PROVED",
+                    "case3": "PROVED", "case4": "MISMATCH",
+                    "case5": "MISMATCH", "case6": "PROVED",
+                },
             )
             with patch.object(verifier, "check", return_value={}):
-                self.assertEqual(verifier.verify(Path(tmp), {bad: "case1"}), {})
-        totals = Counter({("fp8_inf", "MISMATCH"): 1, ("fp8_inf", "PROVED"): 1})
+                self.assertEqual(verifier.verify(Path(tmp), {bad: "case1", signaling[3][-1]: "case2"}), {})
+        totals = Counter({("fp8_inf", "MISMATCH"): 1, ("fp8_inf", "PROVED"): 1, ("fp8_nan", "MISMATCH"): 1})
         self.assertEqual(verifier.result_summary(totals)[1], 1)
         draft = verifier.render_comment(
             ROOT / "docs/PR-comment-template.md", "a" * 40, "b" * 40, totals, "c" * 40
         )
         self.assertIn("both signs of infinity", draft)
+        self.assertIn("NaN class", draft)
 
     def test_fp8_half_pair(self):
         ir = """define <2 x i8> @f(<2 x half> %x) {

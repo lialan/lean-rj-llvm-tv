@@ -601,10 +601,15 @@ The `kind` column identifies the property proved. Each check has a limited scope
   at the call site, assuming GOT resolution. Around a multiply it checks
   each conversion separately, treating the product as a fresh input.
   Callee behavior, multiplication semantics and strict FP
-  exceptions are outside the proof. `bf8_constant` checks
+  exceptions are outside the proof. On the same software paths,
+  `fp8_nan` checks the class of the byte selected for any quiet NaN
+  and, for BF8, any signaling NaN. E4M3FN has no signaling encoding.
+  The checks exclude NaN sign and payload. In particular, selecting
+  BF8 `0x7e` preserves the quiet class but quiets signaling inputs.
+  `bf8_constant` checks
   GFX900 return bytes for positive infinity or a packed positive/negative
-  pair with the IR saturation flag. Neither checks finite rounding or NaNs.
-  With `--llc-output`, both use the emitted head instructions in place of
+  pair with the IR saturation flag. These checks exclude finite rounding.
+  With `--llc-output`, all three use the emitted head instructions in place of
   FileCheck expectations. The bare triples have no `.amdgcn_target`
   directive, so their targets are trusted. A proved disagreement is reported as `MISMATCH`.
 * `fp8` checks the GFX13 saturation mode bracket and packed result bytes.

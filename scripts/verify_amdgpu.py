@@ -1512,6 +1512,19 @@ def fp8_infinity(ir, b):
     return ir, b, f"{fmt} +/-Inf only", ("infinity", width, fmt, code, nan, limit)
 
 
+def fp8_nan_cases(result):
+    # The ordered comparison selects the same immediate for every NaN.
+    # E4M3FN has no signaling encoding.
+    ir, b, _, (_, width, fmt, _, nan, _) = result
+    classes = [("quiet", (0x7E, 0x7F) if fmt == "bf8" else (0x7F,))]
+    if fmt == "bf8":
+        classes.append(("signaling", (0x7D,)))
+    for category, codes in classes:
+        matches = (nan & 0x7F) in codes
+        pair = ("fp8_nan", width, fmt, nan, category, matches)
+        yield ir, b, f"{fmt} {category} NaN", pair
+
+
 def fp8_selection(ops, inputs, half):
     n = len(inputs)
     width = 16 if half else 32
@@ -5430,6 +5443,31 @@ theorem {name} :
     {actual} = [0, 1] ∧ ({requested} : List (BitVec 1)) ≠ {actual} := by decide +kernel
 #print axioms {name}
 """
+    if pair[0] == "fp8_nan":
+        _, width, fmt, nan, category, matches = pair
+        target = "bf8E5M2" if fmt == "bf8" else "fp8E4M3"
+        witness = {
+            (16, "quiet"): "0x7e00",
+            (32, "quiet"): "0x7fc00000",
+            (16, "signaling"): "0x7c01",
+            (32, "signaling"): "0x7f800001",
+        }[width, category]
+        relation = "=" if matches else "≠"
+        return f"""
+theorem {name} :
+    Format.f{width}.classify {witness} = .{category}NaN ∧
+    ∀ x other : BitVec {width}, Format.f{width}.classify x = .{category}NaN →
+      Format.{target}.classify
+        ((if Format.f{width}.isNaN x then {hex(nan)} else other).setWidth 8) {relation} .{category}NaN := by
+  refine ⟨by decide +kernel, ?_⟩
+  intro x other h
+  have hn : Format.f{width}.isNaN x = true := by
+    unfold Format.classify at h
+    grind
+  rw [ite_eq_left hn]
+  decide +kernel
+#print axioms {name}
+"""
     if pair[0] == "infinity":
         _, width, fmt, code, nan, limit = pair
         bf8 = str(fmt == "bf8").lower()
@@ -5880,6 +5918,8 @@ def verify(out, proofs):
         mismatch = pair[0] in ("bfe_width", "mixed_ovfl") or (
             pair[0] in ("infinity", "bf8_constant") and pair[3] != pair[-1]
         )
+        if pair[0] == "fp8_nan":
+            mismatch = not pair[-1]
         if mismatch and passed.get(name) == "PROVED":
             passed[name] = "MISMATCH"
     return passed
@@ -7598,6 +7638,10 @@ def cases(before, after, output=None):
                         result = fp8_multiply(ir, b)
                     else:
                         result = fp8_infinity(ir, b)
+                    yield fn, line, kind, result, ""
+                    for nan in fp8_nan_cases(result):
+                        yield fn, line, "fp8_nan", nan, ""
+                    continue
                 elif "@llvm.convert.to.arbitrary.fp." in body and "Float8" in body:
                     kind = "fp8"
                     target = re.search(
@@ -10631,6 +10675,10 @@ def render_comment(template, base, head, totals, revision):
             "BF8 infinity constants",
             "We checked the low return bits of scalar and packed infinity constants against OCP E5M2 conversion with the IR saturation flag.",
         ),
+        "fp8_nan": (
+            "Software FP8 NaN selections",
+            "We checked quiet NaN preservation in E4M3FN and E5M2 and signaling NaN preservation in E5M2. This excludes sign, payload and exceptions.",
+        ),
         "fp8_inf": (
             "Software FP8 infinity selections",
             "We compared only the selected bytes for both infinities with saturated OCP conversion. This excludes finite rounding, NaNs, exceptions and the GFX13 hardware path.",
@@ -10722,6 +10770,8 @@ def render_comment(template, base, head, totals, revision):
     if mismatches:
         noun = "conversion" if mismatches == 1 else "conversions"
         summary += f". Lean proved a mismatch for both signs of infinity in {mismatches} software {noun}. This comparison alone does not establish a regression"
+    if count := totals.get(("fp8_nan", "MISMATCH")):
+        summary += f". Lean found {count} software NaN class mismatches"
     if count := totals.get(("bf8_constant", "MISMATCH")):
         summary += f". Lean proved {count} BF8 constant mismatches"
     if count := totals.get(("mir_ovfl", "MISMATCH")):
@@ -10939,6 +10989,9 @@ def main():
             if status == "MISMATCH" and kind == "bf8_constant":
                 _, _, _, actual, expected = by_name[lemma]
                 reason = f"BF8 constant returned {actual:#x}, expected {expected:#x}"
+            elif status == "MISMATCH" and kind == "fp8_nan":
+                _, width, fmt, nan, category, _ = by_name[lemma]
+                reason = f"f{width} {category} NaN selected {nan:#x}, not a {fmt} {category} NaN"
             elif status == "MISMATCH" and kind == "mir_ovfl":
                 reason = "unsupported mixed conversions: builtin MODE[23] changed from 1 to 0"
             elif status == "MISMATCH" and kind == "bfe_width":
