@@ -405,6 +405,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   is stored and the high result and carry are discarded. The check assumes
   invariant kernargs and shared results for matched operations. It excludes
   other paths, subsequent iterations, atomic semantics and memory timing.
+* `cfs_flow` checks the GFX13 buffer, image and global atomic cache fill
+  sizes against the intrinsic cache policy or `!amdgpu.cfs` metadata.
+  It compares scalar operands under the same fallthrough assumptions as
+  `atomic_flow`. This excludes cache behavior and memory ordering.
 * `sgpr_rename` checks the scalar words read by matched GFX13 permlane kernels
   and GFX1250 kernels with constant vector loads (up to 512 bits per load)
   or sums of absolute differences. The latter include explicit carry masks

@@ -2497,7 +2497,7 @@ def kernel_trace(ops, slots):
             pending.clear()
             continue
         if m := re.fullmatch(
-            r"s_load_b(32|64|128) s<(\d+)>, s<2>, (0x[\da-f]+) nv", form
+            r"s_load_b(32|64|128|256) s<(\d+)>, s<2>, (0x[\da-f]+) nv", form
         ):
             require(
                 groups[1] == [4, 5]
@@ -2557,10 +2557,12 @@ def kernel_trace(ops, slots):
                 re.fullmatch(
                     r"s_(?:mov|or|and_not1)_b(?:32 exec_lo|64 exec), .+"
                     r"|s_cbranch_exec(?:n)?z \.LBB\d+_\d+|\.LBB\d+_\d+:"
-                    r"|s_wait_(?:load|store|ds)cnt 0x0|global_(?:wb|inv) scope:SCOPE_(?:DEV|SE)"
+                    r"|s_wait_(?:load|store|ds|sample)cnt 0x0|global_(?:wb|inv) scope:SCOPE_(?:DEV|SE)"
                     r"|(?:buffer_atomic_(?:add_u(?:32|64)|sub_u(?:32|64)|cmpswap_b32)"
+                    r"|buffer_load_(?:b32|format_x)|tbuffer_load_format_xyz|global_atomic_add_u32"
+                    r"|image_(?:gather4|load|store)"
                     r"|ds_(?:add|sub|and|or|xor|min|max)_rtn_[biu](?:32|64)"
-                    r"|(?:buffer|global)_store_b(?:8|16|32|64)) v.+"
+                    r"|(?:buffer|global)_store_b(?:8|16|32|64|96|128)) v.+"
                     r"|v_(?:add|sub)_co(?:_ci)?_u32(?:_e64(?:_dpp)?)? v\d+, (?:vcc(?:_lo)?|null), .+"
                     r"|v_mad_co_u64_u32 v\[\d+:\d+\], null, .+"
                     r"|v_(?:add_nc|sub_nc|add_f16|mul|mov|dual|mbcnt|and|or|xor|bfrev|cndmask|cvt|lshlrev"
@@ -2583,6 +2585,49 @@ def kernel_dataflow(a, b):
     right, dst = kernel_trace(b, slots)
     require(left == right, "different kernel operations")
     return a, b, "fallthrough scalar inputs", ("trace", src, dst)
+
+
+def cfs_dataflow(ir, a, b):
+    # SIDefines.h encodes CFS in cache policy bits 8:7. The metadata
+    # consumed by SIMemoryLegalizer supplies the unshifted field.
+    expected = []
+    for line in ir:
+        if m := re.search(r", !amdgpu\.cfs !\{i32 ([123])\}$", line):
+            if " = atomicrmw add ptr addrspace(1)" in line:
+                op = "global_atomic_add_u32"
+            elif "ptr addrspace(7)" in line and " = load " in line:
+                op = "buffer_load_b32"
+            elif "ptr addrspace(7)" in line and line.startswith("store "):
+                op = "buffer_store_b32"
+            elif "@llvm.amdgcn.image.load." in line:
+                op = "image_load"
+            elif "@llvm.amdgcn.image.store." in line:
+                op = "image_store"
+            else:
+                raise ValueError("unsupported CFS metadata")
+            field = int(m[1])
+        elif m := re.search(
+            r"@llvm\.amdgcn\.(raw\.tbuffer\.load|raw\.buffer\.load(?:\.format)?|image\.gather4)"
+            r"\..*, i32 (128|256|384)\)$",
+            line,
+        ):
+            op = {
+                "raw.tbuffer.load": "tbuffer_load_format_xyz",
+                "raw.buffer.load": "buffer_load_b32",
+                "raw.buffer.load.format": "buffer_load_format_x",
+                "image.gather4": "image_gather4",
+            }[m[1]]
+            field = int(m[2]) >> 7
+        else:
+            continue
+        expected.append((op, f"cfs:CFS_{256 >> field}B"))
+    actual = [
+        (line.split()[0], line.split()[-1])
+        for line in b
+        if line.startswith(("buffer_", "tbuffer_", "image_", "global_atomic_"))
+    ]
+    require(expected and actual == expected, "CFS policy disagrees with IR")
+    return kernel_dataflow(a, b)
 
 
 def scalar_trace(ops):
@@ -5104,13 +5149,24 @@ def cases(before, after, output=None):
                     kind == "changed"
                     and ir[0].startswith("define amdgpu_kernel ")
                     and "-mtriple=amdgpu13.10 " in runs[line][0]
-                    and "-amdgpu-atomic-optimizer-strategy=" in runs[line][0]
-                    and any(x.startswith(("buffer_atomic_", "ds_")) for x in b)
+                    and (
+                        any(" cfs:" in x for x in a + b)
+                        or "-amdgpu-atomic-optimizer-strategy=" in runs[line][0]
+                        and any(x.startswith(("buffer_atomic_", "ds_")) for x in b)
+                    )
                 ):
-                    kind = "atomic_flow"
+                    kind = (
+                        "cfs_flow"
+                        if any(" cfs:" in x for x in a + b)
+                        else "atomic_flow"
+                    )
                     contiguous_checks(old[fn], base, fn, atomic=True)
                     contiguous_checks(body, new, fn, atomic=True)
-                    result = kernel_dataflow(a, b)
+                    result = (
+                        cfs_dataflow(ir, a, b)
+                        if kind == "cfs_flow"
+                        else kernel_dataflow(a, b)
+                    )
                 elif (
                     kind == "changed"
                     and "@llvm.amdgcn.av.load.b128." in body
@@ -7108,6 +7164,10 @@ def render_comment(template, base, head, totals, revision):
         "image_rename": (
             "indexed image register moves",
             "We checked image inputs, TFE initialization, returned words and status stores for initially active lanes given shared packing and image results. This excludes helper lanes and memory timing.",
+        ),
+        "cfs_flow": (
+            "cache fill sizes and scalar operands",
+            "We checked GFX13 CFS modifiers against IR and compared scalar inputs on the fallthrough path assuming invariant kernargs and shared results. This excludes cache behavior and memory ordering.",
         ),
         "atomic_flow": (
             "atomic kernel scalar inputs",

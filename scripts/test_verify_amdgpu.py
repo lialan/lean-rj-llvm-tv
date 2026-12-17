@@ -1354,6 +1354,38 @@ define amdgpu_kernel void @f() {{
 
         self.check_proofs([compare("v0")], [compare("v1")])
 
+    def test_cfs_dataflow(self):
+        def kernel(dst, policy=256, size=64):
+            return f"""; RUN: llc -global-isel=1 -mtriple=amdgpu13.10 < %s | FileCheck %s
+define amdgpu_kernel void @f(<4 x i32> %src, i32 %off) {{
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_load_b128 s[{dst}:{dst + 3}], s[4:5], 0x34 nv
+; CHECK-NEXT: s_wait_kmcnt 0x0
+; CHECK-NEXT: buffer_load_b32 v0, v0, s[{dst}:{dst + 3}], null offen cfs:CFS_{size}B
+; CHECK-NEXT: s_endpgm
+  %v = call i32 @llvm.amdgcn.raw.buffer.load.i32(<4 x i32> %src, i32 %off, i32 0, i32 {policy})
+  ret void
+}}"""
+
+        (row,) = verifier.cases(kernel(0), kernel(8))
+        self.assertEqual(row[2], "cfs_flow")
+        self.check_proofs([row[3][-1]], [])
+        for after in [kernel(8, 128), kernel(8, size=32)]:
+            (row,) = verifier.cases(kernel(0), after)
+            self.assertIn("CFS policy", row[4])
+
+        load = "%x = load i32, ptr addrspace(7) %a, !amdgpu.cfs !{i32 1}"
+        store = "store i32 %x, ptr addrspace(7) %b, !amdgpu.cfs !{i32 3}"
+        ops = [
+            "buffer_load_b32 v0, v0, s[8:11], null offen cfs:CFS_128B",
+            "buffer_store_b32 v0, v1, s[12:15], null offen cfs:CFS_32B",
+            "s_endpgm",
+        ]
+        verifier.cfs_dataflow([load, store], ops, ops)
+        with self.assertRaisesRegex(ValueError, "CFS policy"):
+            verifier.cfs_dataflow([load, store.replace("i32 3", "i32 1")], ops, ops)
+
     def test_constant_load_rename(self):
         def kernel(first, src):
             return f"""; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
