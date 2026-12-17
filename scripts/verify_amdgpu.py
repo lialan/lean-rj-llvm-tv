@@ -2448,7 +2448,42 @@ def changed(a, b):
     return compare_slices(a, b)[1]
 
 
-def lds_output(text, fn, expected):
+def lds_reduction(ops, regs):
+    require(
+        len(ops) >= 4 and ops[0] == "s_load_dwordx2 s[0:1], s[4:5], 0x24"
+        and ops[-1] == "s_endpgm",
+        "unexpected LDS reduction setup",
+    )
+    ready = False
+    for op in ops[1:-2]:
+        if op == "s_waitcnt lgkmcnt(0)":
+            ready = True
+            continue
+        if op == "s_mov_b32 s2, 0xffff":
+            regs["s2"] = "0xffff"
+            continue
+        if zero := re.fullmatch(r"v_mov_b32_e32 (v\d+), 0", op):
+            require(ready or zero[1] not in regs, "pending LDS result overwritten")
+            regs[zero[1]] = "0"
+            continue
+        require(
+            ready and re.fullmatch(
+                r"v_(?:xor_b32_e32 v\d+, v\d+, v\d+|bfi_b32 v\d+, s2, v\d+, v\d+"
+                r"|bitop3_b32 v\d+, v\d+, v\d+, v\d+ bitop3:0x[0-9a-f]{1,2})", op
+            )
+            and all(reg in regs for reg in re.findall(REG, op)[1:]),
+            "untracked LDS reduction input or missing wait",
+        )
+        regs.update(instruction(op, regs))
+    store = re.fullmatch(r"global_store_dwordx2 (v\d+), v\[0:1\], s\[0:1\]", ops[-2])
+    require(
+        store and ready and regs.get(store[1]) == "0" and {"v0", "v1"} <= regs.keys(),
+        "unexpected LDS reduction store",
+    )
+    return regs["v0"], regs["v1"]
+
+
+def lds_output(text, fn, expected, slots):
     # Recover the unfiltered address computations. Start with a single
     # shared live-in and reject unknown writes through the final LDS read.
     ops = function_output(text, fn, "amdgpu9.50-unknown-unknown-unknown-gfx950")
@@ -2460,7 +2495,7 @@ def lds_output(text, fn, expected):
     last = max((i for i, x in enumerate(ops) if x.startswith("ds_")), default=-1)
     require(last >= 0, "missing LDS reads")
     regs = {"v0": "v0"}
-    reads = []
+    reads, results = [], {}
     for op in ops[: last + 1]:
         read = re.fullmatch(
             r"ds_read_b64_tr_b16 (v\[\d+:\d+\]), (v\d+)(?: offset:(\d+))?", op
@@ -2470,16 +2505,24 @@ def lds_output(text, fn, expected):
             extra = int(read[3] or 0)
             require(extra < 65536, "invalid LDS read offset")
             reads.append(f"({regs[read[2]]} + {extra})")
-            for reg in words(read[1]):
+            for i, reg in enumerate(words(read[1])):
                 regs.pop(reg, None)
+                if slots is not None:
+                    require(reg not in results, "pending LDS result overwritten")
+                    # Use one symbolic word per address and half across both schedules.
+                    results[reg] = slots.setdefault((reads[-1], i), f"v{len(slots) + 1}")
         else:
             alu = re.fullmatch(
                 r"v_(?:lshlrev_b32|and_b32|or_b32|add_u32)_e32 v\d+, (?:0x[\da-f]+|\d+), (v\d+)",
                 op,
             )
             require(alu and alu[1] in regs, "untracked LDS address dependency")
-            regs.update(instruction(op, regs))
-    return ops[: last + 1], tuple(reads)
+            update = instruction(op, regs)
+            require(results.keys().isdisjoint(update), "pending LDS result overwritten")
+            regs.update(update)
+    if slots is not None:
+        return ops, tuple(reads), lds_reduction(ops[last + 1 :], results)
+    return ops[: last + 1], tuple(reads), ()
 
 
 def branch_index(a, b):
@@ -8886,8 +8929,9 @@ def cases(before, after, output=None):
                     kind = "lds_output"
                     require(runs == prev, "changed LDS runs")
                     left, right = output(line)
-                    src, lhs = lds_output(left, fn, a)
-                    dst, rhs = lds_output(right, fn, b)
+                    slots = {} if any(" = xor <4 x i16> " in op for op in ir) else None
+                    src, lhs, old_words = lds_output(left, fn, a, slots)
+                    dst, rhs, new_words = lds_output(right, fn, b, slots)
                     require(len(lhs) == len(rhs), "different LDS read counts")
                     label = "ordered read addresses from shared v0"
                     # A permutation proves only a multiset equality. Retain
@@ -8896,7 +8940,10 @@ def cases(before, after, output=None):
                         kind = "lds"
                         label = "read address multiset from shared v0"
                         lhs, rhs = tuple(sorted(lhs)), tuple(sorted(rhs))
-                    result = src, dst, label, (32, lhs, rhs)
+                    if slots is not None:
+                        kind = "lds_reduction"
+                        label += " and both stored words"
+                    result = src, dst, label, (32, lhs + old_words, rhs + new_words)
                 elif (
                     kind == "changed"
                     and ir[0].startswith("define amdgpu_kernel ")
@@ -12078,6 +12125,10 @@ def render_comment(template, base, head, totals, revision):
         "clamp": (
             "clamp selects",
             "We checked selection and reuse given a common clamp and addition. This assumes the same clamp behavior for NaNs, signed zero and denormals.",
+        ),
+        "lds_reduction": (
+            "LDS reduction stores",
+            "We compared transpose read address multisets and both stored words after LGKM waits, assuming stable read results per address and a shared output pointer.",
         ),
         "lds_output": (
             "ordered LDS read addresses",

@@ -636,6 +636,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   input `v0`, including byte offsets omitted from the base computation.
   `lds_output` compares reads in order. Reordered reads use `lds` and compare
   address multisets. Both exclude read values, timing and memory validity.
+  For packed i16 XOR kernels, `lds_reduction` also checks the LGKM wait
+  before use and compares both words written by the global store. It assumes
+  the same output pointer and stable transpose results for matching addresses
+  across the wave. It does not model the transpose itself or interference.
 * For GFX950 and GFX1250 pixel shader tests with explicit `-global-isel=0`
   or `-global-isel=1`, `--llc-output` checks the target and full instruction
   sequence including delays. Added functions use the head output. Changed

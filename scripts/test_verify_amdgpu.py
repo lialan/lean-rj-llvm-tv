@@ -2321,6 +2321,64 @@ body: |
             self.assertEqual(changed[2], "lds_output")
             self.assertIn("0x3f", str(changed[3][-1][2]))
 
+    def test_lds_reduction(self):
+        def source(addr):
+            return f"""; RUN: llc -global-isel=1 -mtriple=amdgpu9.50 < %s | FileCheck %s
+define amdgpu_kernel void @f(ptr addrspace(1) %out) {{
+; CHECK-LABEL: f:
+; CHECK-NEXT: v_add_u32_e32 {addr}, 0x10000, v0
+; CHECK-NEXT: ds_read_b64_tr_b16 v[0:1], {addr}
+; CHECK-NEXT: ds_read_b64_tr_b16 v[2:3], {addr} offset:256
+; CHECK-NEXT: ds_read_b64_tr_b16 v[4:5], {addr} offset:512
+  %a = call <4 x i16> @llvm.amdgcn.ds.read.tr16.b64.v4i16.p3(ptr addrspace(3) null)
+  %b = call <4 x i16> @llvm.amdgcn.ds.read.tr16.b64.v4i16.p3(ptr addrspace(3) null)
+  %c = call <4 x i16> @llvm.amdgcn.ds.read.tr16.b64.v4i16.p3(ptr addrspace(3) null)
+  %x = xor <4 x i16> %a, %b
+  %y = xor <4 x i16> %x, %c
+  store <4 x i16> %y, ptr addrspace(1) %out
+  ret void
+}}
+"""
+
+        before, after = source("v6"), source("v7")
+        target = "amdgpu9.50-unknown-unknown-unknown-gfx950"
+
+        def assembly(text, ops):
+            tail = f"""s_load_dwordx2 s[0:1], s[4:5], 0x24
+s_waitcnt lgkmcnt(0)
+{ops}
+v_mov_b32_e32 v2, 0
+global_store_dwordx2 v2, v[0:1], s[0:1]
+s_endpgm
+"""
+            return checked_assembly(text, target).replace(".Lfunc", tail + ".Lfunc")
+
+        left = assembly(before, """v_xor_b32_e32 v0, v0, v2
+v_xor_b32_e32 v1, v1, v3
+v_xor_b32_e32 v0, v0, v4
+v_xor_b32_e32 v1, v1, v5""")
+        right = assembly(after, """v_bitop3_b32 v0, v0, v4, v2 bitop3:0x96
+v_bitop3_b32 v1, v1, v5, v3 bitop3:0x96""")
+
+        def result(text):
+            row, = verifier.cases(before, after, lambda _: (left, text))
+            return row[3]
+
+        for bad in (
+            right.replace("s_waitcnt lgkmcnt(0)", ""),
+            right.replace("s_waitcnt", "v_mov_b32_e32 v4, 0\ns_waitcnt"),
+            right.replace("v5, v3", "v8, v3"),
+            right.replace("dwordx2 v2,", "dwordx2 v3,"),
+        ):
+            self.assertIsNone(result(bad))
+        self.check_proofs(
+            [result(right)[-1]],
+            [
+                result(right.replace("v5, v3", "v4, v3"))[-1],
+                result(right.replace("0x96", "0x97", 1))[-1],
+            ],
+        )
+
     def test_exec_output(self):
         run = "# RUN: llc -mtriple=amdgpu10.30 -mattr=+wavefrontsize64 -run-pass=si-optimize-exec-masking %s -o - | FileCheck --check-prefixes=GCN,GFX1030 %s"
         block = "name: f\nbody: |\n  bb.0:\n    liveins: $vgpr0, $vgpr1, $sgpr2\n"
