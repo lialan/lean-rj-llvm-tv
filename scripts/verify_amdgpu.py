@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 ROOT = "llvm/test/CodeGen/AMDGPU/"
-ISA = "13a64d3dfdddae4b780965244f5bce1b7601f73e"
+ISA = "b13d560928685cb5735bb26386f7aa26ada9e2b2"
 MODEL = "afb4a5be4ae515041daaa4c82c920bd57910aabb"
 REG = r"(?:s|v|ttmp)[0-9]+"
 IMPORTS = """import RjIsa.Machine.Dependencies
@@ -9146,6 +9146,18 @@ def mir_wait(src, dst, arch, expert):
 
 # LLVM opcode spellings only. RjIsa checks tuple sizes and completion order.
 VALU_OPS = {
+    "V_SQRT_F64_e32": "sqrt64",
+    "V_CVT_F64_I32_e32": "cvt64",
+    "V_FMAC_F64_e32": "fmac64",
+    "V_MIN_U64_e64": "minU64",
+    "V_MUL_U64_e64": "mulU64",
+    "V_WMMA_F64_16X16X4_F64_w32_twoaddr": "wmmaF64",
+    "V_MUL_LO_U32_e64": "mul32",
+    "V_MUL_HI_U32_e64": "mul32",
+    "V_LSHLREV_B64_pseudo_e64": "int64",
+    "V_LSHRREV_B64_e64": "int64",
+    "V_ADD_U64_e64": "int64",
+    "V_MOV_B64_e64": "int64",
     "V_WMMA_F32_16X16X64_FP8_FP8_w32_twoaddr": "wmmaFp8",
     "V_WMMA_SCALE_F32_16X16X128_F8F6F4_f8_f8_w32_threeaddr": "wmmaScale",
     "V_WMMA_SCALE_F32_16X16X128_F8F6F4_f8_f8_w32_twoaddr": "wmmaScale",
@@ -9166,17 +9178,60 @@ VALU_OPS = {
 }
 
 
-def valu_event(op):
+def valu_event(op, target="gfx1250"):
     vgpr = r"\$vgpr\d+(?:_vgpr\d+)*"
+    pair = r"\$vgpr\d+_vgpr\d+"
+
+    def regs(text):
+        return tuple(map(int, re.findall(r"vgpr(\d+)", text)))
+
+    # A compare writes an SGPR but contributes a VA_VDST event.
+    cmp = re.fullmatch(
+        rf"\$sgpr\d+ = (?:V_CMP_EQ_U64_e64 {pair}, {pair}, |"
+        rf"V_CMP_EQ_F64_e64 0, {pair}, 0, {pair}, 0, implicit \$mode, )implicit \$exec",
+        op,
+    )
+    if cmp:
+        return f"cmp64 .{target}", regs(op), ()
+    if re.fullmatch(
+        r"V_WMMA_LD_SCALE_PAIRED_B32 undef \$vgpr\d+, undef \$vgpr\d+, "
+        r"0, 0, 0, 0, 0, 0, implicit \$exec",
+        op,
+    ):
+        return "ldScale", regs(op), ()
+    dpp = re.fullmatch(
+        r"(\$vgpr\d+) = V_EXP_F32_e64_dpp undef \1, 0, (\$vgpr\d+), "
+        r"0, 0, 257, 15, 15, 0, implicit \$mode, implicit \$exec",
+        op,
+    )
+    if dpp:
+        return "exp32", regs(dpp[2]), regs(dpp[1])
+    dual = re.fullmatch(
+        rf"({pair}, \$vgpr\d+) = V_DUAL_ADD_F64_pseudo_e32_X_ADD_F32_e32_e96_gfx1250 "
+        rf"(0, {pair}, 0, {pair}, 0, \$vgpr\d+, 0, \$vgpr\d+)"
+        r"(?:, implicit \$mode, implicit \$exec){3}",
+        op,
+    )
+    if dual:
+        return "dual64_32", regs(dual[2]), regs(dual[1])
+    dual = re.fullmatch(
+        r"(\$vgpr\d+, \$vgpr\d+) = V_DUAL_ADD_F32_e32_X_ADD_F32_e32_gfx1250 "
+        r"((?:\$vgpr\d+, ){3}\$vgpr\d+), implicit \$mode, implicit \$exec",
+        op,
+    )
+    if dual:
+        return "dual32", regs(dual[2]), regs(dual[1])
     m = re.fullmatch(
         rf"({vgpr}) = (\w+) ((?:(?:{vgpr}|[018]), )+)(?:implicit \$mode, )?implicit \$exec",
         op,
     )
     require(m and m[2] in VALU_OPS, "unsupported VA_VDST event")
-    dst = tuple(map(int, re.findall(r"vgpr(\d+)", m[1])))
+    dst, kind = regs(m[1]), VALU_OPS[m[2]]
     require(dst == tuple(range(dst[0], dst[0] + len(dst))), "bad VALU tuple")
-    reads = tuple(map(int, re.findall(r"vgpr(\d+)", m[3])))
-    return VALU_OPS[m[2]], reads, dst
+    require(kind != "wmmaF64" or target == "gfx1251", "unsupported F64 WMMA target")
+    if kind in ("mul32", "int64"):
+        kind += f" .{target}"
+    return kind, regs(m[3]), dst
 
 
 def vmem_operands(op):
@@ -9242,7 +9297,7 @@ def vmem_wait(path):
     return "vmem_wait", reads, defs, int(mov[1]), consumers, prior, post
 
 
-def ordered_wait(path):
+def ordered_wait(path, target="gfx1250"):
     # A wait can cover several later accesses. Take a snapshot at each
     # wait, never counting instructions issued after it toward its bound.
     # Before the first wait the completed prefix is empty. Access.safe
@@ -9274,7 +9329,7 @@ def ordered_wait(path):
             goals.append((tuple(events), *waited, tuple(sorted(uses)), tuple(sorted(defs))))
         elif op != "S_NOP 0":
             require(not pending_load, "VALU after pending load")
-            events.append(valu_event(op))
+            events.append(valu_event(op, target))
     return goals
 
 
@@ -9282,6 +9337,23 @@ ORDERED_RUN = (
     "llc -mtriple=amdgpu12.50 -amdgpu-expert-scheduling-mode"
     " -run-pass=si-insert-waitcnts %s -o - | FileCheck %s"
 )
+
+
+ORDERED_RUNS = {
+    ORDERED_RUN: ("amdgpu12.50", "gfx1250", "CHECK"),
+    ORDERED_RUN.replace("12.50", "12.51"): ("amdgpu12.51", "gfx1251", "CHECK"),
+    **{
+        ORDERED_RUN.replace("amdgpu12.50", spec)
+        + " --check-prefixes=CHECK,"
+        + target.upper(): (spec.split()[0], target, target.upper())
+        for spec, target in (
+            ("amdgpu12.50", "gfx1250"),
+            ("amdgpu12.50s", "gfx1250"),
+            ("amdgpu12.51", "gfx1251"),
+            ("amdgcn-amd-amdhsa -mcpu=gfx12-5-generic", "generic"),
+        )
+    },
+}
 
 
 def ordered_paths(name, body, emitted=None):
@@ -9437,7 +9509,7 @@ def ordered_paths(name, body, emitted=None):
     )
 
 
-def explicit_wait(src, path):
+def explicit_wait(src, path, target):
     # With no DS conflict an explicit wait can still constrain execution.
     # Check its position and threshold, and count both scale increments.
     def position(ops):
@@ -9449,15 +9521,17 @@ def explicit_wait(src, path):
         return len(ops) - 2, int(wait[1])
 
     before, after = position(src[:-1]), position(path)
-    events = tuple(valu_event(op) for op in path[:-2])
+    events = tuple(valu_event(op, target) for op in path[:-2])
     uses = tuple(map(int, re.findall(r"vgpr(\d+)", path[-1])))
     return "explicit_wait", before, after, events, uses
 
 
-def ordered_cases(blocks, line, actual=None):
+def ordered_cases(blocks, line, actual=None, target="gfx1250", prefix="CHECK"):
     for name, body in blocks.items():
         try:
             emitted = actual[name] if actual is not None else None
+            if prefix != "CHECK":
+                body = re.sub(rf"^( *; ){prefix}(?=[-:])", r"\1CHECK", body, flags=re.M)
             src, dst, paths = ordered_paths(name, body, emitted)
             if (
                 len(paths) == 1
@@ -9474,7 +9548,7 @@ def ordered_cases(blocks, line, actual=None):
                     "",
                 )
                 continue
-            goals = tuple(g for path in paths for g in ordered_wait(path))
+            goals = tuple(g for path in paths for g in ordered_wait(path, target))
             require(goals and any(g[0] for g in goals), "no VALU access window")
             # Select the stronger explicit preservation check only for a
             # single unchanged, independent store. Lean rechecks independence.
@@ -9487,7 +9561,7 @@ def ordered_cases(blocks, line, actual=None):
                 and not defs
                 and all(set(uses).isdisjoint(writes) for _, _, writes in events)
             ):
-                pair = explicit_wait(src, paths[0])
+                pair = explicit_wait(src, paths[0], target)
                 label = "explicit VA_VDST preservation"
             else:
                 pair = "ordered", goals
@@ -10209,25 +10283,21 @@ def mir_cases(before, after, output=None):
     ):
         yield from allocation_cases(after, documents, output)
         return
-    if commands == [ORDERED_RUN] and any(
+    if commands and all(cmd in ORDERED_RUNS for cmd in commands) and any(
         op in after for op in ("DS_", "GLOBAL_LOAD_", "BUFFER_LOAD_")
     ):
-        line = after.splitlines().index("# RUN: " + ORDERED_RUN) + 1
-        blocks, actual = documents(after), None
+        blocks = documents(after)
         require(
             blocks and not re.search(r'"target-(cpu|features)"', after),
             "missing MIR functions or target overrides",
         )
-        if output:
-            text = output(line)[-1]
-            require(
-                re.findall(r'^  target triple = "(.+)"$', text, re.M) == ["amdgpu12.50"]
-                and not re.search(r'"target-(cpu|features)"', text),
-                "unexpected wait target",
-            )
-            actual = documents(text)
-            require(blocks.keys() == actual.keys(), "different MIR functions")
-        yield from ordered_cases(blocks, line, actual)
+        for line, run in enumerate(after.splitlines(), 1):
+            if not run.startswith("# RUN: "):
+                continue
+            triple, target, prefix = ORDERED_RUNS[run[7:]]
+            attr = '"target-cpu"="gfx12-5-generic"' if target == "generic" else ""
+            actual = emitted(line, triple, blocks, attr=attr)
+            yield from ordered_cases(blocks, line, actual, target, prefix)
         return
     if (
         not before
@@ -11384,7 +11454,7 @@ def main():
                 run = after.splitlines()[line - 1]
                 head_only = (
                     not before
-                    or run == "# RUN: " + ORDERED_RUN
+                    or run.removeprefix("# RUN: ") in ORDERED_RUNS
                     or (
                         "-mtriple=amdgpu13.10" in run
                         and "@llvm.convert.to.arbitrary.fp." in after

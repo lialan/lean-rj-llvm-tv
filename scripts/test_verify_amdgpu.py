@@ -4496,6 +4496,62 @@ f:
             ],
         )
 
+    def test_ordered_targets(self):
+        mov = "$vgpr30 = V_MOV_B32_e32 $vgpr95, implicit $exec"
+        cmp = "$sgpr0 = V_CMP_EQ_U64_e64 $vgpr90_vgpr91, $vgpr92_vgpr93, implicit $exec"
+        dual = "$vgpr36, $vgpr38 = V_DUAL_ADD_F32_e32_X_ADD_F32_e32_gfx1250 $vgpr92, $vgpr93, $vgpr94, $vgpr95, implicit $mode, implicit $exec"
+        wait = "S_WAITCNT_DEPCTR .VaVdst_1"
+        store = "DS_WRITE_B32_gfx9 $vgpr96, $vgpr30, 0, 0, implicit $exec"
+        header = "---\nname: k\ntracksRegLiveness: false\nbody: |\n  bb.0:\n"
+        ops = [
+            "S_SETREG_IMM32_B32 2, 2074, implicit-def $mode, implicit $mode",
+            "S_WAIT_LOADCNT_DSCNT .Loadcnt_0_Dscnt_0",
+            "S_WAIT_KMCNT 0",
+            mov,
+            cmp,
+            wait,
+            store,
+            "S_ENDPGM 0",
+        ]
+        runs, checks, outputs = [], [], {}
+        for triple, prefix, threshold in (
+            ("12.50s", "GFX1250", 1),
+            ("12.51", "GFX1251", 0),
+        ):
+            run = verifier.ORDERED_RUN.replace("12.50", triple)
+            runs.append("# RUN: " + run + " --check-prefixes=CHECK," + prefix)
+            ops[5] = wait[:-1] + str(threshold)
+            checks.append(
+                f"; {prefix}-LABEL: name: k\n; {prefix}: "
+                + f"\n; {prefix}-NEXT: ".join(ops)
+            )
+            outputs[len(runs)] = (
+                f'--- |\n  target triple = "amdgpu{triple}"\n...\n'
+                + header
+                + "\n".join(ops)
+                + "\n...\n"
+            )
+        source = "\n".join(runs) + "\n" + header + "\n".join(checks)
+        source += f"\n{mov}\n{cmp}\n{store}\nS_ENDPGM 0\n...\n"
+        rows = list(verifier.mir_cases("", source, lambda line: [outputs[line]]))
+        self.assertEqual([r[1] for r in rows], [1, 2])
+        outputs[2] = outputs[2].replace("VaVdst_0", "VaVdst_1")
+        self.assertIsNone(
+            list(verifier.mir_cases("", source, lambda line: [outputs[line]]))[1][3]
+        )
+
+        def goal(target, op, use=store):
+            return "ordered", tuple(verifier.ordered_wait([mov, op, wait, use], target))
+
+        self.check_proofs(
+            [r[3][-1] for r in rows] + [goal("generic", dual)],
+            [
+                goal("gfx1251", cmp),
+                goal("generic", cmp),
+                goal("generic", dual, store.replace("vgpr30", "vgpr38")),
+            ],
+        )
+
     def test_ordered_no_liveins(self):
         body = """name: k
 tracksRegLiveness: false
