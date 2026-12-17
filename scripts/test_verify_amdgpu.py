@@ -4063,6 +4063,27 @@ can reassign: %43 from $vgpr1 to $vgpr2
                 {"case1": "PROVED", "case2": "UNKNOWN", "case4": "UNKNOWN", "case6": "PROVED"},
             )
 
+    def test_ordered_scale_replay(self):
+        mov = ("mov32", (31,), (30,))
+        scale = ("wmmaScale", (), tuple(range(8)))
+        proofs = {
+            ("ordered", (((mov, scale), 2, threshold, (30,), ()),)): f"case{threshold}"
+            for threshold in (1, 2)
+        }
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            verifier, "prepare_model", return_value=ROOT
+        ):
+            out = Path(tmp)
+            self.assertEqual(
+                verifier.verify(out, proofs), {"case1": "PROVED", "case2": "UNKNOWN"}
+            )
+            source = out / "Check.lean"
+            self.assertIn("xs.all (·.safe false) = false", source.read_text())
+            self.assertEqual(
+                verifier.check(ROOT, source, out / "replay.log"),
+                {"case1": "PROVED", "case2": "PROVED"},
+            )
+
     def test_ordered_pipes(self):
         mov = "$vgpr30 = V_MOV_B32_e32 $vgpr95, implicit $exec"
         exp = "$vgpr31 = V_EXP_F32_e32 $vgpr95, implicit $mode, implicit $exec"

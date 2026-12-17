@@ -5933,31 +5933,47 @@ def word_proof(width, lhs, rhs, mir=False):
 
 def verify(out, proofs):
     source = out / "Check.lean"
-    source.write_text(
-        IMPORTS + LEMMAS + "".join(theorem(n, p) for p, n in proofs.items())
-    )
-    if not proofs:
+    goals = {name: pair for pair, name in proofs.items()}
+
+    def write_batch():
+        source.write_text(
+            IMPORTS + LEMMAS + "".join(theorem(n, p) for n, p in goals.items())
+        )
+
+    write_batch()
+    if not goals:
         return {}
     model = prepare_model(out)
-    # Isolate failures so one unproved goal cannot hide the others.
     passed = check(model, source, out / "proofs.log")
     if passed is None:
+        # A scale diagnostic proves both that the ordinary bound fails and
+        # that the stronger one suffices. Keep that distinction on replay.
+        retry = False
+        for name, pair in goals.items():
+            if pair[0] != "ordered" or not any(
+                threshold >= 2 and any(op == "wmmaScale" for op, _, _ in events[:end])
+                for events, end, threshold, _, _ in pair[1]
+            ):
+                continue
+            diagnostic = out / f"{name}_conditional.lean"
+            alternate = ("scale_order", pair[1])
+            diagnostic.write_text(IMPORTS + LEMMAS + theorem(name, alternate))
+            result = check(model, diagnostic, out / f"{name}_conditional.log")
+            if result and result.get(name) == "PROVED":
+                goals[name] = alternate
+                retry = True
+        if retry:
+            write_batch()
+            passed = check(model, source, out / "proofs.log")
+    if passed is None:
+        # Isolate failures so one unproved goal cannot hide the others.
         print("Lean errors, see", out / "proofs.log")
         passed = {}
-        for pair, name in proofs.items():
+        for name, pair in goals.items():
             single = out / f"{name}.lean"
             single.write_text(IMPORTS + LEMMAS + theorem(name, pair))
             passed.update(check(model, single, out / f"{name}.log") or {})
-            if pair[0] == "ordered" and name not in passed:
-                # A separate diagnostic can never certify the actual wait.
-                diagnostic = out / f"{name}_conditional.lean"
-                diagnostic.write_text(
-                    IMPORTS + LEMMAS + theorem(name, ("scale_order", pair[1]))
-                )
-                result = check(model, diagnostic, out / f"{name}_conditional.log")
-                if result and result.get(name) == "PROVED":
-                    passed[name] = "UNKNOWN"
-    for pair, name in proofs.items():
+    for name, pair in goals.items():
         if (
             pair[0] in ("scale_order", "field_domain", "bf8_snan")
             and passed.get(name) == "PROVED"
