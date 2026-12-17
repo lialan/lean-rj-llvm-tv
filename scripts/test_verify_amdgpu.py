@@ -1957,6 +1957,63 @@ define amdgpu_kernel void @f(i64 %a, i64 %b) {{
         self.assertEqual(row[2], "arithmetic_flow")
         self.assertIsNotNone(row[3])
 
+    def test_branch_index(self):
+        def kernel(pair, index, save):
+            ops = [
+                "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1",
+                "s_mov_b64 s[64:65], 0",
+                "v_nop",
+                "global_prefetch_b8 v0, s[64:65] scope:SCOPE_SE",
+                f"s_load_b64 {pair}, s[4:5], 0x24 nv",
+                *index,
+                "s_wait_kmcnt 0x0",
+                f"global_load_b32 v2, v3, {pair} scale_offset scope:SCOPE_SYS",
+                "s_wait_loadcnt 0x0",
+                f"v_add_nc_u64_e32 v[0:1], {pair}, v[0:1]",
+                *save,
+                "v_cmpx_ne_u32_e32 0, v2",
+                "s_cbranch_execnz .LBB0_1",
+                ".LBB0_1:",
+                "s_or_b32 exec_lo, exec_lo, s0",
+                "global_store_b32 v[0:1], v2, off scope:SCOPE_SYS",
+                "s_wait_storecnt 0x0",
+                "s_endpgm",
+            ]
+            return """; RUN: llc -mtriple=amdgpu12.50 -amdgpu-s-branch-bits=4 < %s | FileCheck %s
+; RUN: llc -mtriple=amdgpu12.50 -amdgpu-s-branch-bits=4 -amdgpu-long-branch-factor=0 -o %t.o -filetype=obj %s
+; RUN: llvm-readobj -r %t.o | FileCheck --check-prefix=OBJ %s
+
+; OBJ:       Relocations [
+; OBJ-NEXT: ]
+define amdgpu_kernel void @f() {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+""" + "".join(f"; CHECK-NEXT: {op}\n" for op in ops) + "  ret void\n}"
+
+        save = "s_mov_b32 s0, exec_lo"
+        old = kernel("s[0:1]", [
+            "v_and_b32_e32 v3, 0x3ff, v0",
+            "v_dual_mov_b32 v1, 0 :: v_dual_lshlrev_b32 v0, 2, v3",
+        ], [save])
+        new = kernel("s[2:3]", [
+            "s_mov_b32 s0, 0x3ff",
+            "v_dual_mov_b32 v1, 0 :: v_dual_bitop2_b32 v3, s0, v0 bitop3:0x40",
+            save,
+            "v_lshlrev_b32_e32 v0, 2, v3",
+        ], [])
+
+        def proof(text):
+            (row,) = verifier.cases(old, text)
+            self.assertEqual(row[2], "branch_index")
+            return row[3]
+
+        self.check_proofs([proof(new)[-1]], [proof(new.replace("0x3ff", "0xff"))[-1]])
+        for bad in (new.replace("s[2:3]", "s[0:1]"), new.replace(save, "s_mov_b32 s0, 0"),
+                    new.replace("execnz .LBB0_1", "execnz .LBB0_2")):
+            self.assertIsNone(proof(bad))
+        with self.assertRaisesRegex(ValueError, "RUN"):
+            proof(new.replace("Relocations", "Symbols"))
+
     def test_cluster_address(self):
         old = """; RUN: opt -mtriple=amdgpu-amd-amdhsa -passes=amdgpu-attributor %s -o %t.bc
 ; RUN: llc -mtriple=amdgpu12.50 %t.bc -o - | FileCheck %s

@@ -2191,6 +2191,63 @@ def lds_output(text, fn, expected):
     return ops[: last + 1], tuple(reads)
 
 
+def branch_index(a, b):
+    # Both schedules save EXEC before CMPX. The early save must not
+    # overwrite the address used by either the load or the 64-bit add.
+    prefix = [
+        "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1",
+        "s_mov_b64 s[64:65], 0",
+        "v_nop",
+        "global_prefetch_b8 v0, s[64:65] scope:SCOPE_SE",
+    ]
+
+    def address(pair):
+        return [
+            "s_wait_kmcnt 0x0",
+            f"global_load_b32 v2, v3, {pair} scale_offset scope:SCOPE_SYS",
+            "s_wait_loadcnt 0x0",
+            f"v_add_nc_u64_e32 v[0:1], {pair}, v[0:1]",
+        ]
+
+    require(len(a) > 14 and len(b) > 15, "incomplete vector branch")
+    old = re.fullmatch(r"v_and_b32_e32 v3, (0x[\da-f]{1,8}), v0", a[5])
+    new = re.fullmatch(r"s_mov_b32 s0, (0x[\da-f]{1,8})", b[5])
+    save = "s_mov_b32 s0, exec_lo"
+    require(
+        old and new
+        and a[:12] == [
+            *prefix,
+            "s_load_b64 s[0:1], s[4:5], 0x24 nv",
+            a[5],
+            "v_dual_mov_b32 v1, 0 :: v_dual_lshlrev_b32 v0, 2, v3",
+            *address("s[0:1]"),
+            save,
+        ]
+        and b[:13] == [
+            *prefix,
+            "s_load_b64 s[2:3], s[4:5], 0x24 nv",
+            b[5],
+            "v_dual_mov_b32 v1, 0 :: v_dual_bitop2_b32 v3, s0, v0 bitop3:0x40",
+            save,
+            "v_lshlrev_b32_e32 v0, 2, v3",
+            *address("s[2:3]"),
+        ]
+        and a[12:] == b[13:]
+        and a[12] == "v_cmpx_ne_u32_e32 0, v2"
+        and a[13].startswith("s_cbranch_execnz ")
+        and a[-4:] == [
+            "s_or_b32 exec_lo, exec_lo, s0",
+            "global_store_b32 v[0:1], v2, off scope:SCOPE_SYS",
+            "s_wait_storecnt 0x0",
+            "s_endpgm",
+        ],
+        "changed branch address or EXEC sequence",
+    )
+    return a, b, "load and store index", (
+        32, f"{old[1]} &&& v0", f"truthTable {new[1]} v0 0 0x40"
+    )
+
+
 def lds_pointer_pair(a, b):
     # The two halves of the LDS pointer load feed v3 and v4 in order.
     # Match the global load bases, store data and waits before comparing
@@ -6218,6 +6275,16 @@ def cases(before, after, output=None):
             "changed Attributor input",
         )
         before, after = ["\n" + t[len(setup) :] for t in (before, after)]
+    # The relocation test has no assembly stream. Exclude it only when
+    # both object commands and their checks are unchanged.
+    obj = (
+        "; RUN: llc -mtriple=amdgpu12.50 -amdgpu-s-branch-bits=4 "
+        "-amdgpu-long-branch-factor=0 -o %t.o -filetype=obj %s\n"
+        "; RUN: llvm-readobj -r %t.o | FileCheck --check-prefix=OBJ %s\n"
+        "\n; OBJ:       Relocations [\n; OBJ-NEXT: ]\n"
+    )
+    if all(t.count(obj) == 1 and t.count("OBJ") == 3 for t in (before, after)):
+        before, after = [t.replace(obj, "\n" * 5) for t in (before, after)]
     # Exclude unchanged negative diagnostic runs, which emit no assembly.
     negative = (
         r"^; (?:RUN: not llc .*?-filetype=null .*?-check-prefix=ERR .*|ERR: error: .*)$"
@@ -6295,6 +6362,16 @@ def cases(before, after, output=None):
                 if "-debug-only=legalizedag " in runs[line][0]:
                     kind = "dag_mulhi"
                     result = dag_mulhi(ir, body, new)
+                elif (
+                    kind == "changed"
+                    and "-amdgpu-s-branch-bits=4 " in runs[line][0]
+                    and re.search(r"-mtriple=amdgpu12\.5[01] ", runs[line][0])
+                ):
+                    kind = "branch_index"
+                    comments = ("; %bb.3: ; %bb", ";;#ASMSTART", "; 32 bytes", ";;#ASMEND")
+                    contiguous_checks(old[fn], base, fn, comments=comments)
+                    contiguous_checks(body, new, fn, comments=comments)
+                    result = branch_index(a, b)
                 elif cluster:
                     kind = "cluster_flow"
                     require(
@@ -8627,6 +8704,10 @@ def render_comment(template, base, head, totals, revision):
         "scheduled": (
             "rescheduled kernel memory operands",
             "We compared active-lane load and store operands assuming stable hardware inputs, shared loads and deterministic operation results. This excludes instruction semantics and hardware timing.",
+        ),
+        "branch_index": (
+            "vector branch address setup",
+            "We checked the masked index and pointer uses before CMPX with shared loads and zero as the third BITOP2 input. This excludes branch encoding, relocation and inline assembly behavior.",
         ),
         "lds_pointer": (
             "global indices and LDS pointer pairs",
