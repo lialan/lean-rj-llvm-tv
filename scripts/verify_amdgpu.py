@@ -7285,6 +7285,22 @@ def cases(before, after, output=None):
             if a == b and not inline_select:
                 continue
             try:
+                if split and output:
+                    # The single base RUN can have a different line number
+                    # from either explicit selector in the new file.
+                    base_line = next(iter(prev))
+                    require(
+                        prev[base_line][0].strip()
+                        == "; RUN: llc -mtriple=amdgpu9.00-amd-amdhsa < %s",
+                        "unsupported selector split target",
+                    )
+                    left, right = output(line, base_line=base_line)
+                    target = "amdgpu9.00-amd-amdhsa-unknown-gfx900"
+                    require(
+                        (not a or function_output(left, fn, target) == a)
+                        and function_output(right, fn, target) == b,
+                        "selector output disagrees with checks",
+                    )
                 if kind == "changed" and re.search(
                     r"call i(?:32|64) @llvm\.amdgcn\.[su]bfe\.", body
                 ):
@@ -11031,7 +11047,7 @@ def main():
             after = fetch(head, path)
             extract = mir_cases if path.endswith(".mir") else cases
 
-            def read_output(line):
+            def read_output(line, *, base_line=None):
                 run = after.splitlines()[line - 1]
                 head_only = (
                     not before
@@ -11055,16 +11071,18 @@ def main():
                         )
                     )
                 )
-                revisions = (head,) if head_only else (base, head)
-                files = [
-                    args.llc_output / sha / f"{label}.{line}.txt" for sha in revisions
-                ]
                 require(
-                    not Path(label).is_absolute()
-                    and ".." not in Path(label).parts
-                    and all(f.is_file() for f in files),
-                    f"missing llc output for RUN line {line}",
+                    not Path(label).is_absolute() and ".." not in Path(label).parts,
+                    "invalid llc output path",
                 )
+                runs = [(head, line)]
+                if not head_only:
+                    runs.insert(0, (base, base_line or line))
+                files = []
+                for sha, number in runs:
+                    file = args.llc_output / sha / f"{label}.{number}.txt"
+                    require(file.is_file(), f"missing llc output for RUN line {number}")
+                    files.append(file)
                 return [f.read_text() for f in files]
 
             def read_opt(line):

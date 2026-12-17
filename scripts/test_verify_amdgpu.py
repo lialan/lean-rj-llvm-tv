@@ -4797,6 +4797,24 @@ define i32 @f(i32 %x) {
             with self.assertRaises(ValueError):
                 list(verifier.cases(before, after.replace(old, new)))
 
+        target = "amdgpu9.00-amd-amdhsa"
+        src, dst = (s.replace("amdgpu9.00", target) for s in (before, after))
+        asm = f'.amdgcn_target "{target}-unknown-gfx900"\nf:\n{{}}\n.Lfunc_end0:\n'
+        left = asm.format("v_mov_b32_e32 v0, v0")
+        right = asm.format("v_and_b32_e32 v0, -1, v0")
+
+        def replay(a, b):
+            def output(line, *, base_line):
+                self.assertEqual((base_line, line), (1, 2))
+                return [a, b]
+
+            return next(verifier.cases(src, dst, output))[3]
+
+        self.assertEqual(replay(left, right), case[3])
+        self.assertIsNone(replay(right, left))
+        self.assertIsNone(replay(left.replace("gfx900", "gfx906"), right))
+        self.assertIsNone(replay(left, right.replace("v0, -1", "v1, -1")))
+
     def test_mulhi_legalization(self):
         text = """; RUN: llc -mtriple=amdgpu9.00 -global-isel=0 -debug-only=legalizedag -o /dev/null < %s 2>&1 | FileCheck %s
 define i32 @f(i32 %x, i32 %y) {

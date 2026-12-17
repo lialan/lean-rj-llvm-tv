@@ -555,6 +555,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
 * `dataflow` compares explicit consumer inputs and store data across register
   renamings given matching completed reads. Byte conversions and packed maxima
   use shared functions. Implicit uses, readiness and memory effects are excluded.
+* When a GFX900 AMDHSA test splits one llc RUN into SelectionDAG and
+  GlobalISel, `--llc-output` uses the original RUN line for the base file
+  and each selector's own line for the head file. Changed slices require
+  the full emitted instruction sequence to match each applicable check.
 * `mir_mulhi` and `mir_minmax` check the listed GlobalISel value tracking
   facts. With `--llc-output`, save the head RUN's combined stdout and stderr
   before FileCheck. The verifier matches the input MIR and all printed facts
