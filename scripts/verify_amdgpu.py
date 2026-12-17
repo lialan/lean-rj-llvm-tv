@@ -22,6 +22,7 @@ import RjIsa.Machine.Mode
 import RjIsa.Machine.Routing
 import RjIsa.Encoding
 import RjArith.Amdgpu.Dot.Fp
+import RjArith.Amdgpu.Fp.Binary
 import RjArith.Core.Dpp
 import RjArith.Int.Carry
 import RjArith.Int.Mul
@@ -5601,6 +5602,41 @@ open RjArith.Amdgpu.Dot
 private abbrev dotNonSignaling (x : BitVec 32) : Prop :=
   x &&& 0x7fffffff ≤ 0x7f800000 ∨ x &&& 0x400000 ≠ 0
 
+section
+open RjArith.Amdgpu RjArith.Amdgpu.Fp
+
+private theorem dotMaxSelf (x : BitVec 32) (h : dotNonSignaling x)
+    (rule : SelectionNaN) (ieee : Bool) : select rule true x x ieee = x := by
+  by_cases hn : isNaNF32 x = true
+  · have hq : x &&& BitVec.twoPow 32 22 ≠ 0 := by
+      simp only [isNaNF32, decide_eq_true_eq, GT.gt, BitVec.lt_def] at hn
+      exact h.resolve_left (fun he => Nat.not_le_of_lt hn (BitVec.le_def.mp he))
+    have mask : x &&& BitVec.twoPow 32 22 = 0x400000#32 := by
+      rw [BitVec.and_twoPow] at hq ⊢
+      split <;> rename_i he
+      · rfl
+      · exact False.elim (hq (ite_eq_right he))
+    have quiet : x ||| 0x400000#32 = x := by
+      rw [← mask]
+      ext i hi
+      simp <;> grind
+    cases rule <;> simp [select, minmaxLegacy, minmax, hn, quiet]
+  · cases rule <;> simp [select, minmaxLegacy, minmax, hn]
+
+private def dotResult (x : BitVec 32) : Prop :=
+  dotNonSignaling x ∧ ∀ (rule : SelectionNaN) (ieee : Bool) (y : BitVec 32),
+    let mx := select rule true x x ieee
+    let my := select rule true y y ieee
+    mx = x ∧ select rule false mx my ieee = select rule false x my ieee
+
+private theorem dotResultOfNonSignaling {x : BitVec 32} (h : dotNonSignaling x) :
+    dotResult x := by
+  refine ⟨h, fun rule ieee y => ?_⟩
+  dsimp only
+  rw [dotMaxSelf x h rule ieee]
+  exact ⟨rfl, rfl⟩
+end
+
 private theorem dotWordIf {c : Prop} [Decidable c] {a b : BitVec 32}
     (ha : dotNonSignaling a) (hb : dotNonSignaling b) :
     dotNonSignaling (if c then a else b) := by split <;> assumption
@@ -5661,14 +5697,16 @@ def theorem(name, pair):
         if pair[1] == "9.50":
             return f"""
 theorem {name} (a b c d : BitVec 16) (acc : BitVec 32) :
-    dotNonSignaling (gfx950Exact a b c d acc) := by
+    dotResult (gfx950Exact a b c d acc) := by
+  apply dotResultOfNonSignaling
   unfold gfx950Exact
   repeat' first | apply dotWordIf | apply dotBitsIf | apply dotBound | decide +kernel
 #print axioms {name}
 """
         return f"""
 theorem {name} (a b c d acc : Nat) :
-    dotNonSignaling (.ofNat 32 (gfx11Dot2Bits false false a b c d acc)) := by
+    dotResult (.ofNat 32 (gfx11Dot2Bits false false a b c d acc)) := by
+  apply dotResultOfNonSignaling
   simp only [gfx11Dot2Bits, Bool.false_eq_true, ite_false]
   refine dotBitsIf (by decide +kernel) ?_
   refine dotBitsIf (by decide +kernel) ?_
@@ -8767,7 +8805,10 @@ def cases(before, after, output=None):
                             function_output(output(line)[-1], fn, target, full=True) == ops,
                             "emitted DOT2 disagrees with checks",
                         )
-                    result = ir, ops, "DOT2 result is never a signaling NaN", (kind, arch)
+                    result = (
+                        ir, ops, "DOT2 result is non-signaling and max(x, x) is redundant",
+                        (kind, arch),
+                    )
                 elif (
                     kind == "added"
                     and " = select i1 " in body
@@ -12022,7 +12063,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "fdot2": (
             "DOT2 result classes",
-            "We proved the exact GFX950 and GFX11 FP16 DOT2 models never return a signaling NaN. This excludes contraction, minnum semantics, exceptions and hardware behavior.",
+            "We proved the GFX950 and GFX11 FP16 DOT2 models never return a signaling NaN. With denormals preserved, removing max(x, x) on that result preserves its bits and the modeled minimum with max(y, y). This excludes contraction, IR minnum semantics, exceptions and hardware behavior.",
         ),
         "clamp": (
             "clamp selects",

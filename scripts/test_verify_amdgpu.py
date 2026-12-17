@@ -1014,6 +1014,7 @@ define float @f(<2 x half> %a, <2 x half> %b, float %acc, float %y) {
             source.replace("%ea1, %eb1", "%ea0, %eb1"),
             source.replace("v2, v0, v1", "v3, v0, v1"),
             source.replace("; CHECK-NEXT: v_max_f32_e32 v0, v3, v3\n", ""),
+            source.replace("v0, v2, v0", "v0, v0, v2"),
             canonical.replace("v0, v2", "v0, v1"),
         ):
             self.assertIsNone(extract(bad))

@@ -713,7 +713,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   of read addresses relative to a shared base. This excludes the order, values and
   uses of the reads.
 * `fdot2` proves that the GFX950 and GFX11 exact FP16 DOT2 models never
-  produce a signaling FP32 NaN, for arbitrary factors and accumulator. It checks
+  produce a signaling FP32 NaN, for arbitrary factors and accumulator. With
+  denormals preserved, removing `max(x, x)` on this result preserves its bits
+  and those of the subsequent minimum with `max(y, y)` under every modeled
+  FP32 selection rule, including both legacy NaN choices. The verifier checks
   the contracted input shape and the accumulator and consumer registers in the
   canonicalize and minnum cases. It does not prove contraction legality, minnum
   semantics, exceptions or hardware behavior. GFX906 remains unknown.
