@@ -1209,7 +1209,7 @@ body: |
              verifier.mode_paths(mixed, [on, off, real, real, ret])],
         )
 
-    def test_software_fp8_multiply(self):
+    def test_fp8_multiply(self):
         ir = """define <2 x i8> @f(<2 x float> %a, float %b) {
 %x = call <2 x i8> @llvm.convert.to.arbitrary.fp.v2i8.v2f32(<2 x float> %a, metadata !"Float8E4M3FN", metadata !"round.tonearest", i1 true)
 %bits = bitcast <2 x i8> %x to i16
@@ -1249,6 +1249,28 @@ v_mul_f32_e32 v1, v2, v1
                 extract(asm.replace(a, b, 1))
         with self.assertRaises(ValueError):
             verifier.fp8_multiply(ir.replace("i64 1", "i64 0").splitlines(), asm.splitlines())
+
+        hardware = """s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 23, 1), 1
+v_cvt_pk_fp8_f32 v0, v0, v1
+v_and_b32_e32 v1, 0xffff, v0
+s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 23, 1), 0
+v_cvt_f32_u32_e32 v1, v1
+v_mul_f32_e32 v1, v2, v1
+s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 23, 1), 1
+v_cvt_pk_fp8_f32 v1, v1, v1
+s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 23, 1), 0
+s_set_pc_i64 s[30:31]"""
+        self.check_proofs([verifier.fp8_product(ir.splitlines(), hardware.splitlines())[-1]], [])
+        for old, new in [
+            ("0xffff", "0xff"),
+            ("v2, v1", "v0, v1"),
+            ("v1, v1, v1", "v0, v1, v1"),
+            ("1), 0", "1), 1"),
+        ]:
+            with self.assertRaises(ValueError):
+                verifier.fp8_product(ir.splitlines(), hardware.replace(old, new, 1).splitlines())
+        with self.assertRaises(ValueError):
+            verifier.fp8_product(ir.replace("i64 1", "i64 0").splitlines(), hardware.splitlines())
 
     def test_software_fp8_call(self):
         ir = """define void @f(float %x) {

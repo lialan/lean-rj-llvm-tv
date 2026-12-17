@@ -610,9 +610,12 @@ The `kind` column identifies the property proved. Each check has a limited scope
 * `fp8` checks the GFX13 saturation mode bracket and packed result bytes.
   Lean widens half inputs with `Half.f16ToF32` and compares saturated OCP
   round-to-nearest-even with `Narrow.narrowFp8` controlled by MODE bit 23.
-  This assumes the hardware implements that policy. `ovfl` and
-  `mir_ovfl` check MODE bit 23 at selected instructions, excluding data results.
-  With `--llc-output`, GFX1310 `fp8` and `ovfl` require the complete head
+  This assumes the hardware implements that policy. `fp8_product` follows
+  both return bytes through the low-16 mask, unsigned conversion, multiply
+  and second FP8 pack. It assumes a common FP32 multiply for equal operands.
+  `ovfl` and `mir_ovfl` check MODE bit 23 at selected instructions,
+  excluding data results.
+  With `--llc-output`, GFX1310 `fp8`, `fp8_product` and `ovfl` require the full head
   instruction sequence to match contiguous checks, including ALU delays.
   The HSA target directive must match. Bare triples rely on file provenance.
   These checks assume a clear bit at entry. Calls may leave either value. MIR

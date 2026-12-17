@@ -25,6 +25,7 @@ import RjArith.Int.Carry
 import RjArith.Int.Mul
 import RjArith.Int.Mad64
 import RjArith.Int.MinMax
+import RjArith.Float.Convert
 import RjArith.Float.Half
 import RjArith.Float.Narrow
 import RjArith.Float.Round
@@ -50,6 +51,17 @@ private def convert8 (bf8 saturate : Bool) (x : BitVec 32) : BitVec 8 :=
 private theorem setOverflow (m : BitVec 32) :
     modeFp16Ovfl (write m (field 23 1) 1) = true := by
   simp [modeFp16Ovfl, write, field, RjIsa.Hwreg.insertField, RjIsa.Hwreg.decode]
+
+private theorem maskFp8Pair (hi : BitVec 16) (b a : BitVec 8) :
+    (hi ++ b ++ a) &&& 0xffff = (b ++ a).setWidth 32 := by
+  change (hi ++ b ++ a) &&& ((BitVec.allOnes 16).setWidth 32) = _
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.getLsbD_setWidth, BitVec.getLsbD_and, BitVec.getLsbD_allOnes, BitVec.getLsbD_append]
+  all_goals grind
+
+private def uintToF32 (x : BitVec 32) : BitVec 32 :=
+  Convert.fromInteger .f32 {} false x.toNat
 
 -- A step observes inputs and then copies words in parallel from the old state.
 -- Fresh instruction results occupy immutable slots beyond the register bank.
@@ -1423,9 +1435,7 @@ def fp8_call(ir, b):
     return ir, b, "FP8 +/-Inf call argument", ("infinity", 32, "fp8", code, nan, 0x7E)
 
 
-def fp8_multiply(ir, b):
-    # Check the three conversions locally. The product is a fresh input
-    # to the last conversion, with no assumption about finite rounding.
+def check_fp8_multiply_ir(ir):
     options = r', metadata !"Float8E4M3FN", metadata !"round\.tonearest", i1 true\)'
     require(
         re.fullmatch(
@@ -1441,6 +1451,11 @@ def fp8_multiply(ir, b):
         ),
         "unsupported FP8 multiply chain",
     )
+
+
+def fp8_multiply(ir, b):
+    # The software check treats the product as a fresh input.
+    check_fp8_multiply_ir(ir)
     ops = clean_return(b)
     pack = "v_bitop3_b16 v0.l, v0.l, v1.l, 0xff bitop3:0xec"
     require(ops.count(pack) == 1, "missing FP8 pair")
@@ -1666,9 +1681,42 @@ def fp8_selection(ops, inputs, half):
     return lo[2:]
 
 
+FP8_MODE = "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 23, 1), "
+
+
+def fp8_product(ir, b):
+    check_fp8_multiply_ir(ir)
+    require(
+        clean_return(b) == [
+            FP8_MODE + "1",
+            "v_cvt_pk_fp8_f32 v0, v0, v1",
+            "v_and_b32_e32 v1, 0xffff, v0",
+            FP8_MODE + "0",
+            "v_cvt_f32_u32_e32 v1, v1",
+            "v_mul_f32_e32 v1, v2, v1",
+            FP8_MODE + "1",
+            "v_cvt_pk_fp8_f32 v1, v1, v1",
+            FP8_MODE + "0",
+        ],
+        "unsupported FP8 multiply dataflow",
+    )
+    # The upper bits of each packed result are unconstrained. Use
+    # the same multiply function on both sides.
+    conv = "convert8 false (modeFp16Ovfl (write mode (field 23 1) 1))"
+    lo = "(convert8 false true v0)"
+    bits = f"((convert8 false true v1 ++ {lo}).setWidth 32)"
+    src = f"(mulF v2 (uintToF32 {bits}))"
+    packed = f"((s0.setWidth 16) ++ {conv} v1 ++ {conv} v0)"
+    product = f"(mulF v2 (uintToF32 ({packed} &&& 0xffff)))"
+    high = f"((s1.setWidth 16) ++ {conv} {product} ++ {conv} {product})"
+    ref = (f"({lo}.setWidth 32)", f"((convert8 false true {src}).setWidth 32)")
+    result = tuple(f"(({x}.setWidth 8).setWidth 32)" for x in (packed, high))
+    return ir, b, "FP8 multiply result bytes", (32, ref, result, "fp8")
+
+
 def saturated_pack(ir, b):
     ops = clean_return(b)
-    mode = "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 23, 1), "
+    mode = FP8_MODE
     require(mode + "1" in ops, "software FP8 rounding not modeled")
     n, half, fmt = fp8_conversion(ir)
     ty = "f16" if half else "f32"
@@ -5467,6 +5515,7 @@ theorem {name} :
         )
     for fn, signature in (
         ("clampF", "BitVec 32 → BitVec 32"),
+        ("mulF", "BitVec 32 → BitVec 32 → BitVec 32"),
         ("addF", "BitVec 32 → BitVec 32 → BitVec 32"),
         ("cvtByte", "BitVec 8 → BitVec 32"),
         ("pkMaxf", "BitVec 32 → BitVec 32 → BitVec 32"),
@@ -5593,7 +5642,7 @@ def word_proof(width, lhs, rhs, mir=False):
     if re.fullmatch(r"\(v0 \+ \d+\) \+ \d+", lhs):
         return "  simp only [BitVec.add_assoc] <;> rfl"
     if "convert8 " in lhs:
-        return """  simp only [setOverflow]
+        return """  simp only [setOverflow, maskFp8Pair]
   apply BitVec.eq_of_getLsbD_eq
   intro i hi
   simp only [BitVec.getLsbD_setWidth, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ushiftRight,
@@ -7551,6 +7600,10 @@ def cases(before, after, output=None):
                     if any(" = fmul " in x or x.startswith("call void @") for x in ir):
                         kind = "ovfl"
                         result = overflow_mode(ir, b)
+                        if any(" = fmul " in x for x in ir):
+                            yield fn, line, kind, result, ""
+                            kind = "fp8_product"
+                            result = fp8_product(ir, b)
                     else:
                         result = saturated_pack(ir, b)
                 elif (
@@ -10560,6 +10613,10 @@ def render_comment(template, base, head, totals, revision):
         "fp8_inf": (
             "Software FP8 infinity selections",
             "We compared only the selected bytes for both infinities with saturated OCP conversion. This excludes finite rounding, NaNs, exceptions and the GFX13 hardware path.",
+        ),
+        "fp8_product": (
+            "FP8 multiply results",
+            "We checked both GFX13 return bytes through the masked pair and unsigned conversion. This assumes MODE-controlled OCP narrowing and identical FP32 multiplication for equal operands.",
         ),
         "fp8": (
             "FP8 and BF8 packs",
