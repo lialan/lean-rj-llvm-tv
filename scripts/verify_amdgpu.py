@@ -6711,7 +6711,7 @@ def atomic_vote_cases(before, after, output):
             except ValueError as e:
                 yield fn, line, "atomic_vote", None, str(e)
             else:
-                scope = "store mask" if pair[0] == "wqm_atomic" else "store mask, atomic delta and old words"
+                scope = "store mask and direct return words" if pair[0] == "wqm_atomic" else "store mask, atomic delta and old words"
                 yield fn, line, "atomic_vote", (ir, ops, scope, pair), ""
 
 
@@ -14593,12 +14593,12 @@ def render_comment(template, base, head, totals, revision):
             "We checked byte offsets on the listed path, assuming the same descriptor and selected lane, with IR no-wrap premises where used. This excludes access validity and load merging.",
         ),
         "atomic_vote": (
-            "atomic shader store masks",
-            "We checked EXEC restoration and the store guard for two true votes. The extractor requires a zero-count wait before using the atomic result. For combined adds we checked election, the first-lane broadcast, the delta and old words under serialized lane order, prefix-count and lane-routing semantics. This excludes memory order and timing.",
+            "atomic shader votes",
+            "We checked the store guard and returned words for two true votes, assuming a shared address and a returning atomic add. The extractor requires a zero-count wait before first use. For combined adds we checked lane election, EXEC restoration, broadcast and the delta against serial lane order. Prefix counts and cross-row routing use local models. This excludes memory order and timing.",
         ),
         "mir_vote": (
             "legalized quad votes",
-            "We checked the active inputs and per-lane quad results after bank legalization given shared comparison bits and an SCC broadcast to active lanes. This excludes later instruction selection.",
+            "We checked per-lane quad votes after bank legalization, deriving predicates from U32 comparisons or scalar truncation. The scalar path models an SCC broadcast to active lanes. This excludes later instruction selection.",
         ),
         "wqm_vote": (
             "active quad votes",

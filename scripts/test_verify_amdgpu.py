@@ -7450,6 +7450,15 @@ body: |
         with self.assertRaisesRegex(ValueError, "target"):
             extract(first)
 
+    def test_vote_comment(self):
+        draft = verifier.render_comment(
+            ROOT / "docs/PR-comment-template.md", "a" * 40, "b" * 40,
+            Counter({("mir_vote", "PROVED"): 3, ("atomic_vote", "PROVED"): 18}), "c" * 40,
+        )
+        self.assertIn("U32 comparisons or scalar truncation", draft)
+        self.assertIn("assuming a shared address", draft)
+        self.assertIn("cross-row routing use local models", draft)
+
     def test_mir_comment(self):
         draft = verifier.render_comment(
             ROOT / "docs/PR-comment-template.md",
