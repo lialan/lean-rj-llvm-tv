@@ -3223,6 +3223,32 @@ def outputs(lines, bank, count):
     return tuple(regs[r] for r in dst)
 
 
+def shader_words(a, b, count):
+    # Start with arbitrary shared words immediately after the last load wait.
+    require("s_wait_kmcnt 0x0" in a, "missing shader load wait")
+    start = a.index("s_wait_kmcnt 0x0") + 1
+    require(a[:start] == b[:start], "changed shader load prefix")
+
+    def unpack(ops):
+        tail = ops[start:]
+        require(
+            tail
+            and all(
+                re.fullmatch(
+                    r"s_(?:mov_b32 s\d+, s\d+|or_b32 s\d+, s\d+, s\d+"
+                    r"|lsh[lr]_b32 s\d+, s\d+, (?:8|16|24))",
+                    x,
+                )
+                for x in tail
+            ),
+            "unsupported shader unpack",
+        )
+        regs = execute(tail)
+        return tuple(regs.get(f"s{i}", f"s{i}") for i in range(count))
+
+    return a, b, f"s[0:{count - 1}]", (32, unpack(a), unpack(b))
+
+
 def wide_change(a, b):
     a, b = arithmetic(a), arithmetic(b)
     require(a and b, "missing wide sequence")
@@ -5514,6 +5540,16 @@ def cases(before, after, output=None):
                     result = image_rename(a, b)
                 elif (
                     kind == "changed"
+                    and "-mtriple=amdgpu12.50-amd-amdpal " in runs[line][0]
+                    and ir[0].startswith(("define amdgpu_ps <3 x i32>", "define amdgpu_ps <12 x i8>"))
+                    and any(x.startswith("s_load_") for x in b)
+                ):
+                    kind = "shader_words"
+                    for block, prefixes in ((old[fn], base), (body, new)):
+                        contiguous_checks(block, prefixes, fn, "; return to shader part epilog")
+                    result = shader_words(a, b, 3 if "<3 x i32>" in ir[0].split("@")[0] else 12)
+                elif (
+                    kind == "changed"
                     and (
                         "-mtriple=amdgpu12.50-amd-amdhsa " in runs[line][0]
                         and ir[0].startswith("define float ")
@@ -7558,6 +7594,10 @@ def render_comment(template, base, head, totals, revision):
         "atomic_flow": (
             "atomic kernel scalar inputs",
             "We compared scalar operands including saved EXEC masks on the fallthrough path with a single loop visit. This assumes shared results and invariant kernargs and excludes atomic semantics, other paths and timing.",
+        ),
+        "shader_words": (
+            "shader unpack results",
+            "We compared all scalar return words after an identical load prefix and KMCNT wait. This assumes shared input words and excludes the shader ABI and memory timing.",
         ),
         "sgpr_rename": (
             "scalar register renames",

@@ -1789,6 +1789,18 @@ define amdgpu_kernel void @f() {{
 
         self.check_proofs([compare("s2")], [compare("s30")])
 
+    def test_shader_words(self):
+        prefix = ["s_load_b96 s[0:2], s[4:5], 0x0 nv", "s_wait_kmcnt 0x0"]
+        old = prefix + ["s_lshr_b32 s12, s2, 24", "s_mov_b32 s11, s12"]
+        new = prefix + ["s_lshr_b32 s11, s2, 24"]
+        bad = prefix + ["s_lshr_b32 s11, s1, 24"]
+        self.check_proofs(
+            [verifier.shader_words(old, new, 12)[-1]],
+            [verifier.shader_words(old, bad, 12)[-1]],
+        )
+        with self.assertRaisesRegex(ValueError, "changed shader load prefix"):
+            verifier.shader_words(old, new[1:], 12)
+
     def test_prefetch_address(self):
         def body(dst, use, wait="", high=1):
             return f"""; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
