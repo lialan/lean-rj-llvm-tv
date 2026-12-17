@@ -649,7 +649,8 @@ The `kind` column identifies the property proved. Each check has a limited scope
   A `MISMATCH` requires both store words to agree and differ from the intrinsic
   under InstCombine's masked-width rule. Kernel argument layout and completed
   loads are assumed. This witness does not establish a new regression.
-* `fp64_signs` requires both GFX1251 assembly outputs for unordered checks.
+* `fp64_signs` requires both GFX1251 assembly outputs when base checks are
+  unordered. The head must match a complete, ordered instruction sequence.
   It tracks the source and XOR mask of all 64 stored words for one work item,
   assuming in-order global loads and no interference. Lean checks partial
   LOADCNT waits on both instruction streams with `safeLoadWait`, along with sign-bit

@@ -8141,6 +8141,7 @@ def cases(before, after, output=None):
         before, after = [re.sub(negative, "", t, flags=re.M) for t in (before, after)]
     dag_checks = set()
     runs, blocks = parse(after, dag_checks=dag_checks)
+    head_dags = dag_checks.copy()
     prev, old = parse(before, dag_checks=dag_checks) if before else (runs, {})
     # Preserve every original llc invocation. Match added RUN lines to
     # the IR instead of pairing unrelated architectures by line number.
@@ -8192,6 +8193,7 @@ def cases(before, after, output=None):
             if any((fn, p) in dag_checks for p in new | (base or set())):
                 if not (
                     output and kind == "changed"
+                    and not any((fn, p) in head_dags for p in new)
                     and runs[line][0].strip() == "; RUN: llc -global-isel=0 -mtriple=amdgpu12.51 < %s"
                     and re.search(
                         r"^  %\w+ = fsub <32 x double> <double -0\.0(, double -0\.0){31}>, %\w+$",
@@ -8204,6 +8206,11 @@ def cases(before, after, output=None):
                     continue
                 try:
                     (a, src), (b, dst) = [fp64_sign_output(t, fn) for t in output(line)]
+                    expected = contiguous_checks(body, new, fn)
+                    require(
+                        b == [assembly_item(op, True) for op in expected],
+                        "emitted FP64 assembly disagrees with checks",
+                    )
                 except ValueError as e:
                     yield fn, line, "fp64_signs", None, str(e)
                 else:

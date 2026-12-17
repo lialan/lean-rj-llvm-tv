@@ -3608,7 +3608,6 @@ define amdgpu_kernel void @f(ptr addrspace(1) %p) {
 }
 """
         ir = ir.replace("ZEROS", ", ".join(["double -0.0"] * 32))
-        new = ir.replace("-DAG:", "-NEXT:")
         asm = """.amd_amdgpu_isa "amdgpu12.51-unknown-unknown-unknown-gfx1251"
 f:
 s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1
@@ -3630,22 +3629,30 @@ global_store_b128 v56, v[0:3], s[0:1] offset:{offset}
 """
         asm += "s_endpgm\n.Lfunc_end0:\n"
 
-        def result(text):
-            row, = verifier.cases(ir, new, lambda _: [asm, text])
+        def ordered(text):
+            checks = ["; CHECK: ; %bb.0:"]
+            checks.extend("; CHECK-NEXT: " + op for op in text.splitlines()[2:-1])
+            return ir.replace("; CHECK-DAG: global_load_b128", "\n".join(checks))
+
+        new = ordered(asm)
+
+        def result(text, head=new):
+            row, = verifier.cases(ir, head, lambda _: [asm, text])
             return row[3]
 
         self.assertIsNone(next(verifier.cases(ir, new))[3])
+        self.assertIsNone(result(asm, new.replace("-NEXT:", "-DAG:", 1)))
+        x, y = [f"v_xor_b32_e32 v{i}, 0x80000000, v{i}" for i in (1, 3)]
+        reordered = asm.replace(f"{x}\n{y}", f"{y}\n{x}", 1)
+        self.assertIsNone(result(reordered))
         self.assertIsNone(result(asm.replace("gfx1251", "gfx1250")))
         early = asm.replace("loadcnt 0x0", "loadcnt 0x1", 1)
         (unsafe,) = verifier.cases(ir, new, lambda _: [early, asm])
         self.assertIsNone(result(asm.replace("offset:16", "offset:0", 1)))
+        wrong = asm.replace(x, "v_xor_b32_e32 v0, 0x80000000, v0", 1)
         self.check_proofs(
             [result(asm)[-1]],
-            [
-                result(early)[-1],
-                unsafe[3][-1],
-                result(asm.replace("v1, 0x80000000, v1", "v0, 0x80000000, v0", 1))[-1],
-            ],
+            [result(early, ordered(early))[-1], unsafe[3][-1], result(wrong, ordered(wrong))[-1]],
         )
 
     def test_lds_fma(self):
