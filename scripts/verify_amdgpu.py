@@ -2221,7 +2221,9 @@ def lds_addresses(lines):
     return tuple(f"(v0 + {base}) + {extra}" for base, extra in sorted(reads, key=sum))
 
 
-def contiguous_checks(block, prefixes, fn, end="s_endpgm", *, loop=False, atomic=False):
+def contiguous_checks(
+    block, prefixes, fn, end="s_endpgm", *, loop=False, atomic=False, comments=()
+):
     directives = [
         (m[2] or "", m[3])
         for line in block.splitlines()
@@ -2238,6 +2240,7 @@ def contiguous_checks(block, prefixes, fn, end="s_endpgm", *, loop=False, atomic
             and v
             and (
                 not v.startswith(";")
+                or v in comments
                 or atomic
                 and re.fullmatch(
                     r"; (?:%bb\.1:|%bb\.2: ; %atomicrmw\.end|=>This Inner Loop Header: Depth=1"
@@ -2252,6 +2255,97 @@ def contiguous_checks(block, prefixes, fn, end="s_endpgm", *, loop=False, atomic
         and directives[-1] == ("-NEXT", end),
         "incomplete contiguous checks",
     )
+    return [v for _, v in directives[2:]]
+
+
+def mqsad_trace(block, prefixes, fn, slots):
+    # Inline asm comments emit no instructions. Observe the constrained
+    # registers there as well as the actual inputs to MQSAD and the store.
+    mq = "v_mqsad_u32_u8 v[2:5], v[0:1], v6, v[7:10]"
+    source = "; def v[2:3], use v[0:1]"
+    result = ";; force constraint"
+    ops = contiguous_checks(
+        block, prefixes, fn, comments=(";;#ASMSTART", ";;#ASMEND", source, result)
+    )
+    shape, steps, pending = [], [], set()
+
+    def word(token):
+        if token[0] in "sv":
+            n = int(token[1:])
+            require(n < 106, "unsupported MQSAD register")
+            return n + (128 if token[0] == "v" else 0)
+        return slots.setdefault(token, 256 + len(slots))
+
+    def words(token):
+        return list(map(word, register_words(token)))
+
+    def step(reads, copies=()):
+        require(
+            pending.isdisjoint(reads)
+            and all(d not in pending and s not in pending for d, s in copies),
+            "pending MQSAD load",
+        )
+        steps.append((tuple(reads), tuple(copies)))
+
+    for line in ops[:-1]:
+        if line in (";;#ASMSTART", ";;#ASMEND") or line.startswith("s_delay_alu "):
+            continue
+        if line == "s_wait_kmcnt 0x0":
+            pending.clear()
+            continue
+        if re.fullmatch(r"s_clause 0x[12]", line):
+            continue
+        if load := re.fullmatch(
+            r"s_load_b(32|64|128) (s\d+|s\[\d+:\d+\]), (s\[\d+:\d+\]), (0x[\da-f]+(?: nv)?)",
+            line,
+        ):
+            dst, addr = map(words, load.group(2, 3))
+            require(
+                32 * len(dst) == int(load[1]) and len(addr) == 2,
+                "wrong MQSAD load width",
+            )
+            shape.append((load[1], load[4]))
+            step(addr, [(d, word(f"load{len(shape)}.{j}")) for j, d in enumerate(dst)])
+            pending.update(dst)
+            continue
+        if line.startswith(("v_mov_", "s_mov_", "v_dual_")):
+            parts = line.split(" :: ")
+            require(len(parts) in (1, 2), "invalid MQSAD move")
+            copies = []
+            for part in parts:
+                pattern = (
+                    r"v_dual_mov_b32 (v\d+), ([sv]\d+|\d+|1\.0)"
+                    if len(parts) == 2
+                    else r"(?:s_mov_b32 (s\d+), (s\d+|\d+|1\.0)|v_mov_b32_e32 (v\d+), ([sv]\d+|\d+))"
+                )
+                move = re.fullmatch(pattern, part)
+                require(move, "unsupported MQSAD move")
+                copies.append(tuple(word(x) for x in move.groups() if x))
+            require(len(dict(copies)) == len(copies), "overlapping dual writes")
+            step([], copies)
+            continue
+        if line == source:
+            step(words("v[0:1]"))
+        elif line == mq:
+            step(
+                words("v[0:1]") + words("v[6:10]"),
+                [(d, word(f"mq{j}")) for j, d in enumerate(words("v[2:5]"))],
+            )
+        elif line == result:
+            step(words("v[2:5]"))
+        elif store := re.fullmatch(
+            r"global_store_b128 (v\d+), v\[0:3\], s\[0:1\]", line
+        ):
+            step(words(store[1]) + words("v[0:3]") + words("s[0:1]"))
+            line = "store"
+        else:
+            raise ValueError("unsupported MQSAD instruction")
+        shape.append(line)
+    require(
+        [x for x in shape if isinstance(x, str)] == [source, mq, result, "store"],
+        "unexpected MQSAD sequence",
+    )
+    return shape, tuple(steps)
 
 
 def prefetch_trace(ops, shader, xcnt):
@@ -5764,6 +5858,18 @@ def cases(before, after, output=None):
                             (32, lhs, rhs),
                         )
                 elif (
+                    kind == "changed"
+                    and ir[0].startswith("define amdgpu_kernel ")
+                    and "-mtriple=amdgpu13.10 " in runs[line][0]
+                    and any(x.startswith("v_mqsad_u32_u8 ") for x in b)
+                ):
+                    kind = "mqsad"
+                    slots = {}
+                    left, src = mqsad_trace(old[fn], base, fn, slots)
+                    right, dst = mqsad_trace(body, new, fn, slots)
+                    require(left == right, "different MQSAD loads")
+                    result = a, b, "MQSAD operands and stores", ("trace", src, dst)
+                elif (
                     ir[0].startswith("define amdgpu_kernel ")
                     and kind == "changed"
                     and re.search(
@@ -7574,6 +7680,10 @@ def render_comment(template, base, head, totals, revision):
         "prefetch": (
             "prefetch address words",
             "We compared pointer words and shader load results, checking XCNT before GFX1250 address reuse. This assumes shared load and first-lane results and excludes cache behavior and hardware timing.",
+        ),
+        "mqsad": (
+            "MQSAD operand copies",
+            "We compared load addresses, inline asm register uses, MQSAD inputs and store operands for an active lane. This assumes shared load and MQSAD results and excludes timing and IR constraints.",
         ),
         "arithmetic_flow": (
             "kernel arithmetic operands",

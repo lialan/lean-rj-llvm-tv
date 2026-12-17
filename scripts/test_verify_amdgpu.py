@@ -1789,6 +1789,42 @@ define amdgpu_kernel void @f() {{
 
         self.check_proofs([compare("s2")], [compare("s30")])
 
+    def test_mqsad_copies(self):
+        old = """; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_load_b32 s4, s[4:5], 0x34 nv
+; CHECK-NEXT: s_wait_kmcnt 0x0
+; CHECK-NEXT: v_mov_b32_e32 v6, s4
+; CHECK-NEXT: v_mov_b32_e32 v7, v8
+; CHECK-NEXT: ; def v[2:3], use v[0:1]
+; CHECK-NEXT: v_mqsad_u32_u8 v[2:5], v[0:1], v6, v[7:10]
+; CHECK-NEXT: ;; force constraint
+; CHECK-NEXT: global_store_b128 v6, v[0:3], s[0:1]
+; CHECK-NEXT: s_endpgm"""
+        new = old.replace("s4,", "s6,").replace(
+            "v_mov_b32_e32 v6, s4\n; CHECK-NEXT: v_mov_b32_e32 v7, v8",
+            "v_dual_mov_b32 v7, v8 :: v_dual_mov_b32 v6, s6",
+        )
+        slots = {}
+
+        def compare(text):
+            left, src = verifier.mqsad_trace(old, {"CHECK"}, "f", slots)
+            right, dst = verifier.mqsad_trace(text, {"CHECK"}, "f", slots)
+            self.assertEqual(left, right)
+            return "trace", src, dst
+
+        self.check_proofs(
+            [compare(new)],
+            [
+                compare(new.replace("v7, v8", "v7, v9")),
+                compare(new.replace("b128 v6", "b128 v7")),
+            ],
+        )
+        with self.assertRaisesRegex(ValueError, "pending MQSAD"):
+            compare(new.replace("; CHECK-NEXT: s_wait_kmcnt 0x0", ""))
+        with self.assertRaisesRegex(ValueError, "overlapping dual"):
+            compare(new.replace("v7, v8", "v6, v8"))
+
     def test_shader_words(self):
         prefix = ["s_load_b96 s[0:2], s[4:5], 0x0 nv", "s_wait_kmcnt 0x0"]
         old = prefix + ["s_lshr_b32 s12, s2, 24", "s_mov_b32 s11, s12"]
