@@ -1390,6 +1390,38 @@ define amdgpu_kernel void @f() {{
                 [],
             )
 
+    def test_fp64_atomic_flow(self):
+        def kernel(offset, use, store, wait):
+            return f"""; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
+define amdgpu_kernel void @f() {{
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_load_b96 s[8:10], s[4:5], 0x34 nv
+; CHECK-NEXT: s_wait_kmcnt 0x0
+; CHECK-NEXT: v_mov_b64_e32 v[0:1], s[8:9]
+; CHECK-NEXT: s_mov_b32 s{offset}, 4
+; CHECK-NEXT: buffer_atomic_add_f64 v[0:1], v2, s[0:3], s{use} offen th:TH_ATOMIC_NT_RETURN
+; CHECK-NEXT: s_wait_{wait}cnt 0x0
+; CHECK-NEXT: s_load_b64 s[0:1], s[4:5], 0x44 nv
+; CHECK-NEXT: s_wait_loadcnt 0x0
+; CHECK-NEXT: s_wait_kmcnt 0x0
+; CHECK-NEXT: global_store_b64 v3, v[0:1], {store}
+; CHECK-NEXT: s_endpgm
+  ret void
+}}"""
+
+        def compare(use=8, store="s[0:1]", wait="x"):
+            (row,) = verifier.cases(
+                kernel(6, 6, "s[0:1]", "x"), kernel(8, use, store, wait)
+            )
+            self.assertEqual(row[2], "atomic_flow")
+            return row[3]
+
+        self.assertIsNone(compare(wait="km"))
+        self.check_proofs(
+            [compare()[-1]], [compare(use=6)[-1], compare(store="s[2:3]")[-1]]
+        )
+
     def test_atomic_copy_liveness(self):
         before = """; RUN: llc -mtriple=amdgpu13.10 -amdgpu-atomic-optimizer-strategy=DPP < %s | FileCheck %s
 define amdgpu_kernel void @f() {

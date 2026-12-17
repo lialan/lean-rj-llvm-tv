@@ -2546,10 +2546,12 @@ def kernel_trace(ops, slots):
             continue
         if line == "s_wait_loadcnt 0x0":
             addresses.clear()
-        if op.startswith("global_load_"):
+        if op.startswith("global_load_") or (
+            op.startswith("buffer_atomic_") and op.endswith("_f64")
+        ):
             addresses.update(regs)
         if m := re.fullmatch(
-            r"s_load_b(32|64|128|256|512) s<(\d+)>, s<2>, (0x[\da-f]+) nv", form
+            r"s_load_b(32|64|96|128|256|512) s<(\d+)>, s<2>, (0x[\da-f]+) nv", form
         ):
             require(
                 groups[1] == [4, 5]
@@ -2561,7 +2563,9 @@ def kernel_trace(ops, slots):
             step([], groups[0], fresh(form, len(groups[0])))
             pending.update(groups[0])
             continue
-        if m := re.fullmatch(r"s_mov_b(32|64) s<(\d+)>, (s<\2>|0|-1|0x31016000)", form):
+        if m := re.fullmatch(
+            r"s_mov_b(32|64) s<(\d+)>, (s<\2>|0|4|-1|0x31016000)", form
+        ):
             require(int(m[1]) == 32 * int(m[2]), "wrong move width")
             src = groups[1] if len(groups) == 2 else fresh(m[3], len(regs))
             step([], groups[0], src)
@@ -2616,6 +2620,8 @@ def kernel_trace(ops, slots):
                     r"|v_(?:m(?:in|ax)3?_num_f(?:16|32|64)(?:_e32)?|max_[iu]32_e32|perm_b32|lshl_or_b32) v.+"
                     r"|s_cbranch_exec(?:n)?z \.LBB\d+_\d+|\.LBB\d+_\d+:"
                     r"|s_wait_(?:load|store|ds|sample)cnt 0x0|global_(?:wb|inv) scope:SCOPE_(?:DEV|SE)"
+                    r"|buffer_atomic_(?:add|min_num|max_num)_f64 v\[0:1\], v2, s<4>, "
+                    r"(?:s<1> offen|null idxen offset:4) th:TH_ATOMIC_NT_RETURN"
                     r"|(?:buffer_atomic_(?:add_u(?:32|64)|sub_u(?:32|64)|cmpswap_b32)"
                     r"|buffer_load_(?:b32|b64|u16|d16_(?:hi_)?b16|format_x)|tbuffer_load_format_xyz|global_atomic_add_u32"
                     r"|image_(?:gather4|load|store)"
@@ -5241,6 +5247,16 @@ def cases(before, after, output=None):
                         if kind == "cfs_flow"
                         else kernel_dataflow(a, b)
                     )
+                elif (
+                    kind == "changed"
+                    and ir[0].startswith("define amdgpu_kernel ")
+                    and "-mtriple=amdgpu12.50 " in runs[line][0]
+                    and any(re.match(r"buffer_atomic_\w+_f64 ", x) for x in b)
+                ):
+                    kind = "atomic_flow"
+                    contiguous_checks(old[fn], base, fn)
+                    contiguous_checks(body, new, fn)
+                    result = kernel_dataflow(a, b)
                 elif (
                     kind == "changed"
                     and ir[0].startswith("define amdgpu_kernel ")
