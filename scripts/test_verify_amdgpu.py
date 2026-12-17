@@ -5482,6 +5482,61 @@ define amdgpu_kernel void @f(i32 %value) {
             check(gisel.replace("v0, 0,", "v0, 1,"))[-1],
         ])
 
+    def test_mir_cselect(self):
+        text = """# RUN: llc -mtriple=amdgpu12.50 -run-pass=si-fold-operands -o - %s | FileCheck %s
+---
+name: f
+body: |
+  bb.0:
+    liveins: $sgpr0, $sgpr1
+    ; CHECK-LABEL: name: f
+    ; CHECK: liveins: $sgpr0, $sgpr1
+    ; CHECK-NEXT: [[X:%[0-9]+]]:sreg_32 = COPY $sgpr0
+    ; CHECK-NEXT: [[Y:%[0-9]+]]:sreg_32 = COPY $sgpr1
+    ; CHECK-NEXT: S_CMP_EQ_U32 [[X]], [[Y]], implicit-def $scc
+    ; CHECK-NEXT: [[Z:%[0-9]+]]:sreg_32 = S_MOV_B32 12345
+    ; CHECK-NEXT: S_ENDPGM 0, implicit [[Z]]
+    %0:sreg_32 = COPY $sgpr0
+    %1:sreg_32 = COPY $sgpr1
+    %2:sreg_32 = S_MOV_B32 12345
+    %3:sreg_32 = S_MOV_B32 12345
+    S_CMP_EQ_U32 %0, %1, implicit-def $scc
+    %4:sreg_32 = S_CSELECT_B32 %2, %3, implicit $scc
+    S_ENDPGM 0, implicit %4
+...
+"""
+        actual = """  target triple = "amdgpu12.50"
+---
+name: f
+body: |
+  bb.0:
+    liveins: $sgpr0, $sgpr1
+    %0:sreg_32 = COPY $sgpr0
+    %1:sreg_32 = COPY $sgpr1
+    S_CMP_EQ_U32 %0, %1, implicit-def $scc
+    %4:sreg_32 = S_MOV_B32 12345
+    S_ENDPGM 0, implicit %4
+...
+"""
+        def check(src, asm):
+            row, = verifier.mir_cases("", src, lambda line: [asm])
+            return row[3]
+
+        good = check(text, actual)
+        different = text.replace("%3:sreg_32 = S_MOV_B32 12345", "%3:sreg_32 = S_MOV_B32 5")
+        self.assertIsNone(check(different, actual))
+        self.assertIsNone(check(text.replace("%2, %3", "%2, %1"), actual))
+        self.assertIsNone(check(text, actual.replace("implicit %4", "implicit %1")))
+        self.assertIsNone(check(text, actual.replace("sreg_32 = S_MOV", "sreg_64 = S_MOV")))
+        dst = good[1]
+        direct = dst[:-2] + ["%2:sreg_64 = S_CSELECT_B64 -1, -1, implicit $scc", dst[-1]]
+        move = dst[:-2] + ["%2:sreg_64 = S_MOV_B64 -1", dst[-1]]
+        self.check_proofs([good[-1], verifier.mir_cselect(direct, move)], [])
+        direct[-2] = direct[-2].replace("-1, -1", "-1, 0")
+        self.assertEqual(verifier.mir_cselect(direct, direct), ("mir_cselect", 64))
+        with self.assertRaises(ValueError):
+            verifier.mir_cselect(direct, move)
+
     def test_mir_shift_add(self):
         text = """# RUN: llc -mtriple=amdgpu9.50 -run-pass=si-fold-operands -o - %s | FileCheck %s
 ---

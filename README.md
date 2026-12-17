@@ -371,7 +371,7 @@ as `DIR/<full SHA>/<relative test path>.<RUN line>.txt`. Paths are relative to
 trusts the provenance of these files and skips PR comment generation in this
 mode. Missing output leaves checks that depend on it `UNKNOWN`.
 
-For `mir_shift_add`, `mir_xcnt`, `mir_xcnt_values`, `mir_add_co`, `mir_add64`, `mir_lo256`,
+For `mir_cselect`, `mir_shift_add`, `mir_xcnt`, `mir_xcnt_values`, `mir_add_co`, `mir_add64`, `mir_lo256`,
 `mir_cfs`, `mir_ordered`, `mir_wait`, `mir_clause`, `mir_round` and `mir_ovfl`,
 `--llc-output` needs only the head revision. It checks the target triple and
 compares every emitted instruction with the expectations after resolving
@@ -597,6 +597,11 @@ The `kind` column identifies the property proved. Each check has a limited scope
   the computed byte offset with four times the X workitem ID, assuming
   a zero LDS base and the ID in the low ten bits of v0. The extractor checks
   the HSA argument load, wait and store operands. Access validity is excluded.
+* `mir_cselect` follows GFX1250 scalar selects through the implicit end use.
+  Lean proves that selecting the first source for every SCC input requires
+  and suffices for equal 32- or 64-bit values. The extractor checks register
+  copies, immediate moves and the retained select for distinct immediates.
+  Encoding and register allocation are excluded.
 * `mir_shift_add` checks GFX950 operand folds through the epilog use.
   Lean compares the active-lane `V_LSHL_ADD_U32` and `V_LSHLREV_B32`
   results for any count and proves the addend must be zero. This excludes

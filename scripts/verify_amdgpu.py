@@ -35,6 +35,7 @@ import RjArith.Float.Half
 import RjArith.Float.Narrow
 import RjArith.Float.Round
 import RjArith.Scalar.Integer
+import RjArith.Scalar.Pack
 import RjArith.Scalar.Boolean
 import RjArith.Scalar.Shift
 import RjArith.Scalar.Field
@@ -6420,6 +6421,18 @@ theorem {name} (v0 : BitVec 32) :
   rfl
 #print axioms {name}
 """
+    if pair[0] == "mir_cselect":
+        width = pair[1]
+        return f"""
+theorem {name} (a b : BitVec {width}) :
+    (∀ scc : BitVec 32, cselect a b scc = a) ↔ a = b := by
+  constructor
+  · intro h
+    exact (show b = a from h 0).symm
+  · rintro rfl scc
+    simp [cselect]
+#print axioms {name}
+"""
     if pair[0] == "mir_shift_add":
         return f"""
 theorem {name} (x count addend : BitVec 32) :
@@ -9670,7 +9683,7 @@ def check_generic_body(doc, entry, dst):
         require(key in names, "undefined emitted MIR operand")
         return names[key] + (m[2] or "")
 
-    actual = re.sub(r"(%[0-9]+)(:_|:sreg_32|:vgpr_32)?", resolve, "\n".join(mir_body(doc)))
+    actual = re.sub(r"(%[0-9]+)(:_|:sreg_32|:sreg_64|:vgpr_32)?", resolve, "\n".join(mir_body(doc)))
     require(actual.splitlines() == entry + dst, "llc differs from generic MIR checks")
 
 
@@ -11314,6 +11327,50 @@ def mir_lo256(src, dst):
     return "lo256", int(result[1]), tuple(starts)
 
 
+def mir_cselect(src, dst):
+    require(6 <= len(src) <= 8, "unexpected scalar select block")
+    select = re.fullmatch(
+        r"(%\d+):sreg_(32|64) = S_CSELECT_B\2 (%\d+|-?\d{1,5}), (%\d+|-?\d{1,5}), implicit \$scc",
+        src[-2],
+    )
+    require(select, "unsupported scalar select")
+    result, bits, left, right = select.groups()
+    inputs = [
+        "liveins: $sgpr0, $sgpr1",
+        "%0:sreg_32 = COPY $sgpr0",
+        "%1:sreg_32 = COPY $sgpr1",
+    ]
+    cmp = "S_CMP_EQ_U32 %0, %1, implicit-def $scc"
+    moves = []
+    if left == right == "%2":
+        reg = "$sgpr2" if bits == "32" else "$sgpr2_sgpr3"
+        inputs[0] += ", " + reg
+        inputs.append(f"%2:sreg_{bits} = COPY {reg}")
+        fold = "COPY %2"
+    else:
+        if (left, right) == ("%2", "%3") and bits == "32":
+            # Only discard both definitions after resolving both sources.
+            moves = src[3:-3]
+            values = re.fullmatch(
+                r"%2:sreg_32 = S_MOV_B32 (-?\d{1,5})\n%3:sreg_32 = S_MOV_B32 (-?\d{1,5})",
+                "\n".join(moves),
+            )
+            require(values, "unsupported select inputs")
+            left, right = values.groups()
+        require("%" not in left + right, "unresolved select input")
+        fold = f"S_MOV_B{bits} {left}"
+    require(
+        src[:-3] == inputs + moves
+        and src[-3] == cmp and result == f"%{len(src) - 4}"
+        and src[-1] == f"S_ENDPGM 0, implicit {result}",
+        "changed select inputs or end use",
+    )
+    out = f"%{len(inputs) - 1}"
+    expected = inputs + [cmp, f"{out}:sreg_{bits} = {fold}", f"S_ENDPGM 0, implicit {out}"]
+    require(dst == (expected if left == right else src), "incorrect scalar select fold")
+    return "mir_cselect", int(bits)
+
+
 def mir_shift_add(src, dst):
     # Keep the copy order and the live-ins. Only the materialized zero
     # may disappear before the operation and the epilog use.
@@ -11634,6 +11691,8 @@ def allocation_cases(after, documents, output):
             kind = "mir_cfs"
         elif cmd == "llc -mtriple=amdgpu9.50 -run-pass=si-fold-operands -o - %s | FileCheck %s":
             kind = "mir_shift_add"
+        elif cmd == "llc -mtriple=amdgpu12.50 -run-pass=si-fold-operands -o - %s | FileCheck %s":
+            kind = "mir_cselect"
         elif fold:
             kind = "mir_add_co"
         elif cmd == (
@@ -11662,6 +11721,7 @@ def allocation_cases(after, documents, output):
                 "mir_lo256": '"target-cpu"="gfx1250"',
                 "mir_cfs": "",
                 "mir_shift_add": "",
+                "mir_cselect": "",
                 "mir_xcnt": "",
             }[kind]
             check_mir_target(text, triple, blocks, attr)
@@ -11681,7 +11741,8 @@ def allocation_cases(after, documents, output):
                 expected = [op for _, op in checks[1:] if op != "{{  $}}"]
                 if not expected or expected[0] != "bb.0:":
                     expected.insert(0, "bb.0:")
-                if fold or kind == "mir_shift_add":
+                value_fold = kind in ("mir_shift_add", "mir_cselect")
+                if fold or value_fold:
                     require(
                         len(expected) > 2
                         and expected[1].startswith("liveins: ")
@@ -11692,7 +11753,7 @@ def allocation_cases(after, documents, output):
                         "unsupported operand fold block",
                     )
                     expected[2:] = mir_operations(expected[2:])
-                if output and kind == "mir_shift_add":
+                if output and value_fold:
                     check_generic_body(actual[name], expected[:2], expected[2:])
                 elif output:
                     require(
@@ -11712,9 +11773,9 @@ def allocation_cases(after, documents, output):
                 src, dst = src[1:], dst[1:]
                 if fold:
                     pair = mir_add_co(src, dst, int(fold[1].split(".")[0]))
-                elif kind == "mir_shift_add":
+                elif value_fold:
                     src, dst = raw[1:], expected[1:]
-                    pair = mir_shift_add(src, dst)
+                    pair = mir_cselect(src, dst) if kind == "mir_cselect" else mir_shift_add(src, dst)
                 elif kind in ("mir_lo256", "mir_cfs"):
                     src, dst = raw[1:], expected[1:]
                     pair = mir_lo256(src, dst) if kind == "mir_lo256" else mir_cfs(src, dst)
@@ -12792,6 +12853,10 @@ def render_comment(template, base, head, totals, revision):
         "lds_shift": (
             "GFX950 LDS store offsets",
             "We checked the byte offset assuming a zero LDS base, the X workitem ID in the low ten bits of v0 and the HSA argument layout. This excludes access validity and memory effects.",
+        ),
+        "mir_cselect": (
+            "GFX1250 scalar select folds",
+            "We checked the result used by S_ENDPGM and proved when either SCC outcome gives the first source. Encoding is excluded.",
         ),
         "mir_shift_add": (
             "GFX950 shift-add folds",
