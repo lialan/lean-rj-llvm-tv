@@ -1651,6 +1651,43 @@ define amdgpu_kernel void @f() {{
         )
         self.assertIsNone(compare(good.replace("ds_store_b32 v2", "ds_store_b32 v1")))
 
+    def test_product_load_addresses(self):
+        def kernel(dst, addr):
+            return f"""; RUN: llc -mtriple=amdgpu13.10 -mattr=-flat-for-global < %s | FileCheck %s
+define amdgpu_kernel void @f(i64 %a, i64 %b) {{
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_load_b128 s[0:3], s[4:5], 0x24 nv
+; CHECK-NEXT: s_load_b64 {dst}, s[4:5], 0x34 nv
+; CHECK-NEXT: s_wait_kmcnt 0x0
+; CHECK-NEXT: global_load_b32 v1, v0, s[2:3]
+; CHECK-NEXT: global_load_b32 v2, v0, {addr}
+; CHECK-NEXT: s_mov_b32 s2, -1
+; CHECK-NEXT: s_wait_loadcnt 0x0
+; CHECK-NEXT: v_mul_lo_u32 v1, v2, v1
+; CHECK-NEXT: buffer_store_b32 v1, off, s[0:3], null
+; CHECK-NEXT: s_endpgm
+  %m = mul i64 %a, %b
+  ret void
+}}"""
+
+        old = kernel("s[4:5]", "s[4:5]")
+
+        def compare(new):
+            (row,) = verifier.cases(old, new)
+            self.assertEqual(row[2], "sgpr_rename")
+            return row[3]
+
+        new = kernel("s[6:7]", "s[6:7]")
+        self.check_proofs(
+            [compare(new)[-1]],
+            [
+                compare(kernel("s[6:7]", "s[4:5]"))[-1],
+                compare(new.replace("off, s[0:3]", "off, s[4:7]"))[-1],
+            ],
+        )
+        self.assertIsNone(compare(new.replace("v2, v0,", "v2, v1,")))
+
     def test_wide_arithmetic_inputs(self):
         def kernel(dst, high):
             wait = "; CHECK-NEXT: s_wait_xcnt 0x0\n" if dst == 4 else ""

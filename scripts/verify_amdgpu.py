@@ -3194,7 +3194,7 @@ def scalar_trace(ops, *, shader=False):
         ):
             count = 1
             pattern = (
-                r"v_readfirstlane_b32 s<1>, v\d+|s_mov_b32 s<1>, (?:0x[0-9a-f]+|\d+)"
+                r"v_readfirstlane_b32 s<1>, v\d+|s_mov_b32 s<1>, (?:0x[0-9a-f]+|\d+|-1)"
                 r"|s_(?:bfe_[iu]32|ashr_i32|lshr_b32|and_b32) s<1>, s<1>, (?:0x[0-9a-f]+|\d+)"
                 r"|s_and_b32 s<1>, (?:0x[0-9a-f]+|\d+), s<1>"
             )
@@ -3204,6 +3204,11 @@ def scalar_trace(ops, *, shader=False):
                 r"|s_wait_loadcnt_dscnt 0x0|s_set_pc_i64 s<2>"
                 r"|s_cmp_(?:gt|le)_u32 s<1>, s<1>|s_cmp_lg_u32 s<1>, 0"
                 r"|v_cndmask_b32_e64 v\d+, v\d+, s<1>, s<1>"
+                r"|global_load_b(?:32 v\d+|64 v\[\d+:\d+\]), v\d+, s<2>(?: scale_offset)?"
+                r"|v_lshlrev_b32_e32 v\d+, 3, v\d+|v_mul_lo_u32 v\d+, v\d+, v\d+"
+                r"|v_mad_co_u64_u32 v\[\d+:\d+\], null, v\d+, v\d+, 0"
+                r"|v_add3_u32 v\d+, v\d+, v\d+, v\d+"
+                r"|buffer_store_b(?:32 v\d+|64 v\[\d+:\d+\]), off, s<4>, null"
                 r"|v_mov_b16_e32 v\d+\.l, s<1>"
                 r"|global_load_u(?:8|16) v\d+, v\[\d+:\d+\], off scope:SCOPE_SYS"
                 r"|scratch_store_b32 off, v\d+, s<1> scope:SCOPE_SYS"
@@ -5915,21 +5920,26 @@ def cases(before, after, output=None):
                     and ir[0].startswith("define amdgpu_kernel ")
                     # A deleted EXEC save belongs to the liveness check.
                     and len(a) == len(b)
-                    and any(x.startswith("global_store_b") for x in b)
                     and (
                         "-mtriple=amdgpu13.10 " in runs[line][0]
-                        and any(
-                            x.startswith(("v_permlane16_", "v_permlanex16_")) for x in b
-                        )
-                        or "-mtriple=amdgpu12.5 " in runs[line][0]
-                        and any(x.startswith("s_sub_co_i32 ") for x in b)
-                        and any(" = icmp ugt " in x for x in ir)
-                        or "-mtriple=amdgpu12.50 " in runs[line][0]
-                        and any(
-                            re.search(
-                                r" = load <\d+ x i(?:1|32)>, ptr addrspace\(4\)", x
+                        and any(" = mul i64 " in x for x in ir)
+                        and any(x.startswith("buffer_store_b") for x in b)
+                        or any(x.startswith("global_store_b") for x in b)
+                        and (
+                            "-mtriple=amdgpu13.10 " in runs[line][0]
+                            and any(
+                                x.startswith(("v_permlane16_", "v_permlanex16_")) for x in b
                             )
-                            for x in ir
+                            or "-mtriple=amdgpu12.5 " in runs[line][0]
+                            and any(x.startswith("s_sub_co_i32 ") for x in b)
+                            and any(" = icmp ugt " in x for x in ir)
+                            or "-mtriple=amdgpu12.50 " in runs[line][0]
+                            and any(
+                                re.search(
+                                    r" = load <\d+ x i(?:1|32)>, ptr addrspace\(4\)", x
+                                )
+                                for x in ir
+                            )
                         )
                     )
                 ):
