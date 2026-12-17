@@ -1388,7 +1388,10 @@ def bf8_constant(ir, b):
     return ir, b, f"low {width} bits", ("bf8_constant", width, sat, actual, expected)
 
 
-def fp8_call(ir, b):
+FP8_MODE = "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 23, 1), "
+
+
+def fp8_call(ir, b, *, gfx13=False):
     # Follow the zero-extended byte up to the call. Check the GOT load and
     # its wait separately from arithmetic on the original v0.
     m = re.fullmatch(
@@ -1401,37 +1404,55 @@ def fp8_call(ir, b):
     call = "s_swap_pc_i64 s[30:31], s[0:1]"
     require(b.count(call) == 1, "missing or ambiguous FP8 call")
     ops = b[:b.index(call)]
+    setup = [
+        "s_wait_loadcnt_dscnt 0x0",
+        *(["s_wait_expcnt 0x0", "s_wait_samplecnt 0x0"] if gfx13 else []),
+        "s_wait_kmcnt 0x0",
+        "s_mov_b32 s0, s33",
+        "s_mov_b32 s33, s32",
+        "s_or_saveexec_b32 s1, -1",
+        "scratch_store_b32 off, v40, s33 nv",
+        *([] if gfx13 else ["s_wait_xcnt 0x0"]),
+        "s_mov_b32 exec_lo, s1",
+        "v_writelane_b32 v40, s0, 2",
+        "v_writelane_b32 v40, s30, 0",
+        "s_add_co_i32 s32, s32, 16",
+        "v_writelane_b32 v40, s31, 1",
+    ]
+    require(ops[:len(setup)] == setup, "unexpected FP8 call setup")
+    ops = ops[len(setup):]
+    address = [
+        "s_get_pc_i64 s[0:1]",
+        f"s_add_nc_u64 s[0:1], s[0:1], {m[4]}@gotpcrel+4",
+    ]
+    load = "s_load_b64 s[0:1], s[0:1], 0x0 nv"
+    extend = ["v_and_b32_e32 v0, 0xff, v0", "s_wait_kmcnt 0x0"]
+    if gfx13:
+        require(
+            ops == [
+                *address,
+                FP8_MODE + "1",
+                "v_cvt_pk_fp8_f32 v0, v0, v0",
+                load,
+                *extend,
+                FP8_MODE + "0",
+            ],
+            "unexpected FP8 hardware call argument or callee",
+        )
+        ref = "((convert8 false true v0).setWidth 32)"
+        byte = "convert8 false (modeFp16Ovfl (write mode (field 23 1) 1)) v0"
+        packed = f"((s0.setWidth 16) ++ {byte} ++ {byte})"
+        actual = f"({packed} &&& ((BitVec.allOnes 8).setWidth 32))"
+        return ir, b, "zero-extended FP8 argument", (32, ref, actual, "fp8")
+    require(ops[-2:] == extend, "unexpected FP8 call extension")
+    require(address[0] in ops, "missing FP8 call address")
+    i = ops.index(address[0])
     require(
-        ops[:12] == [
-            "s_wait_loadcnt_dscnt 0x0",
-            "s_wait_kmcnt 0x0",
-            "s_mov_b32 s0, s33",
-            "s_mov_b32 s33, s32",
-            "s_or_saveexec_b32 s1, -1",
-            "scratch_store_b32 off, v40, s33 nv",
-            "s_wait_xcnt 0x0",
-            "s_mov_b32 exec_lo, s1",
-            "v_writelane_b32 v40, s0, 2",
-            "v_writelane_b32 v40, s30, 0",
-            "s_add_co_i32 s32, s32, 16",
-            "v_writelane_b32 v40, s31, 1",
-        ]
-        and ops[-2:] == ["v_and_b32_e32 v0, 0xff, v0", "s_wait_kmcnt 0x0"],
-        "unexpected FP8 call setup or extension",
-    )
-    pc = "s_get_pc_i64 s[0:1]"
-    require(pc in ops, "missing FP8 call address")
-    i = ops.index(pc)
-    require(
-        ops[i:i + 3] == [
-            pc,
-            f"s_add_nc_u64 s[0:1], s[0:1], {m[4]}@gotpcrel+4",
-            "s_load_b64 s[0:1], s[0:1], 0x0 nv",
-        ]
+        ops[i:i + 3] == [*address, load]
         and all(op.startswith("v_") and not re.search(r"\bs[01]\b", op) for op in ops[i + 3:-2]),
         "unsupported FP8 callee",
     )
-    code, nan = fp8_selection(ops[12:i] + ops[i + 3:-2], ["v0"], False)
+    code, nan = fp8_selection(ops[:i] + ops[i + 3:-2], ["v0"], False)
     return ir, b, "FP8 +/-Inf call argument", ("infinity", 32, "fp8", code, nan, 0x7E)
 
 
@@ -1679,9 +1700,6 @@ def fp8_selection(ops, inputs, half):
             "unresolved four-lane infinity selections",
         )
     return lo[2:]
-
-
-FP8_MODE = "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 23, 1), "
 
 
 def fp8_product(ir, b):
@@ -7600,10 +7618,13 @@ def cases(before, after, output=None):
                     if any(" = fmul " in x or x.startswith("call void @") for x in ir):
                         kind = "ovfl"
                         result = overflow_mode(ir, b)
+                        yield fn, line, kind, result, ""
                         if any(" = fmul " in x for x in ir):
-                            yield fn, line, kind, result, ""
                             kind = "fp8_product"
                             result = fp8_product(ir, b)
+                        else:
+                            kind = "fp8_argument"
+                            result = fp8_call(ir, b, gfx13=True)
                     else:
                         result = saturated_pack(ir, b)
                 elif (
@@ -10613,6 +10634,10 @@ def render_comment(template, base, head, totals, revision):
         "fp8_inf": (
             "Software FP8 infinity selections",
             "We compared only the selected bytes for both infinities with saturated OCP conversion. This excludes finite rounding, NaNs, exceptions and the GFX13 hardware path.",
+        ),
+        "fp8_argument": (
+            "FP8 call arguments",
+            "We checked the zero-extended GFX13 argument at the call, assuming MODE-controlled OCP narrowing and GOT resolution. This excludes callee behavior.",
         ),
         "fp8_product": (
             "FP8 multiply results",

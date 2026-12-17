@@ -613,9 +613,12 @@ The `kind` column identifies the property proved. Each check has a limited scope
   This assumes the hardware implements that policy. `fp8_product` follows
   both return bytes through the low-16 mask, unsigned conversion, multiply
   and second FP8 pack. It assumes a common FP32 multiply for equal operands.
-  `ovfl` and `mir_ovfl` check MODE bit 23 at selected instructions,
+  `fp8_argument` checks the zero-extended argument in v0 at the call and
+  the callee's GOT load and wait. It assumes GOT resolution and excludes
+  callee behavior. `ovfl` and `mir_ovfl` check MODE bit 23 at selected instructions,
   excluding data results.
-  With `--llc-output`, GFX1310 `fp8`, `fp8_product` and `ovfl` require the full head
+  With `--llc-output`, GFX1310 `fp8`, `fp8_product`, `fp8_argument` and
+  `ovfl` require the full head
   instruction sequence to match contiguous checks, including ALU delays.
   The HSA target directive must match. Bare triples rely on file provenance.
   These checks assume a clear bit at entry. Calls may leave either value. MIR

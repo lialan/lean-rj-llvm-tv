@@ -1272,7 +1272,7 @@ s_set_pc_i64 s[30:31]"""
         with self.assertRaises(ValueError):
             verifier.fp8_product(ir.replace("i64 1", "i64 0").splitlines(), hardware.splitlines())
 
-    def test_software_fp8_call(self):
+    def test_fp8_call(self):
         ir = """define void @f(float %x) {
 %r = call i8 @llvm.convert.to.arbitrary.fp.i8.f32(float %x, metadata !"Float8E4M3FN", metadata !"round.tonearest", i1 true)
 %ext = zext i8 %r to i32
@@ -1315,6 +1315,42 @@ s_set_pc_i64 s[30:31]"""
         ]:
             with self.assertRaises(ValueError):
                 verifier.fp8_call(ir, asm.replace(old, new).splitlines())
+
+        hardware = """s_wait_loadcnt_dscnt 0x0
+s_wait_expcnt 0x0
+s_wait_samplecnt 0x0
+s_wait_kmcnt 0x0
+s_mov_b32 s0, s33
+s_mov_b32 s33, s32
+s_or_saveexec_b32 s1, -1
+scratch_store_b32 off, v40, s33 nv
+s_mov_b32 exec_lo, s1
+v_writelane_b32 v40, s0, 2
+v_writelane_b32 v40, s30, 0
+s_add_co_i32 s32, s32, 16
+v_writelane_b32 v40, s31, 1
+s_get_pc_i64 s[0:1]
+s_add_nc_u64 s[0:1], s[0:1], use@gotpcrel+4
+s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 23, 1), 1
+v_cvt_pk_fp8_f32 v0, v0, v0
+s_load_b64 s[0:1], s[0:1], 0x0 nv
+v_and_b32_e32 v0, 0xff, v0
+s_wait_kmcnt 0x0
+s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 23, 1), 0
+s_swap_pc_i64 s[30:31], s[0:1]
+s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 23, 1), 0
+s_set_pc_i64 s[30:31]"""
+        self.check_proofs([verifier.fp8_call(ir, hardware.splitlines(), gfx13=True)[-1]], [])
+        for old, new in [
+            ("use@", "other@"),
+            ("0xff", "0xffff"),
+            ("s_wait_kmcnt 0x0\ns_setreg", "s_setreg"),
+            ("v0, v0, v0", "v0, v1, v0"),
+            ("1), 1", "1), 0"),
+            ("s_swap_pc_i64 s[30:31], s[0:1]", "s_swap_pc_i64 s[30:31], s[2:3]"),
+        ]:
+            with self.assertRaises(ValueError):
+                verifier.fp8_call(ir, hardware.replace(old, new).splitlines(), gfx13=True)
 
     def test_call_mode(self):
         ir = """define void @f(float %x) {
