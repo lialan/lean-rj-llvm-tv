@@ -1390,6 +1390,29 @@ define amdgpu_kernel void @f() {{
                 [],
             )
 
+    def test_atomic_copy_liveness(self):
+        before = """; RUN: llc -mtriple=amdgpu13.10 -amdgpu-atomic-optimizer-strategy=DPP < %s | FileCheck %s
+define amdgpu_kernel void @f() {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: ds_swizzle_b32 v1, v0 offset:1
+; CHECK-NEXT: s_mov_b32 s0, s1
+; CHECK-NEXT: s_mov_b32 s1, exec_lo
+; CHECK-NEXT: v_cmpx_eq_u32_e32 0, v0
+; CHECK-NEXT: s_cbranch_execz .LBB0_2
+; CHECK-NEXT: v_mov_b32_e32 v0, s0
+; CHECK-NEXT: ds_add_u32 v4, v0
+; CHECK-NEXT: .LBB0_2:
+; CHECK-NEXT: s_endpgm
+  ret void
+}"""
+        after = "\n".join(x for x in before.splitlines() if "s_mov_" not in x)
+        (row,) = verifier.cases(before, after.replace("v0, s0", "v0, s1"))
+        self.assertEqual(row[2], "liveness")
+        self.assertIsNotNone(row[3])
+        (stale,) = verifier.cases(before, after)
+        self.assertIsNone(stale[3])
+
     def test_atomic_mad_low_word(self):
         def trace(hi, store):
             return [

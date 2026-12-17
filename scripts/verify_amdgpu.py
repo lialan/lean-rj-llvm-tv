@@ -5226,7 +5226,7 @@ def cases(before, after, output=None):
                     and (
                         any(" cfs:" in x for x in a + b)
                         or "-amdgpu-atomic-optimizer-strategy=" in runs[line][0]
-                        and any(x.startswith(("buffer_atomic_", "ds_")) for x in b)
+                        and any(re.match(r"buffer_atomic_|ds_\w+_rtn_", x) for x in b)
                     )
                 ):
                     kind = (
