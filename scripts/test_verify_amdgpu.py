@@ -1894,7 +1894,8 @@ body: |
     def test_lds_output(self):
         read = "ds_read_b64_tr_b16 v[0:1], v1"
         addr = "v_or_b32_e32 v1, 0x10000, v0"
-        asm = f"f:\n  v_and_b32_e32 v0, 0x3f0, v0\n  {addr}\n  {read}\n.Lfunc_end0:\n"
+        target = '.amd_amdgpu_isa "amdgpu9.50-unknown-unknown-unknown-gfx950"\n'
+        asm = target + f"f:\n  v_and_b32_e32 v0, 0x3f0, v0\n  {addr}\n  {read}\n.Lfunc_end0:\n"
         before = fixture(read).replace(
             "llc -mtriple=amdgcn", "llc -global-isel=0 -mtriple=amdgpu9.50"
         )
@@ -1909,6 +1910,9 @@ body: |
         for bad in (
             asm,
             right + right,
+            right.replace("f:", "f: v_mov_b32_e32 v0, 0"),
+            right.removeprefix(target),
+            right.replace("gfx950", "gfx942"),
             right.replace("v_or", "v_xor"),
             right.replace("0x10000, v0", "0x10000, v5"),
         ):

@@ -2364,13 +2364,7 @@ def changed(a, b):
 def lds_output(text, fn, expected):
     # Recover the unfiltered address computations. Start with a single
     # shared live-in and reject unknown writes through the final LDS read.
-    blocks = re.findall(
-        rf"^{re.escape(fn)}:[^\n]*\n(.*?)^\.Lfunc_end\d+:$", text, re.M | re.S
-    )
-    require(len(blocks) == 1, "missing or ambiguous LDS function")
-    ops = [
-        s for line in blocks[0].splitlines() if (s := line.partition(";")[0].strip())
-    ]
+    ops = function_output(text, fn, "amdgpu9.50-unknown-unknown-unknown-gfx950")
     require(
         [x for x in ops if x.startswith(("ds_", "v_add_u32", "v_lshl_add"))]
         == expected,
