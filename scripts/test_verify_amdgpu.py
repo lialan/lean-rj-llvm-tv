@@ -5443,6 +5443,45 @@ body: |
         (row,) = verifier.mir_cases("", source, lambda line: [output.replace("152", "24")])
         self.assertIsNone(row[3])
 
+    def test_mir_shift_add(self):
+        text = """# RUN: llc -mtriple=amdgpu9.50 -run-pass=si-fold-operands -o - %s | FileCheck %s
+---
+name: f
+body: |
+  bb.0:
+    liveins: $vgpr0
+    ; CHECK-LABEL: name: f
+    ; CHECK: liveins: $vgpr0
+    ; CHECK-NEXT: [[X:%[0-9]+]]:vgpr_32 = COPY $vgpr0
+    ; CHECK-NEXT: [[Y:%[0-9]+]]:vgpr_32 = V_LSHLREV_B32_e64 2, [[X]], implicit $exec
+    ; CHECK-NEXT: SI_RETURN_TO_EPILOG [[Y]]
+    %0:vgpr_32 = COPY $vgpr0
+    %1:sreg_32 = S_MOV_B32 0
+    %2:vgpr_32 = V_LSHL_ADD_U32_e64 %0, 2, %1, implicit $exec
+    SI_RETURN_TO_EPILOG %2
+...
+"""
+        actual = """  target triple = "amdgpu9.50"
+---
+name: f
+body: |
+  bb.0:
+    liveins: $vgpr0
+    %0:vgpr_32 = COPY $vgpr0
+    %2:vgpr_32 = V_LSHLREV_B32_e64 2, %0, implicit $exec
+    SI_RETURN_TO_EPILOG %2
+...
+"""
+        def check(src, asm):
+            row, = verifier.mir_cases("", src, lambda line: [asm])
+            return row[3]
+
+        self.check_proofs([check(text, actual)[-1]], [])
+        self.assertIsNone(check(text.replace("S_MOV_B32 0", "S_MOV_B32 1"), actual))
+        self.assertIsNone(check(text, actual.replace("EPILOG %2", "EPILOG %0")))
+        self.assertIsNone(check(text, actual.replace("2, %0", "%0, 2")))
+        self.assertIsNone(check(text.replace("2, %1,", "2, 1,"), actual))
+
     def test_mir_add_co(self):
         mov = "%1:sreg_64 = S_MOV_B64 target-flags(amdgpu-abs64) @g"
         add = "%2:vgpr_32, %3:sreg_64_xexec = V_ADD_CO_U32_e64 %1.sub0, %0.sub0, 0, implicit $exec"

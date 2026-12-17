@@ -40,6 +40,7 @@ import RjArith.Scalar.Shift
 import RjArith.Scalar.Field
 import RjArith.Int.Bitfield
 import RjArith.Int.Shift
+import RjArith.Int.Ternary
 import RjArith.Int.Bitop3
 open RjIsa.Machine.Compare
 open RjIsa.Machine.Mode RjIsa.Machine.Routing RjIsa.Glue.Vfp
@@ -6377,6 +6378,14 @@ theorem {name} :
     ({load_size}, {store_size}) = ((256 : Nat) >>> {read}, (256 : Nat) >>> {write}) := by decide
 #print axioms {name}
 """
+    if pair[0] == "mir_shift_add":
+        return f"""
+theorem {name} (x count addend : BitVec 32) :
+    Ternary.evaluate .shiftAdd x count addend = shiftLane32 .left count x ↔
+      addend = 0 := by
+  simp [Ternary.evaluate, shiftLane32]
+#print axioms {name}
+"""
     if pair[0] == "zero_wait":
         fields = ", ".join(f"{field} := 0" for field in pair[1])
         ready = " ∧ ".join(f"c.{field}.toNat = 0" for field in pair[1])
@@ -9599,7 +9608,7 @@ def check_generic_body(doc, entry, dst):
         require(key in names, "undefined emitted MIR operand")
         return names[key] + (m[2] or "")
 
-    actual = re.sub(r"(%[0-9]+)(:_)?", resolve, "\n".join(mir_body(doc)))
+    actual = re.sub(r"(%[0-9]+)(:_|:sreg_32|:vgpr_32)?", resolve, "\n".join(mir_body(doc)))
     require(actual.splitlines() == entry + dst, "llc differs from generic MIR checks")
 
 
@@ -11243,6 +11252,38 @@ def mir_lo256(src, dst):
     return "lo256", int(result[1]), tuple(starts)
 
 
+def mir_shift_add(src, dst):
+    # Keep the copy order and the live-ins. Only the materialized zero
+    # may disappear before the operation and the epilog use.
+    require(len(src) in (4, 5), "unexpected shift block")
+    inputs = ["liveins: $vgpr0", "%0:vgpr_32 = COPY $vgpr0"]
+    count = "2"
+    if src[0] == "liveins: $sgpr0":
+        inputs = [src[0], "%0:sreg_32 = COPY $sgpr0"]
+    elif src[0] == "liveins: $vgpr0, $vgpr1":
+        inputs = [src[0], inputs[1], "%1:vgpr_32 = COPY $vgpr1"]
+        count = "%1"
+    materialized = src[-3] == "%1:sreg_32 = S_MOV_B32 0"
+    args = inputs + (["%1:sreg_32 = S_MOV_B32 0"] if materialized else [])
+    result = f"%{len(args) - 1}"
+    add = re.fullmatch(
+        rf"{result}:vgpr_32 = V_LSHL_ADD_U32_e64 %0, {count}, (0|1|%1), implicit \$exec",
+        src[-2],
+    )
+    require(
+        add and src[:-2] == args and (add[1] == "%1") == materialized
+        and src[-1] == f"SI_RETURN_TO_EPILOG {result}",
+        "unsupported shift-add operands",
+    )
+    out = f"%{len(inputs) - 1}"
+    expected = src if add[1] == "1" else inputs + [
+        f"{out}:vgpr_32 = V_LSHLREV_B32_e64 {count}, %0, implicit $exec",
+        f"SI_RETURN_TO_EPILOG {out}",
+    ]
+    require(dst == expected, "incorrect shift-add fold or epilog use")
+    return ("mir_shift_add",)
+
+
 def mir_add_co(src, dst, gfx):
     # Check opcode availability only. Operand constraints and the value
     # of the carry are separate obligations.
@@ -11529,6 +11570,8 @@ def allocation_cases(after, documents, output):
             "-run-pass=si-memory-legalizer %s -o - | FileCheck %s"
         ):
             kind = "mir_cfs"
+        elif cmd == "llc -mtriple=amdgpu9.50 -run-pass=si-fold-operands -o - %s | FileCheck %s":
+            kind = "mir_shift_add"
         elif fold:
             kind = "mir_add_co"
         elif cmd == (
@@ -11556,6 +11599,7 @@ def allocation_cases(after, documents, output):
                 "mir_add_co": '"target-features"="+wavefrontsize64"',
                 "mir_lo256": '"target-cpu"="gfx1250"',
                 "mir_cfs": "",
+                "mir_shift_add": "",
                 "mir_xcnt": "",
             }[kind]
             check_mir_target(text, triple, blocks, attr)
@@ -11575,7 +11619,7 @@ def allocation_cases(after, documents, output):
                 expected = [op for _, op in checks[1:] if op != "{{  $}}"]
                 if not expected or expected[0] != "bb.0:":
                     expected.insert(0, "bb.0:")
-                if fold:
+                if fold or kind == "mir_shift_add":
                     require(
                         len(expected) > 2
                         and expected[1].startswith("liveins: ")
@@ -11583,10 +11627,12 @@ def allocation_cases(after, documents, output):
                             op.startswith(("bb.", "successors:", "liveins:"))
                             for op in expected[2:]
                         ),
-                        "unsupported carry add block",
+                        "unsupported operand fold block",
                     )
                     expected[2:] = mir_operations(expected[2:])
-                if output:
+                if output and kind == "mir_shift_add":
+                    check_generic_body(actual[name], expected[:2], expected[2:])
+                elif output:
                     require(
                         expected == mir_body(actual[name]), "llc differs from MIR checks"
                     )
@@ -11604,6 +11650,9 @@ def allocation_cases(after, documents, output):
                 src, dst = src[1:], dst[1:]
                 if fold:
                     pair = mir_add_co(src, dst, int(fold[1].split(".")[0]))
+                elif kind == "mir_shift_add":
+                    src, dst = raw[1:], expected[1:]
+                    pair = mir_shift_add(src, dst)
                 elif kind in ("mir_lo256", "mir_cfs"):
                     src, dst = raw[1:], expected[1:]
                     pair = mir_lo256(src, dst) if kind == "mir_lo256" else mir_cfs(src, dst)
@@ -12677,6 +12726,10 @@ def render_comment(template, base, head, totals, revision):
         "mir_cfs": (
             "volatile LDS DMA cache policy",
             "We checked the GFX13 volatile LDS DMA policy and wait sequence against the two memory operands. This excludes cache behavior and memory ordering.",
+        ),
+        "mir_shift_add": (
+            "GFX950 shift-add folds",
+            "We checked the epilog value for active lanes and proved exactly when the addend can be dropped. This excludes encoding and scheduling.",
         ),
         "mir_add_co": (
             "carry add encodings",
