@@ -1201,6 +1201,54 @@ ret <2 x i8> %r
                     ir, ops[:i] + [ops[i].replace(old, new)] + ops[i + 1 :]
                 )
 
+    def test_xor_shuffle(self):
+        source = """define i32 @f(i32 %val) {
+%lo = call i32 @llvm.amdgcn.mbcnt.lo(i32 -1, i32 0)
+%lane = call i32 @llvm.amdgcn.mbcnt.hi(i32 -1, i32 %lo)
+%add = add i32 %lane, 8
+%end = and i32 %add, -8
+%dst = xor i32 %lane, 8
+%inrange = icmp slt i32 %dst, %end
+%src = select i1 %inrange, i32 %dst, i32 %lane
+%idx = shl i32 %src, 2
+%result = call i32 @llvm.amdgcn.ds.bpermute(i32 %idx, i32 %val)
+ret i32 %result
+}"""
+        plain = source[:source.index("%add")] + """%idx = xor i32 %lane, 16
+%result = call i32 @llvm.amdgcn.wave.shuffle.i32(i32 %val, i32 %idx)
+ret i32 %result
+}"""
+
+        def extract(src, op, cpu="12.50"):
+            triple = f"amdgpu{cpu}-amd-amdhsa"
+            run = f"; RUN: opt -mtriple={triple} -passes=instcombine -S < %s | FileCheck %s --check-prefixes=GFX"
+            target = f"""target triple = "{triple}"
+define i32 @f(i32 %val) {{
+%r = call i32 @llvm.amdgcn.{op}
+ret i32 %r
+}}"""
+            (row,) = verifier.shuffle_cases("", run + "\n" + src, lambda _: target)
+            return row[3] and row[3][-1]
+
+        xor = "permlane.xor.i32(i32 %val, i32 8, i32 8)"
+        cross = "permlanex16.i32(i32 poison, i32 %val, i32 1985229328, i32 -19088744, i1 false, i1 false)"
+        dpp = "update.dpp.i32(i32 poison, i32 %val, i32 356, i32 15, i32 15, i1 true)"
+        self.assertIsNone(extract(source, xor, "11.00"))
+        self.assertIsNone(extract(source.replace("%src, 2", "%src, 1"), xor))
+        self.assertIsNone(extract(source, dpp.replace("15", "7")))
+        self.assertIsNone(extract(plain, cross.replace("false", "true")))
+        self.check_proofs(
+            [
+                extract(source, xor),
+                extract(plain, cross, "11.00"),
+                extract(plain.replace("%lane, 16", "%lane, 4"), dpp),
+            ],
+            [
+                extract(source, xor.replace("8)", "32)")),
+                extract(plain, cross.replace("x16", "16")),
+            ],
+        )
+
     def test_shuffle_wrap(self):
         run = "; RUN: opt -mtriple=amdgpu11.00-amd-amdhsa -passes=instcombine -S < %s | FileCheck %s --check-prefixes=GFX11"
         source = """define i32 @f(i32 %val) {

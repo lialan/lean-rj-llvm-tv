@@ -356,6 +356,13 @@ never the test's RUN commands. Tool provenance is trusted. Missing tools or
 unexpected diagnostics leave the corresponding cases `UNKNOWN`. This mode
 skips PR comment generation.
 
+For wave shuffle InstCombine tests, pass `--opt-output DIR` with trusted
+head IR at `DIR/<full SHA>/<test filename>.<RUN line>.txt`. The Wave32 XOR
+checks compare the source lane of each i32 or float word under full EXEC.
+They cover direct shuffles and guarded i32 byte addresses lowered to
+PERMLANE16, PERMLANEX16, PERMLANE_XOR or DPP row XOR. This checks lane
+routing only. Missing output leaves these cases `UNKNOWN`.
+
 For incomplete LDS address or EXEC operand checks, pass `--llc-output DIR`.
 Save the unfiltered stdout of the corresponding `llc` command at each revision
 as `DIR/<full SHA>/<relative test path>.<RUN line>.txt`. Paths are relative to

@@ -21,6 +21,7 @@ IMPORTS = """import RjIsa.Machine.Dependencies
 import RjIsa.Machine.Mode
 import RjIsa.Machine.Routing
 import RjIsa.Encoding
+import RjArith.Core.Dpp
 import RjArith.Int.Carry
 import RjArith.Int.Mul
 import RjArith.Int.Mad64
@@ -6840,6 +6841,88 @@ def shuffle_map(ir, wave):
     return "lane", f"(RjArith.Lane.swizzleSource {int(rotate[1])} (BitVec.ofNat 32 i)).toNat"
 
 
+def xor_shuffle(a, b, cpu):
+    # Both i32 and float move a single unchanged word under full EXEC.
+    sig = re.fullmatch(r"define (i32|float) @\w+\(\1 %val\) \{", a[0])
+    require(sig and len(a) in (7, 12) and a[0] == b[0] and len(b) == 4, "XOR shuffle signature")
+    ty = sig[1]
+    suffix = "i32" if ty == "i32" else "f32"
+    require(
+        a[1:3]
+        == [
+            "%lo = call i32 @llvm.amdgcn.mbcnt.lo(i32 -1, i32 0)",
+            "%lane = call i32 @llvm.amdgcn.mbcnt.hi(i32 -1, i32 %lo)",
+        ]
+        and a[-2:] == [f"ret {ty} %result", "}"],
+        "XOR shuffle lane or return",
+    )
+    lane = "(mbcntHi i (mbcntLo i))"
+    plain = re.fullmatch(r"%idx = xor i32 %lane, (\d+)", a[3])
+    if plain:
+        require(
+            int(plain[1]) < 32
+            and a[4:-2]
+            == [
+                f"%result = call {ty} @llvm.amdgcn.wave.shuffle.{suffix}({ty} %val, i32 %idx)"
+            ],
+            "XOR wave shuffle",
+        )
+        lhs = f"({lane} ^^^ {int(plain[1])})"
+    else:
+        # The shifted byte address selects a word in this Wave32. Both
+        # operands of the signed comparison are nonnegative and at most 32.
+        group = re.fullmatch(r"%add = add i32 %lane, (1|2|4|8|16|32)", a[3])
+        mask = re.fullmatch(r"%dst = xor i32 %lane, (\d+)", a[5])
+        require(group and mask and int(mask[1]) < 32 and ty == "i32", "shuffle group")
+        width = int(group[1])
+        require(
+            a[4] == f"%end = and i32 %add, -{width}"
+            and a[6:-2]
+            == [
+                "%inrange = icmp slt i32 %dst, %end",
+                "%src = select i1 %inrange, i32 %dst, i32 %lane",
+                "%idx = shl i32 %src, 2",
+                "%result = call i32 @llvm.amdgcn.ds.bpermute(i32 %idx, i32 %val)",
+            ],
+            "guarded bpermute address",
+        )
+        dst = f"({lane} ^^^ {int(mask[1])})"
+        end = f"(({lane} + {width}) &&& {2**32 - width})"
+        lhs = f"(if {dst} < {end} then {dst} else {lane})"
+
+    result, sep, op = b[1].partition(f" = call {ty} @llvm.amdgcn.")
+    require(
+        sep
+        and re.fullmatch(r"%\w+", result)
+        and result != "%val"
+        and b[2:] == [f"ret {ty} {result}", "}"],
+        "XOR shuffle result",
+    )
+    xor = re.fullmatch(
+        rf"permlane\.xor\.{suffix}\({ty} %val, i32 (\d+), i32 (1|2|4|8|16|32)\)", op
+    )
+    perm = re.fullmatch(
+        rf"permlane(x?)16\.{suffix}\({ty} poison, {ty} %val, i32 (-?\d+), i32 (-?\d+), i1 false, i1 false\)",
+        op,
+    )
+    if xor:
+        require(cpu in ("12.50", "13.10") and int(xor[1]) < 32, "permlane XOR target")
+        rhs = f"(RjArith.Lane.groupSource .xor 32 {xor[2]} {int(xor[1])} (BitVec.ofNat 32 i)).toNat"
+    elif perm:
+        lo, hi = map(int, perm.groups()[1:])
+        require(all(-(2**31) <= n < 2**31 for n in (lo, hi)), "permlane selector")
+        sel = f"(RjArith.Lane.permlaneSelector {lo % 2**32} {hi % 2**32} (BitVec.ofNat 5 i))"
+        rhs = f"(RjArith.Lane.permlaneLane {'true' if perm[1] else 'false'} {sel} (BitVec.ofNat 5 i)).toNat"
+    else:
+        dpp = re.fullmatch(
+            r"update\.dpp\.i32\(i32 poison, i32 %val, i32 (\d+), i32 15, i32 15, i1 true\)",
+            op,
+        )
+        require(ty == "i32" and dpp and 0x160 <= int(dpp[1]) <= 0x16F, "DPP row XOR")
+        rhs = f"(RjArith.Dpp.dpp16Lane {int(dpp[1])} (BitVec.ofNat 5 i)).toNat"
+    return lhs, rhs
+
+
 def shuffle_cases(before, after, output):
     def blocks(text):
         funcs = {
@@ -6868,16 +6951,16 @@ def shuffle_cases(before, after, output):
     )
     for cmd in runs:
         run = re.fullmatch(
-            r"opt -mtriple=amdgpu(11|9)\.00-amd-amdhsa( -mattr=\+wavefrontsize64)? -passes=instcombine -S < %s \| FileCheck %s --check-prefixes=[\w-]+",
+            r"opt -mtriple=amdgpu(11\.00|9\.00|12\.50|13\.10)-amd-amdhsa( -mattr=\+wavefrontsize64)? -passes=instcombine -S < %s \| FileCheck %s --check-prefixes=[\w-]+",
             cmd,
         )
         require(run, "unsupported shuffle run")
-        wave = 64 if run[1] == "9" or run[2] else 32
+        wave = 64 if run[1] == "9.00" or run[2] else 32
         line = after.splitlines().index("; RUN: " + cmd) + 1
         text = output(line) if output else ""
         if output:
             require(
-                f'target triple = "amdgpu{run[1]}.00-amd-amdhsa"' in text.splitlines(),
+                f'target triple = "amdgpu{run[1]}-amd-amdhsa"' in text.splitlines(),
                 "wrong opt triple",
             )
         actual = blocks(text)
@@ -6896,9 +6979,15 @@ def shuffle_cases(before, after, output):
                         "missing wave64 attribute",
                     )
                     b[0] = b[0][: attr.start()] + " {"
-                kind, lhs = shuffle_map(a, wave)
-                target, rhs = shuffle_map(b, wave)
-                require(kind == target, "changed bpermute access")
+                if wave == 32 and any(
+                    token in b[1] for token in ("amdgcn.permlane", "amdgcn.update.dpp")
+                ):
+                    kind = "lane"
+                    lhs, rhs = xor_shuffle(a, b, run[1])
+                else:
+                    kind, lhs = shuffle_map(a, wave)
+                    target, rhs = shuffle_map(b, wave)
+                    require(kind == target, "changed bpermute access")
                 result = a, b, f"wave{wave} {kind}", ("shuffle", wave, lhs, rhs)
             except ValueError as e:
                 yield fn, line, "shuffle", None, str(e)
@@ -11847,6 +11936,7 @@ def main():
     for item in files:
         path = item["filename"]
         shuffle = path in (
+            "llvm/test/Transforms/InstCombine/AMDGPU/wave-shuffle-permlane-xor.ll",
             "llvm/test/Transforms/InstCombine/AMDGPU/wave-shuffle-patterns.ll",
             "llvm/test/Transforms/InstCombine/AMDGPU/wave-shuffle-patterns-wave64.ll",
         )
