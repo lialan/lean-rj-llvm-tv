@@ -3022,6 +3022,8 @@ def expanded_bit_stores(ops):
         "v_nop",
         "global_prefetch_b8 v0, s[64:65] scope:SCOPE_SE",
         "s_load_b128 s[0:3], s[4:5], 0x24 nv",
+    ]
+    loads = [
         "s_wait_kmcnt 0x0",
         "s_load_b64 s[2:3], s[2:3], 0x0 nv",
         "s_wait_kmcnt 0x0",
@@ -3029,27 +3031,66 @@ def expanded_bit_stores(ops):
     require(
         ops[: len(prefix)] == prefix and ops[-1:] == ["s_endpgm"], "changed bit load"
     )
-    regs = {"s2": "s2", "s3": "s3", "0": "0"}
+    # Before KMCNT only zero copies are independent of the pending load.
+    # Its address pair becomes writable after XCNT reaches zero.
+    tail = ops[len(prefix) : -1]
+    waited = tail[:1] == ["s_wait_xcnt 0x0"]
+    start = int(waited)
+    regs = {"0": "0"}
+    while start < len(tail) and (
+        m := re.fullmatch(r"s_mov_b32 (s\d+), (0|s\d+)", tail[start])
+    ):
+        require(
+            (4 if waited else 6) <= int(m[1][1:]) < 106 and m[2] in regs,
+            "pending bit load or address",
+        )
+        regs[m[1]] = "0"
+        start += 1
+    require(tail[start : start + len(loads)] == loads, "missing bit load wait")
+    regs.update(s2="s2", s3="s3")
+    lanes = {}
     shape, stores = [], []
 
     def read(r):
-        require(r in regs, "undefined bit expansion input")
+        require(regs.get(r) is not None, "undefined bit expansion input")
         return regs[r]
 
-    for line in ops[len(prefix) : -1]:
-        if re.fullmatch(
+    def valid_dst(r):
+        require(2 <= int(r[1:]) < 106, "invalid bit destination")
+
+    for line in tail[start + len(loads) :]:
+        if m := re.fullmatch(r"v_writelane_b32 v1, (s\d+), ([0-3])", line):
+            require("v1" not in regs, "overlapping lane scratch")
+            # An undefined high half may be spilled and restored. It can
+            # only feed the ignored high input of a one-bit signed BFE.
+            lanes[m[2]] = regs.get(m[1])
+        elif m := re.fullmatch(r"v_readlane_b32 (s\d+), v1, ([0-3])", line):
+            valid_dst(m[1])
+            require(m[2] in lanes, "unwritten scratch lane")
+            regs[m[1]] = lanes[m[2]]
+        elif m := re.fullmatch(
+            r"s_bfe_i64 (s\[\d+:\d+\]), (s\[\d+:\d+\]|vcc), 0x10000", line
+        ):
+            lo, hi = words(m[1])
+            valid_dst(lo)
+            valid_dst(hi)
+            # bfeI64LowBit permits zeroing the unused high input word.
+            src = read("vcc_lo" if m[2] == "vcc" else words(m[2])[0])
+            expr = f"(bfeI (0#32 ++ ({src} : BitVec 32)) 0x10000).1"
+            regs[lo], regs[hi] = f"({expr}.setWidth 32)", f"({expr}.extractLsb' 32 32)"
+        elif m := re.fullmatch(r"s_lshr_b32 vcc_lo, (s\d+), (\d+)", line):
+            regs["vcc_lo"] = f"((lshr {read(m[1])} {value(m[2])}).1)"
+        elif re.fullmatch(
             r"s_(?:mov_b32 s\d+, (?:s\d+|0)|bfe_u32 s\d+, s\d+, 0x100[01][\da-f]"
-            r"|lshr_b32 s\d+, s\d+, 31|and_b32 s\d+, s\d+, 1"
+            r"|lshr_b32 s\d+, s\d+, \d+|and_b32 s\d+, s\d+, 1"
             r"|and_b64 s\[\d+:\d+\], s\[\d+:\d+\], 1)",
             line,
         ):
             dst, src, *_ = line.split(" ", 1)[1].split(", ")
             for r in register_words(src) if src != "0" else []:
                 read(r)
-            require(
-                all(2 <= int(r[1:]) < 106 for r in register_words(dst)),
-                "invalid bit destination",
-            )
+            for r in register_words(dst):
+                valid_dst(r)
             regs.update(instruction(line, regs))
         elif line.startswith(("v_mov_", "v_dual_")):
             halves = line.split(" :: ")
@@ -3060,6 +3101,7 @@ def expanded_bit_stores(ops):
                 m = re.fullmatch(rf"{op} (v\d+), ([sv]\d+|0)", half)
                 require(m and m[1] not in updates, "invalid bit copy")
                 updates[m[1]] = read(m[2])
+            require(not lanes or "v1" not in updates, "overlapping lane scratch")
             shape.append(tuple(updates))
             regs.update(updates)
         elif m := re.fullmatch(
@@ -3070,7 +3112,10 @@ def expanded_bit_stores(ops):
             shape.append(line)
             stores.extend(read(r) for r in data)
         else:
-            require(line == "s_wait_xcnt 0x0", "unsupported bit expansion")
+            require(
+                re.fullmatch(r"s_wait_xcnt 0x[0-5]|s_clause 0x[15b]", line),
+                "unsupported bit expansion",
+            )
             shape.append(line)
     require(stores, "missing bit stores")
     return shape, tuple(stores)
@@ -5849,11 +5894,18 @@ def cases(before, after, output=None):
                     and ir[0].startswith("define amdgpu_kernel ")
                     and "-mtriple=amdgpu12.50 " in runs[line][0]
                     and any(" = load <64 x i1>, ptr addrspace(4)" in x for x in ir)
-                    and any(" = zext <64 x i1> " in x and x.endswith(" to <64 x i64>") for x in ir)
+                    and any(re.search(r" = [sz]ext <64 x i1> .* to <64 x i64>$", x) for x in ir)
                 ):
                     kind = "bit_stores"
-                    contiguous_checks(old[fn], base, fn)
-                    contiguous_checks(body, new, fn)
+                    spill = "; implicit-def: $vgpr1 : SGPR spill to VGPR lane"
+                    for block, prefixes in ((old[fn], base), (body, new)):
+                        lines = contiguous_checks(block, prefixes, fn, comments=(spill,))
+                        if spill in lines:
+                            require(
+                                lines.count(spill) == 1
+                                and not any(re.search(r"\bv1\b", x) for x in lines[:lines.index(spill)]),
+                                "late lane spill marker",
+                            )
                     left, src = expanded_bit_stores(a)
                     right, dst = expanded_bit_stores(b)
                     require(left == right, "changed bit store schedule")

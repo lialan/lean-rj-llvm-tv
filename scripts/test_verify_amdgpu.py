@@ -1866,6 +1866,39 @@ define amdgpu_kernel void @f() {{
         with self.assertRaisesRegex(ValueError, "undefined bit expansion input"):
             expand([second])
 
+    def test_signed_bit_spills(self):
+        def expand(lane, waited=True):
+            setup = ["s_wait_xcnt 0x0"] if waited else []
+            ops = self.bit_load[:5] + setup + ["s_mov_b32 s5, 0"] + self.bit_load[5:]
+            return verifier.expanded_bit_stores(
+                ops
+                + [
+                    "s_lshr_b32 s6, s2, 15",
+                    "v_writelane_b32 v1, s6, 0",
+                    "v_writelane_b32 v1, s7, 1",
+                    "v_writelane_b32 v1, s3, 2",
+                    "v_readlane_b32 s9, v1, 1",
+                    f"v_readlane_b32 s8, v1, {lane}",
+                    "s_bfe_i64 s[8:9], s[8:9], 0x10000",
+                    "s_lshr_b32 vcc_lo, s2, 15",
+                    "s_bfe_i64 s[6:7], vcc, 0x10000",
+                    "v_dual_mov_b32 v0, 0 :: v_dual_mov_b32 v2, s8",
+                    "v_dual_mov_b32 v3, s9 :: v_dual_mov_b32 v4, s6",
+                    "v_mov_b32_e32 v5, s7",
+                    "global_store_b128 v0, v[2:5], s[0:1]",
+                    "s_endpgm",
+                ]
+            )[1]
+
+        good, bad = expand(0), expand(2)
+        self.check_proofs([(32, good[:2], good[2:])], [(32, bad[:2], bad[2:])])
+        with self.assertRaisesRegex(ValueError, "pending bit load or address"):
+            expand(0, waited=False)
+        with self.assertRaisesRegex(ValueError, "undefined bit expansion input"):
+            expand(1)
+        with self.assertRaisesRegex(ValueError, "unwritten scratch lane"):
+            expand(3)
+
     def test_tensor_barrier(self):
         prefix = [
             "s_mov_b32 s4, exec_lo",
