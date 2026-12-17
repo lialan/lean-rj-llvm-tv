@@ -631,6 +631,67 @@ end:
         self.assertIsNone(row(inverted.replace("vote(i1 %not.cond)", "vote(i1 %cond)")))
         self.check_proofs([row(direct)[-1], row(inverted)[-1]], [])
 
+    def test_wqm_vote_both(self):
+        text = """; RUN: llc -global-isel=0 -mtriple=amdgpu11.00 < %s | FileCheck %s
+define amdgpu_ps float @f(i32 %a, i32 %b, i32 %x, float %y) #1 {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0: ; %entry
+; CHECK-NEXT: v_cmp_ne_u32_e64 s0, 0, v2
+; CHECK-NEXT: v_cmp_eq_u32_e32 vcc_lo, v0, v1
+; CHECK-NEXT: ; implicit-def: $vgpr0
+; CHECK-NEXT: s_and_saveexec_b32 s1, s0
+; CHECK-NEXT: s_delay_alu instid0(SALU_CYCLE_1)
+; CHECK-NEXT: s_xor_b32 s0, exec_lo, s1
+; CHECK-NEXT: ; %bb.1: ; %else
+; CHECK-NEXT: s_and_b32 s1, vcc_lo, exec_lo
+; CHECK-NEXT: s_delay_alu instid0(SALU_CYCLE_1) | instskip(NEXT) | instid1(SALU_CYCLE_1)
+; CHECK-NEXT: s_wqm_b32 s1, s1
+; CHECK-NEXT: v_cndmask_b32_e64 v0, 4.0, 0x40400000, s1
+; CHECK-NEXT: ; %bb.2: ; %Flow
+; CHECK-NEXT: s_and_not1_saveexec_b32 s0, s0
+; CHECK-NEXT: ; %bb.3: ; %then
+; CHECK-NEXT: s_and_b32 s1, vcc_lo, exec_lo
+; CHECK-NEXT: s_delay_alu instid0(SALU_CYCLE_1) | instskip(NEXT) | instid1(SALU_CYCLE_1)
+; CHECK-NEXT: s_wqm_b32 s1, s1
+; CHECK-NEXT: v_cndmask_b32_e64 v0, 2.0, 1.0, s1
+; CHECK-NEXT: ; %bb.4: ; %end
+; CHECK-NEXT: s_or_b32 exec_lo, exec_lo, s0
+; CHECK-NEXT: s_delay_alu instid0(VALU_DEP_1)
+; CHECK-NEXT: v_mul_f32_e32 v0, v0, v3
+; CHECK-NEXT: s_waitcnt_depctr depctr_va_vdst(0)
+; CHECK-NEXT: ; return to shader part epilog
+entry:
+  %vote = icmp eq i32 %a, %b
+  %cond = icmp eq i32 %x, 0
+  br i1 %cond, label %then, label %else
+
+then:
+  %w1 = call i1 @llvm.amdgcn.wqm.vote(i1 %vote)
+  %f1 = select i1 %w1, float 1.0, float 2.0
+  br label %end
+
+else:
+  %w2 = call i1 @llvm.amdgcn.wqm.vote(i1 %vote)
+  %f2 = select i1 %w2, float 3.0, float 4.0
+  br label %end
+
+end:
+  %p = phi float [ %f1, %then ], [ %f2, %else ]
+  %r = fmul float %p, %y
+  ret float %r
+}
+"""
+        def row(src):
+            return next(verifier.cases("", src))[3]
+
+        mask = "; CHECK-NEXT: s_and_b32 s1, vcc_lo, exec_lo"
+        for pos in (text.index(mask), text.rindex(mask)):
+            self.assertIsNone(row(text[:pos] + text[pos:].replace(mask, mask.replace("exec_lo", "s0"), 1)))
+        self.assertIsNone(row(text.replace("s_and_not1_saveexec", "s_and_saveexec")))
+        self.assertIsNone(row(text.replace("4.0, 0x40400000", "4.0, 2.0")))
+        self.assertIsNone(row(text.replace("%f2, %else", "%f1, %else")))
+        self.check_proofs([row(text)[-1]], [])
+
     def test_ballot(self):
         ir = """define amdgpu_cs i32 @f(i32 %x, i32 inreg %y) {
 %a = icmp ult i32 %x, 12
