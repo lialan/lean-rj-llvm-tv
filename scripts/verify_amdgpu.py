@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 ROOT = "llvm/test/CodeGen/AMDGPU/"
-ISA = "8d131ceafffe314991f87c7f1442200e5c8eb050"
+ISA = "c009202072910cfe03a37ced91a37473e042d8f7"
 MODEL = "afb4a5be4ae515041daaa4c82c920bd57910aabb"
 REG = r"(?:s|v|ttmp)[0-9]+"
 IMPORTS = """import RjIsa.Machine.Dependencies
@@ -5369,12 +5369,11 @@ theorem {name} :
 #print axioms {name}
 """
     if pair[0] == "vmem_wait":
-        _, reads, defs, mov, consumers, war, raw = pair
+        _, reads, defs, mov, consumers, prior, post = pair
         return f"""
 theorem {name} :
-    {mov} ∉ ({list(defs)} : List Nat) ∧
-    hazard {list(reads)} {list(defs)} [] [{mov}] = {str(war).lower()} ∧
-    hazard [] [{mov}] {list(consumers)} [] = {str(raw).lower()} := by decide
+    exactVmemWait {list(reads)} {list(defs)} {mov} {list(consumers)}
+      [{", ".join(prior)}] [{", ".join(post)}] = true := by decide
 #print axioms {name}
 """
     if pair[0] == "explicit_wait":
@@ -5403,8 +5402,8 @@ theorem {name} :
         _, expert, reads, writes, use, define, observed = pair
         return f"""
 theorem {name} :
-    ({str(expert).lower()} && hazard {list(reads)} {list(writes)} {list(use)} {list(define)}) =
-    {str(observed).lower()} := by decide
+    exactAsmWait {str(expert).lower()} {list(reads)} {list(writes)} {list(use)} {list(define)}
+      {str(observed).lower()} = true := by decide
 #print axioms {name}
 """
     if pair[0] == "clause":
@@ -8408,21 +8407,23 @@ def vmem_wait(path):
     mov = re.fullmatch(r"\$vgpr(\d+) = V_MOV_B32_e32 1, implicit \$exec", path[i])
     require(mov, "unsupported VMEM move")
     reads = defs = consumers = ()
-    before, after = path[1:i], path[i + 1 : -1]
+    waits = {
+        "S_WAIT_XCNT 0": ".xcnt",
+        "S_WAITCNT_DEPCTR .VmVsrc_0": ".vmVsrc",
+        "S_WAITCNT_DEPCTR .VaVdst_0": ".vaVdst",
+    }
+
+    def extract(ops):
+        require(all(op in waits for op in ops), "unsupported VMEM wait")
+        return tuple(waits[op] for op in ops)
+
     if i:
         reads, defs = vmem_operands(path[0])
-        require(
-            before == ["S_WAIT_XCNT 0", "S_WAITCNT_DEPCTR .VmVsrc_0"],
-            "incomplete VMEM source wait",
-        )
     if i + 1 < len(path):
         consumers, result = vmem_operands(path[-1])
         require(not defs and not result, "unsupported VMEM result dependency")
-        require(
-            after == ["S_WAITCNT_DEPCTR .VaVdst_0"], "invalid VALU destination wait"
-        )
-    require(before or after, "no VMEM waits")
-    return "vmem_wait", reads, defs, int(mov[1]), consumers, bool(before), bool(after)
+    prior, post = extract(path[1:i]), extract(path[i + 1 : -1])
+    return "vmem_wait", reads, defs, int(mov[1]), consumers, prior, post
 
 
 def ordered_wait(path):

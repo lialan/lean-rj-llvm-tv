@@ -3836,10 +3836,9 @@ body: |
             store,
         ]
         pair = verifier.vmem_wait(path)
-        self.assertEqual(pair, ("vmem_wait", (0, 1, 2), (), 2, (4, 5, 2), True, True))
-        for i in (1, 2, 4):
-            with self.assertRaisesRegex(ValueError, "wait"):
-                verifier.vmem_wait(path[:i] + path[i + 1 :])
+        self.assertEqual(pair[-2:], ((".xcnt", ".vmVsrc"), (".vaVdst",)))
+        with self.assertRaisesRegex(ValueError, "wait"):
+            verifier.vmem_wait([copy, "S_WAIT_XCNT 1", *path[2:]])
         with self.assertRaisesRegex(ValueError, "address tuple"):
             verifier.vmem_wait([copy.replace("vgpr1", "vgpr3"), *path[1:]])
         load = "$vgpr2 = BUFFER_LOAD_DWORD_ADDR64 $vgpr0_vgpr1, $sgpr0_sgpr1_sgpr2_sgpr3, 0, 0, 0, 0, implicit $exec"
@@ -3853,6 +3852,9 @@ body: |
                 [*path[:-1], store.replace("vgpr2", "vgpr6")]
             ): "case4",
         }
+        for n, i in enumerate((1, 2, 4), 5):
+            proofs[verifier.vmem_wait(path[:i] + path[i + 1 :])] = f"case{n}"
+        proofs[verifier.vmem_wait([copy, path[2], path[1], *path[3:]])] = "case8"
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.object(
