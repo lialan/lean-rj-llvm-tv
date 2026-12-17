@@ -7188,6 +7188,20 @@ attributes #0 = { "uniform-work-group-size" }
             (bad,) = verifier.cases("", text.replace(old, new))
             self.assertIsNone(bad[3])
 
+    def test_dispatch_index_field(self):
+        def pair(mask):
+            kind, result = verifier.compare_slices(
+                ["s_bfe_u32 s0, ttmp8, 0x190000"], [f"s_and_b32 s0, ttmp8, {mask}"]
+            )
+            self.assertEqual(kind, "field")
+            self.assertEqual(result[2], "s0 and SCC")
+            return result[-1]
+
+        good = pair("0x1ffffff")
+        self.assertEqual(good[1][1], "(bfeU ttmp8 0x190000).2")
+        self.assertEqual(good[2][1], "(andB ttmp8 0x1ffffff).2")
+        self.check_proofs([good], [pair("0xffffff")])
+
     def test_wrong_immediate(self):
         before = fixture("s_bfe_u32 s0, s0, 0x10000")
         proofs = {}

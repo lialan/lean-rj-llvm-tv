@@ -5376,17 +5376,18 @@ def compare_slices(a, b):
     ):
         return "liveness", exec_copy(a, b, suffix[::-1])
     if len(a) == len(b) == 1:
-        field = re.fullmatch(r"s_bfe_u32 (s\d+), (s\d+), 0x10000", a[0])
-        if field and b[0] == f"s_and_b32 {field[1]}, {field[2]}, 1":
-            x = field[2]
+        field = re.fullmatch(r"s_bfe_u32 (s\d+), (s\d+|ttmp\d+), (0x[0-9a-f]+)", a[0])
+        mask = re.fullmatch(r"s_and_b32 (s\d+), (s\d+|ttmp\d+), (0x[0-9a-f]+|[0-9]+)", b[0])
+        if field and mask and field.groups()[:2] == mask.groups()[:2]:
+            x, descriptor, bits = field[2], value(field[3]), value(mask[3])
             return "field", (
                 a,
                 b,
                 field[1] + " and SCC",
                 (
                     32,
-                    tuple(f"(bfeU {x} 0x10000).{i}" for i in (1, 2)),
-                    tuple(f"(andB {x} 1).{i}" for i in (1, 2)),
+                    tuple(f"(bfeU {x} {descriptor}).{i}" for i in (1, 2)),
+                    tuple(f"(andB {x} {bits}).{i}" for i in (1, 2)),
                 ),
             )
     if (
