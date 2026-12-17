@@ -7257,7 +7257,23 @@ def wmma_writes(line, assembly, sources):
     # Other writes kill the corresponding word, even in a larger tuple.
     if not assembly:
         dst, _, op = line.partition(" = ")
-        require("implicit-def $vgpr" not in line, "implicit WMMA register write")
+        # The final rewrite uses one straight-line block with fixed EXEC.
+        # The async counter is its only implicit definition.
+        if op:
+            supported = re.match(
+                r"(?:nofpexcept )?(?:V_|DS_|S_LOAD_|S_MOV_|SI_SPILL_|SI_RESTORE_"
+                r"|(?:lr-split )?COPY |IMPLICIT_DEF\b)", op
+            )
+        else:
+            supported = line == "> S_ENDPGM 0" or re.match(
+                r"> (?:SI_SPILL_V\d+_SAVE|BUFFER_STORE_DWORDX4_VBUFFER_OFFSET_exact"
+                r"|GLOBAL_LOAD_ASYNC_TO_LDS_B32) ", line
+            )
+        require(
+            supported and "$exec" not in line.replace("implicit $exec", "")
+            and "implicit-def" not in line.replace("implicit-def dead $asynccnt", ""),
+            "unsupported WMMA rewrite effects",
+        )
         regs = [int(i) for i in re.findall(r"vgpr(\d+)", dst)] if op else []
         copy = re.fullmatch(r"(?:lr-split )?COPY (?:killed )?renamable \$vgpr\d+(?:_vgpr\d+)*", op)
         if copy:
@@ -7363,6 +7379,8 @@ def wmma_scales(text, fn, mode):
         return reg, value
 
     lines, allocations, sources = [], [], {}
+    exit_op = "s_endpgm" if mode is None else "> S_ENDPGM"
+    require(not any(op.startswith(exit_op) for op in ops[:-1]), "early WMMA exit")
     saved_exec = restore = None
     for i, line in enumerate(ops):
         # The LDS flush temporarily enables six lanes. Keep definitions
