@@ -2674,6 +2674,34 @@ def order_minima(ops):
             i -= 1
 
 
+def order_partial_products(ops):
+    # Move independent in-place multiplies ahead of carry-free adds.
+    # Neither instruction consumes or produces a carry. Check both words
+    # of each destination against all operands of the other instruction.
+    pair = r"s\[\d+:\d+\]"
+    mul = re.compile(rf"s_mul_u64 ({pair}), \1, {pair}")
+    add = re.compile(rf"s_add_nc_u64 ({pair}), {pair}, {pair}")
+
+    def independent(a, b):
+        return not (
+            scalar_mask(a[1]) & scalar_mask(b[0])
+            or scalar_mask(b[1]) & scalar_mask(a[0])
+        )
+
+    i = 0
+    while i + 2 < len(ops):
+        a = mul.fullmatch(ops[i])
+        b = add.fullmatch(ops[i + 1])
+        c = mul.fullmatch(ops[i + 2])
+        if not (a and b and c and independent(b, c)):
+            i += 1
+            continue
+        ops[i + 1], ops[i + 2] = c[0], b[0]
+        if scalar_mask(a[1]) > scalar_mask(c[1]) and independent(a, c):
+            ops[i], ops[i + 1] = c[0], a[0]
+        i += 3
+
+
 def async_events(block, prefixes, fn):
     marks = set(
         re.findall(r"; (?:wait_asyncmark\([01], |asyncmark\()stages=[\w|]+\)", block)
@@ -2713,6 +2741,7 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
     # Two adjacent broadcasts under the same EXEC commute at distinct VGPRs.
     ops = list(ops)
     order_minima(ops)
+    order_partial_products(ops)
     setup = "s_mov_b32 exec_lo, 63" in ops and any(
         x.startswith(("global_load_async_to_lds_", "tensor_load_to_lds ")) for x in ops
     )

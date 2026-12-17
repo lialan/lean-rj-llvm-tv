@@ -1724,6 +1724,28 @@ define amdgpu_kernel void @f() {{
         )
         self.check_proofs([pair], [bad[-1]])
 
+    def test_independent_partial_products(self):
+        lo = "s_mul_u64 s[0:1], s[0:1], s[10:11]"
+        hi = "s_mul_u64 s[2:3], s[2:3], s[8:9]"
+        add = "s_add_nc_u64 s[4:5], s[6:7], s[12:13]"
+        tail = ["s_add_nc_u64 s[0:1], s[2:3], s[0:1]", "s_endpgm"]
+        good = verifier.arithmetic_dataflow(
+            [hi, add, lo] + tail, [lo, add, hi] + tail, True
+        )
+        ops = [hi, add, lo, hi]
+        verifier.order_partial_products(ops)
+        self.assertEqual(ops, [lo, hi, add, hi])
+        self.check_proofs([good[-1]], [])
+        for hazard in [
+            add.replace("s[4:5]", "s[10:11]"),
+            add.replace("s[4:5]", "s[0:1]"),
+            add.replace("s[6:7]", "s[0:1]"),
+        ]:
+            with self.assertRaises(ValueError):
+                verifier.arithmetic_dataflow(
+                    [hi, hazard, lo] + tail, [hi, lo, hazard] + tail, True
+                )
+
     def test_wide_xor_shift(self):
         def ops(lo, word):
             pair = f"s[{lo}:{lo + 1}]"
