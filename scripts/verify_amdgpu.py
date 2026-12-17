@@ -6129,6 +6129,37 @@ def vote_both(ir, ops, width, triple):
     return "wqm_both", width
 
 
+def vote_kill(fn, ir, ops, width, triple):
+    require(
+        ir == [
+            f"define amdgpu_ps float @{fn}(i32 %v0, i32 %v1) #1 {{", "main_body:",
+            "%c = icmp eq i32 %v0, %v1", "%w = call i1 @llvm.amdgcn.wqm.vote(i1 %c)",
+            "call void @llvm.amdgcn.kill(i1 %w)", "ret float 0.0", "}",
+        ],
+        "unsupported kill vote IR",
+    )
+    ex, cc, lo, hi = vote_registers(width)
+    save, expand = f"s_mov_b{width} {lo}, {ex}", f"s_wqm_b{width} {hi}, {cc}"
+    setup = [expand, save] if width == 64 else [save, expand]
+    gfx11 = triple == "amdgpu11.00"
+    clear = "s_and_not1" if gfx11 else "s_andn2"
+    export = "exp mrt0, off, off, off, off done" if gfx11 else "exp null, off, off, off, off done vm"
+    target = len(ops) > 5 and re.fullmatch(r"s_cbranch_scc0 (\.LBB[0-9]+)_2", ops[5])
+    require(target, "missing empty-wave branch")
+    label = target[1]
+    require(
+        ops == [
+            f"v_cmp_eq_u32_e32 {cc}, v0, v1", *setup,
+            f"{clear}_b{width} {hi}, {ex}, {hi}", f"{clear}_b{width} {lo}, {lo}, {hi}",
+            f"s_cbranch_scc0 {label}_2", "; %bb.1: ; %main_body",
+            f"s_and_b{width} {ex}, {ex}, {lo}", "v_mov_b32_e32 v0, 0", f"s_branch {label}_3",
+            f"{label}_2:", f"s_mov_b{width} {ex}, 0", export, "s_endpgm", f"{label}_3:",
+        ],
+        "unmatched kill vote paths",
+    )
+    return "wqm_kill", width
+
+
 def vote_cases(before, after, output):
     runs, blocks = parse(after)
     prev, old = parse(before) if before else ({}, {})
@@ -6166,7 +6197,7 @@ def vote_cases(before, after, output):
                     comments=(
                         "; %bb.1: ; %if", "; %bb.2: ; %end", "; implicit-def: $vgpr0",
                         "; %bb.1: ; %else", "; %bb.2: ; %Flow", "; %bb.3: ; %then",
-                        "; %bb.4: ; %end",
+                        "; %bb.4: ; %end", "; %bb.1: ; %main_body",
                     ),
                 )
                 if output:
@@ -6184,6 +6215,8 @@ def vote_cases(before, after, output):
                 width = 64 if triple == "amdgpu8.02" else 32
                 if ir[0] == f"define amdgpu_ps float @{fn}(i32 %a, i32 %b, i32 %x, float %y) #1 {{":
                     pair = vote_both(ir, ops, width, triple)
+                elif "call void @llvm.amdgcn.kill(i1 %w)" in ir:
+                    pair = vote_kill(fn, ir, ops, width, triple)
                 elif ir[1] == "entry:":
                     pair = "wqm_branch", width, vote_branch(fn, ir, ops, width)
                 else:
@@ -6671,6 +6704,25 @@ private theorem dotPack (units grid : Int) (neg : Bool) :
 
 
 def theorem(name, pair):
+    if pair[0] == "wqm_kill":
+        width = pair[1]
+        return f"""
+theorem {name} (active pred : BitVec {width}) :
+    let mask := (wqm (pred &&& active)).1
+    let dead := (andNot1B active mask).1
+    let live := andNot1B active dead
+    let expected := active &&& vote (pred &&& active)
+    (live.2 = 0 ↔ expected = 0) ∧ (andB active live.1).1 = expected := by
+  have h : {width} = 32 ∨ {width} = 64 := by decide
+  have keep (a : BitVec {width}) : active &&& ~~~(active &&& ~~~a) = active &&& a := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [hi]
+    grind
+  simp only [voteResult h, andNot1B, andB, withScc, keep, ← BitVec.and_assoc, BitVec.and_self]
+  simp [scc]
+#print axioms {name}
+"""
     if pair[0] == "wqm_both":
         width = pair[1]
         return f"""
@@ -7678,7 +7730,7 @@ def verify(out, proofs):
     goals = {name: pair for pair, name in proofs.items()}
 
     prelude = IMPORTS + LEMMAS
-    if any(pair[0] in ("wqm_vote", "wqm_branch", "wqm_both") for pair in goals.values()):
+    if any(pair[0] in ("wqm_vote", "wqm_branch", "wqm_both", "wqm_kill") for pair in goals.values()):
         prelude += VOTE_LEMMAS
     if any(pair[-1] in ("bit_select", "scalar_bit_select") for pair in goals.values()):
         prelude += BIT_SELECT_LEMMAS
@@ -13655,7 +13707,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "wqm_vote": (
             "active quad votes",
-            "We checked vote masks on active lanes against the head IR given the same comparison predicates. This excludes scheduling and floating-point arithmetic.",
+            "We checked vote masks on active lanes against the head IR given the same comparison predicates. This includes conditional EXEC restoration and kill masks where present. It excludes exports, scheduling and floating-point arithmetic.",
         ),
         "ballot": (
             "ballot masks",

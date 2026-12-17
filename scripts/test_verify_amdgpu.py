@@ -692,6 +692,48 @@ end:
         self.assertIsNone(row(text.replace("%f2, %else", "%f1, %else")))
         self.check_proofs([row(text)[-1]], [])
 
+    def test_wqm_vote_kill(self):
+        text = """; RUN: llc -global-isel=0 -mtriple=amdgpu11.00 < %s | FileCheck %s
+define amdgpu_ps float @f(i32 %v0, i32 %v1) #1 {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0: ; %main_body
+; CHECK-NEXT: v_cmp_eq_u32_e32 vcc_lo, v0, v1
+; CHECK-NEXT: s_mov_b32 s0, exec_lo
+; CHECK-NEXT: s_wqm_b32 s1, vcc_lo
+; CHECK-NEXT: s_delay_alu instid0(SALU_CYCLE_1) | instskip(NEXT) | instid1(SALU_CYCLE_1)
+; CHECK-NEXT: s_and_not1_b32 s1, exec_lo, s1
+; CHECK-NEXT: s_and_not1_b32 s0, s0, s1
+; CHECK-NEXT: s_cbranch_scc0 .LBB3_2
+; CHECK-NEXT: ; %bb.1: ; %main_body
+; CHECK-NEXT: s_and_b32 exec_lo, exec_lo, s0
+; CHECK-NEXT: v_mov_b32_e32 v0, 0
+; CHECK-NEXT: s_branch .LBB3_3
+; CHECK-NEXT: .LBB3_2:
+; CHECK-NEXT: s_mov_b32 exec_lo, 0
+; CHECK-NEXT: exp mrt0, off, off, off, off done
+; CHECK-NEXT: s_endpgm
+; CHECK-NEXT: .LBB3_3:
+; CHECK-NEXT: s_waitcnt_depctr depctr_va_vdst(0)
+; CHECK-NEXT: ; return to shader part epilog
+main_body:
+  %c = icmp eq i32 %v0, %v1
+  %w = call i1 @llvm.amdgcn.wqm.vote(i1 %c)
+  call void @llvm.amdgcn.kill(i1 %w)
+  ret float 0.0
+}
+"""
+        def row(src, asm=None):
+            output = (lambda line, *, head_only: [asm]) if asm else None
+            return next(verifier.cases("", src, output))[3]
+
+        asm = checked_assembly(text, verifier.ASSEMBLY_TARGETS["amdgpu11.00"])
+        self.assertIsNone(row(text, asm.replace("s_waitcnt_depctr depctr_va_vdst(0)", "")))
+        self.assertIsNone(row(text.replace("s_cbranch_scc0", "s_cbranch_scc1")))
+        self.assertIsNone(row(text.replace("s_branch .LBB3_3", "s_branch .LBB3_2")))
+        self.assertIsNone(row(text.replace("s0, s0, s1", "s0, s1, s0")))
+        self.assertIsNone(row(text.replace("kill(i1 %w)", "kill(i1 %c)")))
+        self.check_proofs([row(text, asm)[-1]], [])
+
     def test_ballot(self):
         ir = """define amdgpu_cs i32 @f(i32 %x, i32 inreg %y) {
 %a = icmp ult i32 %x, 12

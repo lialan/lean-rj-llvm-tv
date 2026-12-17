@@ -762,7 +762,9 @@ The `kind` column identifies the property proved. Each check has a limited scope
 * `wqm_vote` checks Wave32 and Wave64 pixel shader votes against the head IR.
   Each quad votes on active lanes only. Lean checks the returned selection mask
   for shared comparison predicates, including nested votes and SCC selects.
-  For conditional votes it checks each arm’s participating lanes and the restored EXEC.
+  For conditional votes it checks the participating lanes in each arm and the restored EXEC.
+  For `kill` it checks surviving lanes and the SCC branch on an empty wave.
+  Export behavior is outside the proof.
   With `--llc-output`, supply the head assembly for each explicit selector RUN.
   Scheduling and floating-point arithmetic are outside the proof.
 * `ballot` checks the Wave32 mask at a zero branch given shared comparison predicates.
