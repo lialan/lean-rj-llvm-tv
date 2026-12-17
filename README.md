@@ -556,6 +556,11 @@ The `kind` column identifies the property proved. Each check has a limited scope
   completion before the store reads the result tuple. Supplied assembly
   must match both revisions. This excludes address calculation, hardware
   cache behavior and memory ordering.
+* `cfs_intrinsic` checks GFX1310 buffer loads and atomic adds, image loads
+  and gathers, and async loads to LDS. Lean checks the fill field and
+  return hint against the intrinsic policy or async load metadata. Each
+  selector run is matched to its own supplied assembly. This excludes
+  addresses, values, waits and memory ordering.
 * `cfs_pair` checks GFX1310 flat, global, scratch and buffer i32 copies,
   including monotonic atomic pairs outside scratch, and single-component
   1D image copies using a shared resource descriptor. Lean checks the two

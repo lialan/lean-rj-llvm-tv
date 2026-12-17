@@ -4423,6 +4423,79 @@ def cfs_pair(ir, ops):
     return "cfs_pair", load_field, store_field, int(src[2]), int(dst[1])
 
 
+def cfs_bits(size):
+    return {"32": 384, "64": 256, "128": 128}[size]
+
+
+def cfs_intrinsic(ir, ops):
+    # The last intrinsic operand contains the shifted field. The async
+    # load can instead take unshifted metadata with a zero policy operand.
+    body = ir[2:] if ir[1] == "entry:" else ir[1:]
+    require(len(body) in (3, 4) and body[-2:] == ["ret void", "}"], "unexpected CFS intrinsic body")
+    call = body[0]
+    metadata = "!amdgpu.cfs " in call
+    if metadata:
+        call, field = cfs_metadata(call)
+    policy = re.search(r", i32 (0|128|256|384)\)$", call)
+    require(policy and (policy[1] == "0") == metadata, "unsupported CFS intrinsic policy")
+    if not metadata:
+        field = int(policy[1]) >> 7
+    call = call[:policy.start()]
+    buffer = r"<4 x i32> %\w+, i32 %\w+, i32 %\w+"
+    image = r"<8 x i32> %\w+"
+    forms = {
+        "raw.tbuffer.load.v3f32": ("<3 x float>", buffer + ", i32 78", "tbuffer_load_format_xyz"),
+        "raw.buffer.load.i32": ("i32", buffer, "buffer_load_b32"),
+        "raw.buffer.load.format.f32": ("float", buffer, "buffer_load_format_x"),
+        "raw.buffer.atomic.add.i32": ("i32", "i32 1, " + buffer, "buffer_atomic_add_u32"),
+        "image.load.1d.f32.i32": ("float", r"i32 1, i32 %\w+, " + image + ", i32 0", "image_load"),
+        "image.gather4.2d.v4f32.f32": (
+            "<4 x float>", r"i32 1, float %\w+, float %\w+, " + image + r", <4 x i32> %\w+, i1 0, i32 0",
+            "image_gather4",
+        ),
+        "global.load.async.to.lds.b32": (
+            "void", r"ptr addrspace\(1\) %\w+, ptr addrspace\(3\) @\w+, i32 0", "global_load_async_to_lds_b32",
+        ),
+    }
+    prefix, _, callee = call.partition(" @llvm.amdgcn.")
+    name, _, args = callee.partition("(")
+    require(name in forms, "unsupported CFS intrinsic")
+    ty, signature, opcode = forms[name]
+    require(re.fullmatch(signature, args), "unexpected CFS intrinsic operands")
+    if ty == "void":
+        require(prefix == "call void" and len(body) == 3, "unexpected async load")
+    else:
+        result = re.fullmatch(r"(%\w+) = call " + re.escape(ty), prefix)
+        require(
+            not metadata and result and len(body) == 4
+            and re.fullmatch(rf"store(?: volatile)? {re.escape(ty)} {result[1]}, ptr addrspace\(1\) %\w+", body[1]),
+            "unexpected CFS intrinsic result",
+        )
+    accesses = [x for x in ops if x.startswith(("tbuffer_", "buffer_", "image_", "global_"))]
+    expected = [opcode]
+    if ty != "void":
+        bits = {"<3 x float>": 96, "<4 x float>": 128}.get(ty, 32)
+        expected.append(f"global_store_b{bits}")
+    require(
+        [x.split()[0] for x in accesses] == expected and sum(x.count("cfs:") for x in ops) == 1,
+        "unexpected CFS intrinsic access",
+    )
+    operands = {
+        "tbuffer_load_format_xyz": r"v\[\d+:\d+\], v\d+, s\[\d+:\d+\], s\d+ format:78 offen",
+        "global_load_async_to_lds_b32": r"v\d+, v\d+, s\[\d+:\d+\]",
+        "image_load": r"v\d+, v\d+, s\[\d+:\d+\] dmask:0x1 dim:SQ_RSRC_IMG_1D",
+        "image_gather4": (
+            r"v\[\d+:\d+\], \[v\d+, v\d+\], s\[\d+:\d+\], s\[\d+:\d+\] dmask:0x1 dim:SQ_RSRC_IMG_2D"
+        ),
+    }.get(opcode, r"v\d+, v\d+, s\[\d+:\d+\], s\d+ offen")
+    instr = re.fullmatch(
+        rf"{opcode} {operands}( th:TH_ATOMIC_RETURN)? cfs:CFS_(32|64|128)B", accesses[0],
+    )
+    require(instr, "unexpected CFS intrinsic modifiers")
+    hint = int(opcode == "buffer_atomic_add_u32")
+    return "cfs_policy", field, 0, hint, cfs_bits(instr[2]) | int(bool(instr[1]))
+
+
 def global_cfs(ir, ops):
     # Associate the IR metadata with the memory operation itself, even
     # when legalization inserts a wait or invalidation immediately after it.
@@ -4477,7 +4550,7 @@ def global_cfs(ir, ops):
         ops[i],
     )
     require(policy and ops[i + 1 : i + 1 + len(waits)] == waits, "unexpected CFS policy or waits")
-    actual = {"32": 384, "64": 256, "128": 128}[policy[3]]
+    actual = cfs_bits(policy[3])
     actual |= {"SYS": 24, "DEV": 16}[policy[2]] | int(bool(policy[1]))
     return "cfs_policy", field, scope, hint, actual
 
@@ -8530,13 +8603,18 @@ def cases(before, after, output=None):
                 elif (
                     kind == "added"
                     and ir[0].startswith("define amdgpu_kernel ")
-                    and "!amdgpu.cfs " in body
+                    and ("!amdgpu.cfs " in body or any(" cfs:" in x for x in b))
                     and re.fullmatch(
-                        r"; RUN: llc -mtriple=amdgpu13\.10(?: -verify-machineinstrs)? < %s",
+                        r"; RUN: llc (?:-global-isel=[01] )?-mtriple=amdgpu13\.10(?: -verify-machineinstrs)? < %s",
                         runs[line][0].strip(),
                     )
                 ):
-                    kind = "cfs_pair" if body.count("!amdgpu.cfs ") == 2 else "global_cfs"
+                    if body.count("!amdgpu.cfs ") == 2:
+                        kind = "cfs_pair"
+                    elif " @llvm.amdgcn." in body:
+                        kind = "cfs_intrinsic"
+                    else:
+                        kind = "global_cfs"
                     contiguous_checks(body, new, fn, atomic=True)
                     ops = checks(body, new, full=True)
                     if output:
@@ -8545,7 +8623,9 @@ def cases(before, after, output=None):
                             function_output(output(line)[-1], fn, target, full=True) == ops,
                             "emitted CFS kernel disagrees with checks",
                         )
-                    if kind == "cfs_pair":
+                    if kind == "cfs_intrinsic":
+                        result = ir, ops, "intrinsic cache policy", cfs_intrinsic(ir, ops)
+                    elif kind == "cfs_pair":
                         result = ir, ops, "load and store fill sizes", cfs_pair(ir, ops)
                     else:
                         result = ir, ops, "global cache policy", global_cfs(ir, ops)
@@ -12227,6 +12307,10 @@ def render_comment(template, base, head, totals, revision):
         "loop_align": (
             "GFX950 loop alignment",
             "We checked the padding policy for an eight-byte loop header at every word offset, assuming standard .p2align semantics. This excludes final object layout and loop arithmetic.",
+        ),
+        "cfs_intrinsic": (
+            "intrinsic cache policy",
+            "We checked GFX1310 intrinsic fill sizes and atomic return hints. This excludes addresses, values, waits and memory ordering.",
         ),
         "cfs_pair": (
             "load and store fill sizes",

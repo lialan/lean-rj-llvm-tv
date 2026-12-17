@@ -3223,6 +3223,55 @@ entry:
             (row,) = verifier.cases(old, new, lambda line: [checked_assembly(asm)] * 2)
             self.assertIsNone(row[3])
 
+    def test_cfs_intrinsic(self):
+        text = """; RUN: llc -global-isel=0 -mtriple=amdgpu13.10 < %s | FileCheck %s
+; RUN: llc -global-isel=1 -mtriple=amdgpu13.10 < %s | FileCheck %s
+define amdgpu_kernel void @f(ptr addrspace(1) %out, <4 x i32> %src, i32 %off, i32 %soff) {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: buffer_atomic_add_u32 v1, v2, s[8:11], s3 offen th:TH_ATOMIC_RETURN cfs:CFS_128B
+; CHECK-NEXT: s_wait_loadcnt 0x0
+; CHECK-NEXT: global_store_b32 v0, v1, s[0:1]
+; CHECK-NEXT: s_endpgm
+  %v = call i32 @llvm.amdgcn.raw.buffer.atomic.add.i32(i32 1, <4 x i32> %src, i32 %off, i32 %soff, i32 128)
+  store i32 %v, ptr addrspace(1) %out
+  ret void
+}"""
+        asm = checked_assembly(text, "amdgpu13.10-unknown-unknown-unknown-gfx1310")
+        good, bad = verifier.cases("", text, lambda line: [asm if line == 1 else asm.replace("128B", "32B")])
+        self.assertEqual(good[2], "cfs_intrinsic")
+        self.assertIsNone(bad[3])
+        self.check_proofs(
+            [good[3][-1]],
+            [
+                next(verifier.cases("", text.replace("i32 128)", "i32 256)")))[3][-1],
+                next(verifier.cases("", text.replace(" th:TH_ATOMIC_RETURN", "")))[3][-1],
+            ],
+        )
+        for invalid in (
+            text.replace("i32 128)", "i32 129)"),
+            text.replace("buffer_atomic_add_u32", "buffer_load_b32"),
+            text.replace("offen", "offen scope:SCOPE_SYS"),
+            text.replace(" cfs:CFS_128B", "").replace("s[0:1]", "s[0:1] cfs:CFS_128B"),
+        ):
+            self.assertTrue(all(row[3] is None for row in verifier.cases("", invalid)))
+
+    def test_cfs_async_load(self):
+        call = (
+            "call void @llvm.amdgcn.global.load.async.to.lds.b32("
+            "ptr addrspace(1) %p, ptr addrspace(3) @lds, i32 0, i32 384)"
+        )
+        ops = ["global_load_async_to_lds_b32 v0, v0, s[0:1] cfs:CFS_32B", "s_endpgm"]
+
+        def policy(inst):
+            return verifier.cfs_intrinsic(["define", inst, "ret void", "}"], ops)
+
+        self.assertEqual(policy(call), ("cfs_policy", 3, 0, 0, 384))
+        metadata = ", !amdgpu.cfs !{i32 3}"
+        self.assertEqual(policy(call.replace("384", "0") + metadata), policy(call))
+        with self.assertRaisesRegex(ValueError, "policy"):
+            policy(call + metadata)
+
     def test_cfs_pair(self):
         text = """; RUN: llc -mtriple=amdgpu13.10 -verify-machineinstrs < %s | FileCheck %s
 define amdgpu_kernel void @f(ptr addrspace(7) %in, ptr addrspace(7) %out) {
