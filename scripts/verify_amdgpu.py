@@ -3333,6 +3333,15 @@ def scheduled_kernel(a, b, xcnt):
     return a, b, "load and store inputs", xcnt_proof(("scheduled", src, dst), before, after)
 
 
+def vector_result(line, width):
+    dst = register_words(line.split()[1].rstrip(","))
+    require(
+        len(dst) == width and all(r.startswith("v") and int(r[1:]) < 256 for r in dst),
+        "invalid vector load result",
+    )
+    return [int(r[1:]) for r in dst]
+
+
 def check_pending_vgprs(line, pending):
     # Check both halves of dual instructions and partial writes. The
     # current load can use its own destination as an address operand.
@@ -3416,10 +3425,13 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
         check_pending_vgprs(line, pending_vector)
         if line in ("s_wait_loadcnt 0x0", "s_wait_loadcnt_dscnt 0x0"):
             pending_vector.clear()
-        elif op.startswith("buffer_atomic_") and op.endswith(("_f32", "_f64")):
-            # The accepted floating-point forms all return the old value.
-            dst = register_words(line.split()[1].rstrip(","))
-            pending_vector.update(int(r[1:]) for r in dst)
+        elif op.startswith(("buffer_atomic_", "global_atomic_")) and re.search(
+            r"\bth:TH_ATOMIC_(?:NT_)?RETURN\b", line
+        ):
+            # CMPSWAP takes a pair but returns the old value in its low word.
+            swap = op == "buffer_atomic_cmpswap_b32"
+            dst = vector_result(line, 2 if swap or op.endswith("64") else 1)
+            pending_vector.update(dst[:1] if swap else dst)
         if setup:
             # Before the first EXEC write only broadcasts can set v1:v3.
             # Capture each source at issue, including both halves of VOPD.
@@ -4336,12 +4348,7 @@ def scalar_trace(ops, *, shader=False):
         if line in ("s_wait_loadcnt 0x0", "s_wait_loadcnt_dscnt 0x0"):
             pending_vector.clear()
         elif op.startswith("global_load_"):
-            dst = [int(r[1:]) for r in register_words(line.split()[1].rstrip(","))]
-            require(
-                len(dst) == (2 if op == "global_load_b64" else 1) and max(dst) < 256,
-                "invalid vector load",
-            )
-            pending_vector.update(dst)
+            pending_vector.update(vector_result(line, 2 if op == "global_load_b64" else 1))
         # XCNT protects address inputs from immediate scalar definitions.
         # Load writeback is asynchronous and is not an immediate definition.
         if load or op == "s_buffer_load_b64":

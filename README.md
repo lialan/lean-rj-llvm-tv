@@ -469,8 +469,8 @@ The `kind` column identifies the property proved. Each check has a limited scope
   path, including saved EXEC masks and one visit to a compare-exchange loop.
   It also tracks GFX1250 FP64 buffer atomic descriptor and offset words
   until XCNT or load completion, and compares the result store address.
-  Floating-point buffer atomic return words are protected from reads and
-  overwrites until LOADCNT(0).
+  Buffer atomic return words are protected from reads and overwrites until
+  LOADCNT(0), including the low word of a compare-exchange pair.
   It follows copies, lane reads and kernarg loads from the original s[4:5].
   A Lean lemma allows an arbitrary high addend when only the low MAD result
   is stored and the high result and carry are discarded. The check assumes
@@ -479,7 +479,8 @@ The `kind` column identifies the property proved. Each check has a limited scope
 * `cfs_flow` checks the GFX13 buffer, image and global atomic cache fill
   sizes against the intrinsic cache policy or `!amdgpu.cfs` metadata.
   It compares scalar operands under the same fallthrough assumptions as
-  `atomic_flow`. This excludes cache behavior and memory ordering.
+  `atomic_flow` and protects global atomic returns until LOADCNT(0).
+  This excludes cache behavior and memory ordering.
 * `bf16_insert` compares GFX1250 scalar inputs, half selections and
   dynamic insertion masks. It checks for overwrites of pending kernarg
   and global load addresses. It assumes invariant kernargs and shared

@@ -2553,10 +2553,19 @@ define amdgpu_kernel void @f() {{
             [compare(wait="km")[-1], compare(use=6)[-1], compare(store="s[2:3]")[-1]],
         )
 
-    def test_float_atomic_readiness(self):
+    def test_atomic_return_readiness(self):
         wide = "buffer_atomic_add_f64 v[0:1], v2, s[0:3], s6 offen th:TH_ATOMIC_NT_RETURN"
         narrow = "buffer_atomic_min_num_f32 v0, v1, s[0:3], s8 offen th:TH_ATOMIC_NT_RETURN"
+        swap = "buffer_atomic_cmpswap_b32 v[2:3], off, s[8:11], null th:TH_ATOMIC_RETURN"
+        add = "global_atomic_add_u32 v2, v1, v3, s[2:3] th:TH_ATOMIC_RETURN cfs:CFS_64B"
+        sub = "buffer_atomic_sub_u64 v[6:7], off, s[8:11], null th:TH_ATOMIC_RETURN"
+        verifier.kernel_trace([swap, "v_mov_b32_e32 v3, 0", "s_endpgm"], {})
+        with self.assertRaisesRegex(ValueError, "invalid vector load"):
+            verifier.kernel_trace([sub.replace("v[6:7]", "v6"), "s_endpgm"], {})
         for atomic, use in (
+            (swap, "v_cmp_eq_u32_e32 vcc, v2, v1"),
+            (add, "v_mov_b32_e32 v2, 0"),
+            (sub, "v_readlane_b32 s0, v7, 31"),
             (wide, "global_store_b64 v3, v[0:1], s[4:5]"),
             (wide, "v_mov_b32_e32 v1, 0"),
             (narrow, "ds_store_b32 v2, v0"),
