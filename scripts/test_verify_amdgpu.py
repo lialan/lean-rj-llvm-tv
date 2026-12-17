@@ -1301,6 +1301,59 @@ body: |
         with self.assertRaisesRegex(ValueError, "scalar rename"):
             verifier.scalar_rename(before, changed)
 
+    def test_atomic_flow(self):
+        def kernel(mask, restore, lane, arg):
+            return f"""; RUN: llc -mtriple=amdgpu13.10 -amdgpu-atomic-optimizer-strategy=DPP < %s | FileCheck %s
+define amdgpu_kernel void @f() {{
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_load_b128 s[0:3], s[4:5], 0x24 nv
+; CHECK-NEXT: v_readlane_b32 s6, v1, {lane}
+; CHECK-NEXT: s_mov_b32 s{mask}, exec_lo
+; CHECK-NEXT: v_cmpx_eq_u32_e32 0, v0
+; CHECK-NEXT: s_cbranch_execz .LBB0_2
+; CHECK-NEXT: ; %bb.1:
+; CHECK-NEXT: v_mov_b32_e32 v0, s{arg}
+; CHECK-NEXT: s_wait_kmcnt 0x0
+; CHECK-NEXT: buffer_atomic_add_u32 v0, off, s[0:3], null th:TH_ATOMIC_RETURN
+; CHECK-NEXT: .LBB0_2:
+; CHECK-NEXT: s_or_b32 exec_lo, exec_lo, s{restore}
+; CHECK-NEXT: s_endpgm
+  ret void
+}}"""
+
+        def compare(mask=8, restore=8, lane=31, arg=6):
+            (row,) = verifier.cases(
+                kernel(7, 7, 31, 6), kernel(mask, restore, lane, arg)
+            )
+            self.assertEqual(row[2], "atomic_flow")
+            return row[3][-1]
+
+        self.check_proofs(
+            [compare()],
+            [compare(restore=7), compare(lane=15), compare(arg=8)],
+        )
+        with self.assertRaisesRegex(ValueError, "pending scalar load"):
+            verifier.kernel_dataflow(
+                ["s_load_b64 s[0:1], s[4:5], 0x24 nv", "s_mov_b32 s2, s1", "s_endpgm"],
+                [],
+            )
+
+    def test_atomic_mad_low_word(self):
+        def trace(hi, store):
+            return [
+                f"s_mov_b32 s5, {hi}",
+                "v_mad_co_u64_u32 v[0:1], null, s0, v0, s[4:5]",
+                "v_mov_b32_e32 v1, 0" if store == "v0" else "v_mov_b32_e32 v0, 0",
+                f"global_store_b32 v1, {store}, s[2:3]",
+                "s_endpgm",
+            ]
+
+        def compare(store):
+            return verifier.kernel_dataflow(trace(0, store), trace(-1, store))[-1]
+
+        self.check_proofs([compare("v0")], [compare("v1")])
+
     def test_constant_load_rename(self):
         def kernel(first, src):
             return f"""; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s

@@ -398,6 +398,13 @@ The `kind` column identifies the property proved. Each check has a limited scope
   for the image tuple, excluding a separately stored status word whose store
   operands are checked instead. It assumes shared image and packing results
   for equal inputs and excludes helper lanes, memory timing and the ABI.
+* `atomic_flow` checks GFX13 kernel scalar inputs along the fallthrough
+  path, including saved EXEC masks and one visit to a compare-exchange loop.
+  It follows copies, lane reads and kernarg loads from the original s[4:5].
+  A Lean lemma allows an arbitrary high addend when only the low MAD result
+  is stored and the high result and carry are discarded. The check assumes
+  invariant kernargs and shared results for matched operations. It excludes
+  other paths, subsequent iterations, atomic semantics and memory timing.
 * `sgpr_rename` checks the scalar words read by matched GFX13 permlane kernels
   and GFX1250 kernels with constant vector loads (up to 512 bits per load)
   or sums of absolute differences. The latter include explicit carry masks

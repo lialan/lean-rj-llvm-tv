@@ -16,6 +16,7 @@ ROOT = "llvm/test/CodeGen/AMDGPU/"
 MODEL = "a40ec2eb98d63343abb9b0f87eddc4f7e7619e4a"
 REG = r"(?:s|v|ttmp)[0-9]+"
 IMPORTS = """import RjArith.Int.Mul
+import RjArith.Int.Mad64
 import RjArith.Int.MinMax
 import RjArith.Float.Narrow
 import RjArith.Float.Round
@@ -44,6 +45,16 @@ private def wordOrigins (steps : List (List Nat × List (Nat × Nat))) : List Na
     let next := copies.foldl (fun f (dst, src) r => if r = dst then regs src else f r) regs
     (next, reads.map regs ++ seen)
   (steps.foldl step (id, [])).2
+
+private theorem madLow (a b lo hi other : BitVec 32) :
+    (mad64Lane false false a b (hi ++ lo)).1.setWidth 32 =
+    (mad64Lane false false a b (other ++ lo)).1.setWidth 32 := by
+  simp [mad64Lane, BitVec.setWidth_add]
+  apply BitVec.eq_of_getLsbD_eq
+  intro i
+  simp only [BitVec.getLsbD_setWidth]
+  rw [BitVec.getLsbD_append, BitVec.getLsbD_append]
+  by_cases h : i < 32 <;> simp [h]
 
 private theorem bfeI64LowBit (lo hi other : BitVec 32) :
     bfeI (hi ++ lo) 0x10000 = bfeI (other ++ lo) 0x10000 := by
@@ -2185,7 +2196,7 @@ def lds_addresses(lines):
     return tuple(f"(v0 + {base}) + {extra}" for base, extra in sorted(reads, key=sum))
 
 
-def contiguous_checks(block, prefixes, fn, end="s_endpgm", *, loop=False):
+def contiguous_checks(block, prefixes, fn, end="s_endpgm", *, loop=False, atomic=False):
     directives = [
         (m[2] or "", m[3])
         for line in block.splitlines()
@@ -2202,6 +2213,12 @@ def contiguous_checks(block, prefixes, fn, end="s_endpgm", *, loop=False):
             and v
             and (
                 not v.startswith(";")
+                or atomic
+                and re.fullmatch(
+                    r"; (?:%bb\.1:|%bb\.2: ; %atomicrmw\.end|=>This Inner Loop Header: Depth=1"
+                    r"|implicit-def: \$vgpr\d+(?:_vgpr\d+)?)",
+                    v,
+                )
                 or loop
                 and v in ("; =>This Inner Loop Header: Depth=1", "; %bb.2: ; %bb2")
             )
@@ -2433,6 +2450,139 @@ def buffer_loop_inputs(ops):
     require(mask not in pending, "pending buffer address")
     inputs.extend([read("v0"), read(mask), f"(v100 &&& ~~~({vcc} ||| {read(mask)}))"])
     return shape, tuple(inputs)
+
+
+def kernel_trace(ops, slots):
+    # Compare the fallthrough path, including one visit to any retry loop.
+    # Preserve the order of vector operations, EXEC updates and memory effects.
+    # Only copies, fixed lane reads and invariant kernarg loads can move.
+    shape, steps, loads = [], [], []
+    written, pending = set(), set()
+
+    def fresh(key, count):
+        return [slots.setdefault((key, j), 256 + len(slots)) for j in range(count)]
+
+    def step(reads, dst=(), src=()):
+        require(len(dst) == len(src), "wrong scalar destination width")
+        require(pending.isdisjoint((*reads, *dst, *src)), "pending scalar load")
+        written.update(dst)
+        if reads or dst:
+            steps.append((tuple(reads), tuple(zip(dst, src))))
+
+    require(ops[-1:] == ["s_endpgm"], "missing kernel exit")
+    # Two adjacent broadcasts under the same EXEC commute at distinct VGPRs.
+    ops = list(ops)
+    for i in range(len(ops) - 1):
+        x, y = [re.fullmatch(r"v_mov_b32_e32 (v\d+), s\d+", s) for s in ops[i : i + 2]]
+        if x and y and x[1] > y[1]:
+            ops[i], ops[i + 1] = ops[i + 1], ops[i]
+
+    for i, line in enumerate(ops[:-1]):
+        op = line.split()[0]
+        regs = []
+        groups = []
+
+        def record(m):
+            group = [int(r[1:]) for r in register_words(m[0])]
+            groups.append(group)
+            regs.extend(group)
+            return f"s<{len(group)}>"
+
+        require(not re.search(r"[<>{]|\[\[", line), "unresolved kernel operand")
+        form = re.sub(r"\bs(?:\d+\b|\[\d+:\d+\])", record, line)
+        require(all(r < 106 for r in regs), "special scalar register")
+        if re.fullmatch(r"s_clause 0x[12]", line):
+            continue
+        if line == "s_wait_kmcnt 0x0":
+            pending.clear()
+            continue
+        if m := re.fullmatch(
+            r"s_load_b(32|64|128) s<(\d+)>, s<2>, (0x[\da-f]+) nv", form
+        ):
+            require(
+                groups[1] == [4, 5]
+                and written.isdisjoint(groups[1])
+                and int(m[1]) == 32 * int(m[2]),
+                "changed kernarg address or width",
+            )
+            loads.append(form)
+            step([], groups[0], fresh(form, len(groups[0])))
+            pending.update(groups[0])
+            continue
+        if m := re.fullmatch(r"s_mov_b(32|64) s<(\d+)>, (s<\2>|0|-1|0x31016000)", form):
+            require(int(m[1]) == 32 * int(m[2]), "wrong move width")
+            src = groups[1] if len(groups) == 2 else fresh(m[3], len(regs))
+            step([], groups[0], src)
+            continue
+        if m := re.fullmatch(r"v_readlane_b32 s<1>, (v\d+), (15|31|47|63)", form):
+            # Cross only lane writes and DPP moves to other VGPRs.
+            epoch = len(shape)
+            while epoch:
+                move = re.match(
+                    r"v_(?:writelane_b32|mov_b32_dpp) (v\d+),", shape[epoch - 1]
+                )
+                if not move or move[1] == m[1]:
+                    break
+                epoch -= 1
+            step([], regs, fresh((epoch, form), 1))
+            continue
+
+        # Keep reads of saved masks explicit. Equal prior mask inputs and
+        # identical EXEC operations supply the same saved words on both sides.
+        count = 0
+        if re.fullmatch(
+            r"s_(?:mov|or_saveexec|and_saveexec)_b32 s<1>, (?:exec_lo|-1|vcc_lo)"
+            r"|s_(?:mov|or_saveexec|and_saveexec)_b64 s<2>, (?:exec|-1|vcc)",
+            form,
+        ):
+            count = len(regs)
+        elif re.fullmatch(
+            r"s_(?:bcnt1_i32_b(?:32|64)|mul_i32|mul_hi_u32|add_co_u32|and_b32|lshl_b32|not_b32) s<1>, .+"
+            r"|s_(?:and|or)_b64 s<2>, .+|s_or_b32 s<1>, .+"
+            r"|s_load_b32 s<1>, s<2>, 0x0|v_readfirstlane_b32 s<1>, v\d+",
+            form,
+        ):
+            count = len(groups[0])
+        elif re.fullmatch(
+            r"v_mad_co_u64_u32 v\[0:1\], null, s<1>, v0, s<2>", form
+        ) and ops[i + 1 :] == [
+            "v_mov_b32_e32 v1, 0",
+            "global_store_b32 v1, v0, s[2:3]",
+            "s_endpgm",
+        ]:
+            # madLow proves the discarded high word cannot affect the store.
+            regs.pop()
+        else:
+            require(
+                re.fullmatch(
+                    r"s_(?:mov|or|and_not1)_b(?:32 exec_lo|64 exec), .+"
+                    r"|s_cbranch_exec(?:n)?z \.LBB\d+_\d+|\.LBB\d+_\d+:"
+                    r"|s_wait_(?:load|store|ds)cnt 0x0|global_(?:wb|inv) scope:SCOPE_(?:DEV|SE)"
+                    r"|(?:buffer_atomic_(?:add_u(?:32|64)|sub_u(?:32|64)|cmpswap_b32)"
+                    r"|ds_(?:add|sub|and|or|xor|min|max)_rtn_[biu](?:32|64)"
+                    r"|(?:buffer|global)_store_b(?:8|16|32|64)) v.+"
+                    r"|v_(?:add|sub)_co(?:_ci)?_u32(?:_e64(?:_dpp)?)? v\d+, (?:vcc(?:_lo)?|null), .+"
+                    r"|v_mad_co_u64_u32 v\[\d+:\d+\], null, .+"
+                    r"|v_(?:add_nc|sub_nc|add_f16|mul|mov|dual|mbcnt|and|or|xor|bfrev|cndmask|cvt|lshlrev"
+                    r"|lshrrev|mad_u32|permlanex16|pk|writelane)_\w+ v.+"
+                    r"|v_cmp_\w+ vcc(?:_lo)?, .+|v_cmpx_eq_u32_e32 0, v\d+",
+                    form,
+                ),
+                "unsupported kernel instruction " + op,
+            )
+        shape.append(form)
+        step(regs[count:], regs[:count], fresh(len(shape), count))
+        if op.startswith("s_load_"):
+            pending.update(regs[:count])
+    return (shape, sorted(loads)), tuple(steps)
+
+
+def kernel_dataflow(a, b):
+    slots = {}
+    left, src = kernel_trace(a, slots)
+    right, dst = kernel_trace(b, slots)
+    require(left == right, "different kernel operations")
+    return a, b, "fallthrough scalar inputs", ("trace", src, dst)
 
 
 def scalar_trace(ops):
@@ -4952,6 +5102,17 @@ def cases(before, after, output=None):
                     result = dag_mulhi(ir, body, new)
                 elif (
                     kind == "changed"
+                    and ir[0].startswith("define amdgpu_kernel ")
+                    and "-mtriple=amdgpu13.10 " in runs[line][0]
+                    and "-amdgpu-atomic-optimizer-strategy=" in runs[line][0]
+                    and any(x.startswith(("buffer_atomic_", "ds_")) for x in b)
+                ):
+                    kind = "atomic_flow"
+                    contiguous_checks(old[fn], base, fn, atomic=True)
+                    contiguous_checks(body, new, fn, atomic=True)
+                    result = kernel_dataflow(a, b)
+                elif (
+                    kind == "changed"
                     and "@llvm.amdgcn.av.load.b128." in body
                     and re.search(r"-mtriple=amdgpu(?:12\.50|13\.10) ", runs[line][0])
                     and any(x.startswith("v_readfirstlane_b32 ") for x in b)
@@ -6947,6 +7108,10 @@ def render_comment(template, base, head, totals, revision):
         "image_rename": (
             "indexed image register moves",
             "We checked image inputs, TFE initialization, returned words and status stores for initially active lanes given shared packing and image results. This excludes helper lanes and memory timing.",
+        ),
+        "atomic_flow": (
+            "atomic kernel scalar inputs",
+            "We compared scalar operands including saved EXEC masks on the fallthrough path with a single loop visit. This assumes shared results and invariant kernargs and excludes atomic semantics, other paths and timing.",
         ),
         "sgpr_rename": (
             "scalar register renames",
