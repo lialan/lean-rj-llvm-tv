@@ -2403,6 +2403,44 @@ body: |
         with self.assertRaisesRegex(ValueError, "undefined"):
             verifier.mir_operations(["$vgpr0 = COPY [[UNBOUND]](i32)"])
 
+    def test_mir_field_mask64(self):
+        src = [
+            "%0:_(i64) = COPY $vgpr0_vgpr1",
+            "%1:_(i32) = G_CONSTANT i32 0",
+            "%2:_(i32) = G_CONSTANT i32 8",
+            "%3:_(i64) = G_UBFX %0, %1(i32), %2",
+            "$vgpr0_vgpr1 = COPY %3(s64)",
+        ]
+        dst = [
+            src[0],
+            "%1:_(s64) = G_CONSTANT i64 255",
+            "%3:_(s64) = G_AND %0, %1",
+            src[-1],
+        ]
+        pair = verifier.mir_field(src, dst)
+        self.assertEqual(pair[2], "(v0 &&& 255#64)")
+        for wrong in ("i32 255", "i64 18446744073709551616"):
+            with self.assertRaises(ValueError):
+                verifier.mir_field(
+                    src, [dst[0], f"%1:_(i64) = G_CONSTANT {wrong}", *dst[2:]]
+                )
+        for i in (1, 2):
+            bad = src.copy()
+            bad[i] = bad[i].replace("i32", "i64")
+            with self.assertRaisesRegex(ValueError, "count width"):
+                verifier.mir_field(bad, dst)
+        with self.assertRaisesRegex(ValueError, "bad field mask"):
+            verifier.mir_field(
+                src, [dst[0], src[2], dst[2].replace("%1", "%2"), dst[-1]]
+            )
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(verifier, "prepare_model", return_value=ROOT),
+        ):
+            self.assertEqual(
+                verifier.verify(Path(tmp), {pair: "case1"}), {"case1": "PROVED"}
+            )
+
     def test_mir_field_output(self):
         runs = "".join(
             f"# RUN: llc -mtriple=amdgpu{gpu}-amd-amdhsa -run-pass=amdgpu-postlegalizer-combiner %s -o - | FileCheck --check-prefix=GCN %s\n"

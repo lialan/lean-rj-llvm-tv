@@ -9916,7 +9916,7 @@ def check_generic_body(doc, entry, dst):
 def mir_field(src, dst, *, diagnose=False):
     # Generic BFX has a nonempty in-bounds field, with no modulo reduction.
     ret = re.fullmatch(
-        r"(\$[vs]gpr\d+(?:_[vs]gpr\d+)?) = COPY (%\d+)\(i(32|64)\)", src[-1]
+        r"(\$[vs]gpr\d+(?:_[vs]gpr\d+)?) = COPY (%\d+)\([is](32|64)\)", src[-1]
     )
     require(ret, "missing field result")
     reg, bits = ret[1], int(ret[3])
@@ -9924,19 +9924,21 @@ def mir_field(src, dst, *, diagnose=False):
 
     def output(ops):
         dynamic_width = None
-        end = re.fullmatch(re.escape(reg) + rf" = COPY (%\d+)\(i{bits}\)", ops[-1])
+        end = re.fullmatch(re.escape(reg) + rf" = COPY (%\d+)\([is]{bits}\)", ops[-1])
         require(end, "changed field destination")
         regs = {}
+        constant_bits = {}
         for op in ops[:-1]:
-            m = re.fullmatch(r"(%\d+):_\(i(32|64)\) = (.+)", op)
+            m = re.fullmatch(r"(%\d+):_\([is](32|64)\) = (.+)", op)
             require(m and m[1] not in regs, "invalid field definition")
             inst = m[3]
-            c = re.fullmatch(r"G_CONSTANT i32 (-?\d+)", inst)
+            c = re.fullmatch(r"G_CONSTANT i(32|64) (-?\d+)", inst)
             mask = re.fullmatch(r"G_AND (%\d+), (%\d+)", inst)
             field = re.fullmatch(r"G_([SU])BFX (%\d+), (%\d+)\(i32\), (%\d+)", inst)
             if c:
-                require(m[2] == "32", "wrong constant width")
-                regs[m[1]] = int(c[1])
+                require(m[2] == c[1], "wrong constant width")
+                constant_bits[m[1]] = int(c[1])
+                regs[m[1]] = int(c[2])
                 continue
             require(int(m[2]) == bits, "wrong field width")
             if inst == "COPY " + reg:
@@ -9955,6 +9957,11 @@ def mir_field(src, dst, *, diagnose=False):
                 if field:
                     n = rest[0]
                     require(isinstance(n, int), "dynamic field width")
+                    require(
+                        constant_bits[field[4]] == 32
+                        and (k == "v1" or constant_bits[field[3]] == 32),
+                        "wrong field count width",
+                    )
                     if k == "v1":
                         require(
                             dynamic_width is None and 0 < n <= bits,
@@ -9980,8 +9987,11 @@ def mir_field(src, dst, *, diagnose=False):
                     ext = "signExtend" if field[1] == "S" else "setWidth"
                     value = f"((({x} >>> {k}).setWidth {n}).{ext} {bits})"
                 else:
-                    require(bits == 32 and 0 <= k < 2**32, "bad field mask")
-                    value = f"({x} &&& {k}#32)"
+                    require(
+                        constant_bits[mask[2]] == bits and 0 <= k < 2**bits,
+                        "bad field mask",
+                    )
+                    value = f"({x} &&& {k}#{bits})"
             else:
                 raise ValueError(
                     "dynamic field operand"
