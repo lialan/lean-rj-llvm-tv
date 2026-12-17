@@ -4543,27 +4543,30 @@ def image_trace(ops):
     inputs = tuple(reg(r) for group in groups for r in group)
     if img[5] != "s0":
         inputs += (reg(img[5]),)
-    if " tfe" in img[6]:
-        inputs += dst
+    tfe = " tfe" in img[6]
     shape.append(
         (img[1], len(dst), tuple(map(len, groups)), img[4], img[5] == "s0", img[6])
     )
-    steps.append((inputs, tuple((r, 256 + len(shape) + j) for j, r in enumerate(dst))))
+    results = tuple(range(256 + len(shape), 256 + len(shape) + width))
+    # wordOrigins puts the last observations first. Check the returned
+    # words, optional status store and the pre-issue TFE initialization.
     store = re.fullmatch(r"global_store_b32 (v\d+), (v\d+), s\[0:1\]", after[-1])
+    steps.append(((dst if tfe else ()) + inputs, tuple(zip(dst, results))))
     moves(after[1:-1] if store else after[1:])
+    outputs = tuple(range(width))
     if store:
-        require(" tfe" in img[6], "unexpected status store")
+        require(tfe, "unexpected status store")
         shape.append("store")
-        steps.append(((reg(store[1]), reg(store[2])), ()))
-    steps.append((tuple(range(len(dst) - bool(store))), ()))
-    return shape, tuple(steps)
+        outputs = (*outputs[:-1], reg(store[2]), reg(store[1]))
+    steps.append((outputs, ()))
+    return shape, tuple(steps), (results, len(outputs), width if tfe else 0)
 
 
 def image_rename(a, b):
-    left, src = image_trace(a)
-    right, dst = image_trace(b)
-    require(left == right, "different image operations or masks")
-    return a, b, "image operands and result words", ("trace", src, dst)
+    left, src, expected = image_trace(a)
+    right, dst, other = image_trace(b)
+    require(left == right and expected == other, "different image operations or masks")
+    return a, b, "image operands and result words", ("image_trace", src, dst, expected)
 
 
 def compare_slices(a, b):
@@ -5568,13 +5571,23 @@ theorem {name} (s4 s5 v0 : BitVec 32)
   rfl
 #print axioms {name}
 """
-    if pair[0] == "trace":
+    if pair[0] in ("trace", "image_trace"):
 
         def steps(trace):
             return ",\n       ".join(
                 f"({list(reads)}, {list(copies)})" for reads, copies in trace
             )
 
+        if pair[0] == "image_trace":
+            results, outputs, zeros = pair[3]
+            return f"""
+theorem {name} :
+    let src := wordOrigins [{steps(pair[1])}]
+    let dst := wordOrigins [{steps(pair[2])}]
+    src = dst ∧ src.take {len(results)} = {list(results)} ∧
+    (src.drop {outputs}).take {zeros} = List.replicate {zeros} 256 := by decide +kernel
+#print axioms {name}
+"""
         return f"""
 theorem {name} (initial : Nat → BitVec 32) :
     {capture}(wordOrigins [{steps(pair[1])}]).map initial =

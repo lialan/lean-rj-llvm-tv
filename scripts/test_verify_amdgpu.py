@@ -2346,6 +2346,16 @@ body: |
             with self.assertRaises(ValueError):
                 rename(before, [x.replace(old, new) for x in after])
 
+        # Agreement alone cannot rule out a shared routing error.
+        wrong_status = tfe[:-1] + [tfe[-1].replace("v3", "v2")]
+        stale_status = tfe[:1] + tfe[2:]
+        wrong_return = after[:-1] + [after[-1].replace("v3, v4", "v3, v2")]
+        forwarded = tfe[:-1] + ["v_mov_b32_e32 v5, v3", tfe[-1].replace("v3", "v5")]
+        self.check_proofs(
+            [rename(tfe, forwarded)],
+            [rename(ops, ops) for ops in (wrong_status, stale_status, wrong_return)],
+        )
+
     def test_av_load(self):
         def program(start, late):
             wait = "s_wait_xcnt 0x0"

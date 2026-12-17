@@ -479,12 +479,13 @@ The `kind` column identifies the property proved. Each check has a limited scope
 * `image_rename` compares single-block GFX13 indexed image sequences for
   an initially active lane. It checks the WQM save and restore when present,
   reads dual moves in parallel, compares coordinate and index inputs, and
-  includes old destination words for TFE. It derives the tuple width from
-  the component mask, counting four values for gather and MSAA, packing
-  D16 pairs before adding the TFE word. It checks the leading output VGPRs
-  for the image tuple, excluding a separately stored status word whose store
-  operands are checked instead. It assumes shared image and packing results
-  for equal inputs and excludes helper lanes, memory timing and the ABI.
+  requires zero initialization of every TFE destination. It derives the
+  tuple width from the component mask, counting four values for gather
+  and MSAA, packing D16 pairs before adding the TFE word. Lean checks
+  that each leading output VGPR receives the corresponding image result.
+  A separate status store must use the final TFE word and the same address
+  in both versions. It assumes shared image and packing results for equal
+  inputs and excludes helper lanes, memory timing and the ABI.
 * `atomic_flow` checks GFX13 kernel scalar inputs along the fallthrough
   path, including saved EXEC masks and one visit to a compare-exchange loop.
   It also tracks GFX1250 FP64 buffer atomic descriptor and offset words
