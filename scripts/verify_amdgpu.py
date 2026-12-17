@@ -2452,12 +2452,29 @@ def buffer_loop_inputs(ops):
     return shape, tuple(inputs)
 
 
+def order_minima(ops):
+    # Adjacent unsigned minima can swap when neither writes a register
+    # accessed by the other and the final SCC is dead.
+    if any(op.startswith("s_cselect_") for op in ops):
+        return
+    pattern = re.compile(r"s_min_u32 (s\d+), (s\d+), (s\d+)")
+    for i in range(1, len(ops)):
+        while i:
+            a, b = [pattern.fullmatch(x) for x in ops[i - 1 : i + 1]]
+            if not a or not b or int(a[2][1:]) <= int(b[2][1:]):
+                break
+            if a[1] in b.groups() or b[1] in a.groups():
+                break
+            ops[i - 1], ops[i] = ops[i], ops[i - 1]
+            i -= 1
+
+
 def kernel_trace(ops, slots):
     # Compare the fallthrough path, including one visit to any retry loop.
     # Preserve the order of vector operations, EXEC updates and memory effects.
     # Only copies, fixed lane reads and invariant kernarg loads can move.
     shape, steps, loads = [], [], []
-    written, pending = set(), set()
+    written, pending, addresses = set(), set(), set()
 
     def fresh(key, count):
         return [slots.setdefault((key, j), 256 + len(slots)) for j in range(count)]
@@ -2465,6 +2482,7 @@ def kernel_trace(ops, slots):
     def step(reads, dst=(), src=()):
         require(len(dst) == len(src), "wrong scalar destination width")
         require(pending.isdisjoint((*reads, *dst, *src)), "pending scalar load")
+        require(addresses.isdisjoint(dst), "pending global load address")
         written.update(dst)
         if reads or dst:
             steps.append((tuple(reads), tuple(zip(dst, src))))
@@ -2472,6 +2490,7 @@ def kernel_trace(ops, slots):
     require(ops[-1:] == ["s_endpgm"], "missing kernel exit")
     # Two adjacent broadcasts under the same EXEC commute at distinct VGPRs.
     ops = list(ops)
+    order_minima(ops)
     for i in range(len(ops) - 1):
         x, y = [re.fullmatch(r"v_mov_b32_e32 (v\d+), s\d+", s) for s in ops[i : i + 2]]
         if x and y and x[1] > y[1]:
@@ -2496,8 +2515,16 @@ def kernel_trace(ops, slots):
         if line == "s_wait_kmcnt 0x0":
             pending.clear()
             continue
+        if line == "s_wait_xcnt 0x0":
+            require(addresses, "unexpected XCNT wait")
+            addresses.clear()
+            continue
+        if line == "s_wait_loadcnt 0x0":
+            addresses.clear()
+        if op.startswith("global_load_"):
+            addresses.update(regs)
         if m := re.fullmatch(
-            r"s_load_b(32|64|128|256) s<(\d+)>, s<2>, (0x[\da-f]+) nv", form
+            r"s_load_b(32|64|128|256|512) s<(\d+)>, s<2>, (0x[\da-f]+) nv", form
         ):
             require(
                 groups[1] == [4, 5]
@@ -2539,7 +2566,9 @@ def kernel_trace(ops, slots):
         elif re.fullmatch(
             r"s_(?:bcnt1_i32_b(?:32|64)|mul_i32|mul_hi_u32|add_co_u32|and_b32|lshl_b32|not_b32) s<1>, .+"
             r"|s_(?:and|or)_b64 s<2>, .+|s_or_b32 s<1>, .+"
-            r"|s_load_b32 s<1>, s<2>, 0x0|v_readfirstlane_b32 s<1>, v\d+",
+            r"|s_load_(?:b32|[iu]8) s<1>, s<2>, 0x0|s_load_b128 s<4>, s<2>, 0x0"
+            r"|s_(?:m(?:in|ax)_[iu]32|ashr_i32|bfe_i32|sext_i32_i8|cselect_b32) s<1>, .+"
+            r"|v_cmp_[gl][te]_[iu]64_e64 s<1>, s<2>, s<2>|v_readfirstlane_b32 s<1>, v\d+",
             form,
         ):
             count = len(groups[0])
@@ -2556,10 +2585,14 @@ def kernel_trace(ops, slots):
             require(
                 re.fullmatch(
                     r"s_(?:mov|or|and_not1)_b(?:32 exec_lo|64 exec), .+"
+                    r"|s_setreg_imm32_b32 hwreg\(HW_REG_WAVE_MODE, 25, 1\), 1"
+                    r"|s_cmp_lg_u32 s<1>, 0|v_nop|global_prefetch_b8 v0, s<2> scope:SCOPE_SE"
+                    r"|global_load_b(?:32|128) v.+, v\d+, s<2> scale_offset"
+                    r"|v_(?:m(?:in|ax)3?_num_f(?:16|32|64)(?:_e32)?|max_[iu]32_e32|perm_b32|lshl_or_b32) v.+"
                     r"|s_cbranch_exec(?:n)?z \.LBB\d+_\d+|\.LBB\d+_\d+:"
                     r"|s_wait_(?:load|store|ds|sample)cnt 0x0|global_(?:wb|inv) scope:SCOPE_(?:DEV|SE)"
                     r"|(?:buffer_atomic_(?:add_u(?:32|64)|sub_u(?:32|64)|cmpswap_b32)"
-                    r"|buffer_load_(?:b32|format_x)|tbuffer_load_format_xyz|global_atomic_add_u32"
+                    r"|buffer_load_(?:b32|b64|u16|d16_(?:hi_)?b16|format_x)|tbuffer_load_format_xyz|global_atomic_add_u32"
                     r"|image_(?:gather4|load|store)"
                     r"|ds_(?:add|sub|and|or|xor|min|max)_rtn_[biu](?:32|64)"
                     r"|(?:buffer|global)_store_b(?:8|16|32|64|96|128)) v.+"
@@ -5169,6 +5202,24 @@ def cases(before, after, output=None):
                     )
                 elif (
                     kind == "changed"
+                    and ir[0].startswith("define amdgpu_kernel ")
+                    and re.search(
+                        r"-mtriple=amdgpu12\.50(?:-amd-amdhsa)? ", runs[line][0]
+                    )
+                    and re.search(
+                        r" = icmp [su][gl][te] |@llvm\.(?:minnum|maxnum)\.", body
+                    )
+                    and any(
+                        re.match(r"[sv]_(?:m(?:in|ax)3?_|cmp_[gl][te]_[iu]64_)", x)
+                        for x in b
+                    )
+                ):
+                    kind = "minmax_flow"
+                    contiguous_checks(old[fn], base, fn)
+                    contiguous_checks(body, new, fn)
+                    result = kernel_dataflow(a, b)
+                elif (
+                    kind == "changed"
                     and "@llvm.amdgcn.av.load.b128." in body
                     and re.search(r"-mtriple=amdgpu(?:12\.50|13\.10) ", runs[line][0])
                     and any(x.startswith("v_readfirstlane_b32 ") for x in b)
@@ -7164,6 +7215,10 @@ def render_comment(template, base, head, totals, revision):
         "image_rename": (
             "indexed image register moves",
             "We checked image inputs, TFE initialization, returned words and status stores for initially active lanes given shared packing and image results. This excludes helper lanes and memory timing.",
+        ),
+        "minmax_flow": (
+            "min/max operands",
+            "We compared scalar inputs and operation order in GFX12.50 min/max kernels assuming invariant kernargs and identical results for identical operations. This excludes floating-point semantics and hardware timing.",
         ),
         "cfs_flow": (
             "cache fill sizes and scalar operands",

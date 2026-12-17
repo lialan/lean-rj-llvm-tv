@@ -1386,6 +1386,51 @@ define amdgpu_kernel void @f(<4 x i32> %src, i32 %off) {{
         with self.assertRaisesRegex(ValueError, "CFS policy"):
             verifier.cfs_dataflow([load, store.replace("i32 3", "i32 1")], ops, ops)
 
+    def test_minmax_flow(self):
+        def kernel(dst, flag):
+            return f"""; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
+define amdgpu_kernel void @f(i64 %a, i64 %b) {{
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: v_cmp_lt_u64_e64 s{dst}, s[2:3], s[6:7]
+; CHECK-NEXT: s_cmp_lg_u32 s{flag}, 0
+; CHECK-NEXT: s_cselect_b32 s2, s2, s6
+; CHECK-NEXT: s_endpgm
+  %cmp = icmp ult i64 %a, %b
+  ret void
+}}"""
+
+        def compare(flag):
+            (row,) = verifier.cases(kernel(4, 4), kernel(8, flag))
+            self.assertEqual(row[2], "minmax_flow")
+            return row[3][-1]
+
+        mins = ["s_min_u32 s2, s9, s17", "s_min_u32 s3, s8, s16"]
+        tail = ["v_mov_b32_e32 v0, s2", "s_endpgm"]
+        reordered = verifier.kernel_dataflow(mins + tail, mins[::-1] + tail)
+        self.check_proofs([compare(8), reordered[-1]], [compare(4)])
+        for seq in [
+            [mins[0], "s_min_u32 s9, s8, s16"],
+            mins + ["s_cselect_b32 s0, s2, s3"],
+        ]:
+            before = seq.copy()
+            verifier.order_minima(seq)
+            self.assertEqual(seq, before)
+
+        ops = [
+            "global_load_b32 v0, v0, s[0:1] scale_offset",
+            "s_load_b128 s[0:3], s[4:5], 0x24 nv",
+            "s_wait_kmcnt 0x0",
+            "s_wait_loadcnt 0x0",
+            "v_max3_num_f16 v0.l, v0.l, v0.h, v1.l",
+            "s_endpgm",
+        ]
+        with self.assertRaisesRegex(ValueError, "pending global load address"):
+            verifier.kernel_trace(ops, {})
+        ops.insert(1, "s_wait_xcnt 0x0")
+        with self.assertRaisesRegex(ValueError, "different kernel operations"):
+            verifier.kernel_dataflow(ops, [x.replace("v0.h", "v0.l") for x in ops])
+
     def test_constant_load_rename(self):
         def kernel(first, src):
             return f"""; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s

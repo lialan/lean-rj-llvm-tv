@@ -409,6 +409,11 @@ The `kind` column identifies the property proved. Each check has a limited scope
   sizes against the intrinsic cache policy or `!amdgpu.cfs` metadata.
   It compares scalar operands under the same fallthrough assumptions as
   `atomic_flow`. This excludes cache behavior and memory ordering.
+* `minmax_flow` checks scalar operands in GFX1250 integer and floating-point
+  min/max kernels. It tracks descriptor copies, comparison masks and global
+  load addresses across XCNT waits. Independent unsigned minima can move
+  when SCC is unused. This assumes invariant kernargs and equal results
+  for identical operations. It excludes FP semantics and hardware timing.
 * `sgpr_rename` checks the scalar words read by matched GFX13 permlane kernels
   and GFX1250 kernels with constant vector loads (up to 512 bits per load)
   or sums of absolute differences. The latter include explicit carry masks
