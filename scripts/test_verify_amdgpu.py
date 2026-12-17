@@ -734,6 +734,77 @@ end:
         self.assertIsNone(row(text.replace("%f2, %else", "%f1, %else")))
         self.check_proofs([row(text)[-1]], [])
 
+    def test_atomic_vote(self):
+        text = """; RUN: llc -mtriple=amdgpu6.00-- - -amdgpu-atomic-optimizer-strategy=DPP < %s | FileCheck %s
+define amdgpu_ps void @add_i32_varying(ptr addrspace(8) inreg %out, ptr addrspace(8) inreg %inout, i32 %val) {
+; CHECK-LABEL: add_i32_varying:
+; CHECK: ; %bb.0: ; %entry
+; CHECK-NEXT: buffer_atomic_add v0, off, s[4:7], 0 glc
+; CHECK-NEXT: s_wqm_b64 s[4:5], exec
+; CHECK-NEXT: s_and_b64 s[4:5], s[4:5], exec
+; CHECK-NEXT: s_cbranch_scc0 .LBB1_2
+; CHECK-NEXT: s_waitcnt vmcnt(0)
+; CHECK-NEXT: buffer_store_dword v0, off, s[0:3], 0
+; CHECK-NEXT: .LBB1_2:
+; CHECK-NEXT: s_endpgm
+entry:
+  %cond1 = call i1 @llvm.amdgcn.wqm.vote(i1 true)
+  %old = call i32 @llvm.amdgcn.raw.ptr.buffer.atomic.add(i32 %val, ptr addrspace(8) %inout, i32 0, i32 0, i32 0)
+  %cond2 = call i1 @llvm.amdgcn.wqm.vote(i1 true)
+  %cond = and i1 %cond1, %cond2
+  br i1 %cond, label %if, label %else
+if:
+  %bitcast = bitcast i32 %old to float
+  call void @llvm.amdgcn.raw.ptr.buffer.store.f32(float %bitcast, ptr addrspace(8) %out, i32 0, i32 0, i32 0)
+  ret void
+else:
+  ret void
+}
+"""
+        def row(src, asm=None):
+            output = (lambda line, *, head_only: [asm]) if asm else None
+            return next(verifier.cases("", src, output))[3]
+
+        asm = checked_assembly(text, verifier.ASSEMBLY_TARGETS["amdgpu6.00"]).replace("\nf:", "\nadd_i32_varying:")
+        self.assertIsNone(row(text, asm.replace("s_cbranch_scc0", "s_cbranch_scc1")))
+        self.assertIsNone(row(text.replace("i1 true", "i1 false", 1)))
+        self.assertIsNone(row(text.replace("s_and_b64", "v_readfirstlane_b32 s4, v0\n; CHECK-NEXT: s_and_b64")))
+        self.assertIsNone(row(text.replace("s_cbranch", "s_bcnt1_i32_b64 s14, s[14:15]\n; CHECK-NEXT: s_cbranch")))
+
+        ops = """s_mov_b32 s8, exec_lo
+s_mov_b32 s10, s8
+s_wqm_b32 s8, exec_lo
+s_and_saveexec_b32 s9, s10
+s_cbranch_execz .LBB1_4
+s_or_saveexec_b32 s10, -1
+s_mov_b32 exec_lo, s10
+v_cmp_eq_u32_e32 vcc_lo, 0, v0
+s_and_saveexec_b32 s10, vcc_lo
+s_cbranch_execz .LBB1_3
+buffer_atomic_add v0, off, s[4:7], 0 glc
+.LBB1_3:
+s_or_b32 exec_lo, exec_lo, s10
+v_readfirstlane_b32 s4, v0
+.LBB1_4:
+s_or_b32 exec_lo, exec_lo, s9
+s_wqm_b32 s4, exec_lo
+s_and_b32 s4, s8, s4
+s_and_b32 s4, s4, exec_lo
+s_cbranch_scc0 .LBB1_6
+buffer_store_dword v4, off, s[0:3], 0
+.LBB1_6:
+s_endpgm"""
+        for old, new in [
+            ("s_mov_b32 exec_lo, s10", "s_mov_b32 exec_lo, s8"),
+            ("s4, s8, s4", "s4, s9, s4"),
+            ("s_cbranch_execz .LBB1_3", "s_cbranch_execz .LBB1_4"),
+            ("s4, v0", "s8, v0"),
+        ]:
+            with self.assertRaises(ValueError):
+                verifier.atomic_vote_masks(ops.replace(old, new).splitlines(), 32, True)
+        pair = verifier.atomic_vote_masks(ops.splitlines(), 32, True)
+        self.check_proofs([pair, row(text, asm)[-1]], [])
+
     def test_vote_phi_kill(self):
         ir = """define amdgpu_ps float @f(float %a, i32 %b, float %c) {
 entry:

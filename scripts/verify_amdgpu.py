@@ -6197,6 +6197,141 @@ def vote_phi_kill(fn, ir, ops):
     return ("wqm_phi_kill",)
 
 
+def atomic_vote_masks(ops, width, varying):
+    # Keep every branch, label, EXEC operation and write to a saved mask.
+    # The inner comparison may pick any subset of active lanes.
+    ex, cc, _, _ = vote_registers(width)
+    if width == 64:
+        result, first, outer, inner = "s[4:5]", "s[8:9]", "s[10:11]", "s[12:13]"
+        scratch, count = "s1[456]", "s[14:15]"
+    else:
+        result, first, outer, inner = "s4", "s8", "s9", "s10"
+        scratch, count = "s1[12]", "s11"
+    mov = f"s_mov_b{width}"
+    expand = f"s_wqm_b{width}"
+    save = f"s_and_saveexec_b{width}"
+    restore = f"s_or_b{width} {ex}, {ex},"
+    combine = f"s_and_b{width} {result},"
+    final_vote = f"{expand} {result}, {ex}"
+    trace = []
+    for line in ops:
+        op = assembly_item(line, False)
+        if not op or op.split()[0] in (
+            "s_delay_alu", "s_nop", "s_waitcnt", "s_waitcnt_depctr", "s_wait_loadcnt",
+        ):
+            continue
+        if re.fullmatch(
+            r"v_(?:add(?:_nc)?_u32_(?:dpp|e32)|cndmask_b32_e64|mad_u32_u24|"
+            r"mbcnt_(?:lo|hi)_u32_b32(?:_e32|_e64)?|mov_b32_(?:dpp|e32)|"
+            r"permlanex16_b32|writelane_b32) v\d+, (?!.*::).+", op
+        ) or op == "v_dual_cndmask_b32 v1, 0, v0, s10 :: v_dual_mov_b32 v3, 0":
+            continue
+        if (
+            re.fullmatch(rf"v_readlane_b32 {scratch}, v\d+, \d+", op)
+            or op == f"{mov} {count}, {ex}"
+            or re.fullmatch(rf"s_mul_i32 {scratch}, {scratch}, 5", op)
+        ):
+            continue
+        # The atomic return can reuse s4 only before the final vote. BCNT
+        # also writes SCC, which the branch needs after the last AND.
+        if final_vote not in trace and (
+            re.fullmatch(r"v_readfirstlane_b32 s4, v[01]", op)
+            or re.fullmatch(rf"s_bcnt1_i32_b{width} {scratch}, {re.escape(count)}", op)
+        ):
+            continue
+        if re.fullmatch(r"buffer_atomic_add(?:_u32)? v[01], off, s\[4:7\], (?:0 glc|null th:TH_ATOMIC_RETURN)", op):
+            op = "atomic"
+        elif re.fullmatch(r"buffer_store_(?:b32|dword) v[034], off, s\[0:3\], (?:0|null)", op):
+            op = "store"
+        trace.append(op)
+
+    label = ".LBB1" if varying else ".LBB0"
+    single = varying and width == 64 and trace[:1] == ["atomic"]
+    if single:
+        expected = ["atomic"]
+    else:
+        vote, copy = f"{expand} {first}, {ex}", f"{mov} {inner}, {ex}"
+        if varying and trace[:1] == [f"{mov} {outer}, {ex}"]:
+            expected = [f"{mov} {outer}, {ex}", vote, f"{mov} {inner}, {outer}"]
+        elif varying:
+            expected = [f"{mov} {first}, {ex}", f"{mov} {inner}, {first}", vote]
+        else:
+            expected = [vote, copy] if trace[:1] == [vote] else [copy, vote]
+        expected += [f"{save} {outer}, {inner}", f"s_cbranch_execz {label}_4"]
+        if varying:
+            # Each all-lanes interval must restore the exact saved EXEC.
+            widen = f"s_or_saveexec_b{width} {inner}, -1"
+            expected += [widen, f"{mov} {ex}, {inner}"] * trace.count(widen)
+        if "v_cmpx_eq_u32_e32 0, v0" in trace:
+            expected += [copy, "v_cmpx_eq_u32_e32 0, v0"]
+        else:
+            cmp = f"v_cmp_eq_u32_e32 {cc}, 0,"
+            expected += [f"{cmp} v3" if f"{cmp} v3" in trace else f"{cmp} v0", f"{save} {inner}, {cc}"]
+        expected += [
+            f"s_cbranch_execz {label}_3", "atomic", f"{label}_3:", f"{restore} {inner}",
+            f"{label}_4:", f"{restore} {outer}",
+        ]
+    expected.append(final_vote)
+    if not single:
+        expected.append(f"{combine} {first}, {result}")
+    end = label + ("_2" if single else "_6")
+    expected += [f"{combine} {result}, {ex}", f"s_cbranch_scc0 {end}", "store", end + ":", "s_endpgm"]
+    require(trace == expected, "unmatched atomic vote masks or branches")
+    return "wqm_atomic", width
+
+
+def atomic_vote_cases(before, after, output):
+    runs, blocks = parse(after)
+    if before:
+        prev, old = parse(before)
+        require(prev == runs and old.keys() == blocks.keys(), "changed atomic vote targets")
+    require(runs and not re.search(r'"target-(cpu|features)"', after), "unsupported vote target")
+    for line, (cmd, prefixes) in runs.items():
+        run = re.fullmatch(
+            r"; RUN: llc +-mtriple=(amdgpu(?:6\.00|8\.02|9\.00|10\.10|11\.00|13\.10))-- "
+            r"(?:-mattr=\+wavefrontsize(32|64) )?(?:-mattr=-flat-for-global )?"
+            r"- -amdgpu-atomic-optimizer-strategy=DPP < %s ", cmd,
+        )
+        require(run, "unsupported atomic vote run")
+        triple = run[1]
+        width = int(run[2] or (32 if triple == "amdgpu13.10" else 64))
+        require(run[2] or triple not in ("amdgpu10.10", "amdgpu11.00"), "missing wave size")
+        require(width == 64 or triple in ("amdgpu10.10", "amdgpu11.00", "amdgpu13.10"), "unsupported wave size")
+        for fn, body in blocks.items():
+            try:
+                ir = [s for x in body.splitlines() if (s := x.partition(";")[0].strip())]
+                varying = fn == "add_i32_varying"
+                param, value = (", i32 %val", "%val") if varying else ("", "5")
+                vote = "call i1 @llvm.amdgcn.wqm.vote(i1 true)"
+                require(
+                    ir == [
+                        f"define amdgpu_ps void @{fn}(ptr addrspace(8) inreg %out, ptr addrspace(8) inreg %inout{param}) {{",
+                        "entry:", f"%cond1 = {vote}",
+                        f"%old = call i32 @llvm.amdgcn.raw.ptr.buffer.atomic.add(i32 {value}, ptr addrspace(8) %inout, i32 0, i32 0, i32 0)",
+                        f"%cond2 = {vote}", "%cond = and i1 %cond1, %cond2",
+                        "br i1 %cond, label %if, label %else", "if:", "%bitcast = bitcast i32 %old to float",
+                        "call void @llvm.amdgcn.raw.ptr.buffer.store.f32(float %bitcast, ptr addrspace(8) %out, i32 0, i32 0, i32 0)",
+                        "ret void", "else:", "ret void", "}",
+                    ],
+                    "unsupported atomic vote IR",
+                )
+                ops = contiguous_checks(
+                    body, prefixes, fn, comments=(
+                        "; %bb.1:", "; %bb.2:", "; %bb.1: ; %if", "; %bb.5: ; %if",
+                        "; implicit-def: $vgpr0", "; implicit-def: $vgpr1",
+                        "; implicit-def: $vgpr3", "; implicit-def: $vgpr4",
+                    ),
+                )
+                if output:
+                    actual = function_output(output(line, head_only=True)[-1], fn, ASSEMBLY_TARGETS[triple], full=True)
+                    require(actual == [assembly_item(x, True) for x in ops], "emitted atomic vote differs")
+                pair = atomic_vote_masks(ops, width, varying)
+            except ValueError as e:
+                yield fn, line, "atomic_vote", None, str(e)
+            else:
+                yield fn, line, "atomic_vote", (ir, ops, "store mask", pair), ""
+
+
 def vote_cases(before, after, output):
     runs, blocks = parse(after)
     prev, old = parse(before) if before else ({}, {})
@@ -6780,6 +6915,33 @@ theorem {name} (active : BitVec 64) (x : BitVec 32) :
     generalize x.setWidth 1 = b
     exact (by decide +kernel : ∀ y : BitVec 1, y = 0 ∨ y = 1) b
   rcases h with h|h <;> simp [h] <;> decide +kernel
+#print axioms {name}
+"""
+    if pair[0] == "wqm_atomic":
+        width = pair[1]
+        return f"""
+theorem {name} (active pred : BitVec {width}) :
+    let source := vote active &&& vote active &&& active
+    let first := (wqm active).1
+    let outer := andSaveexec active active
+    let inner := andSaveexec (activeMask outer.exec pred) outer.exec
+    let joined := (orB inner.exec inner.d).1
+    let restored := (orB joined outer.d).1
+    let second := (wqm restored).1
+    let guard := andB (andB first second).1 restored
+    source = active ∧ (orSaveexec (BitVec.allOnes {width}) active).d = active ∧
+      outer.exec = active ∧ joined = active ∧ restored = active ∧
+      (andB second restored).1 = active ∧ ((andB second restored).2 = 0 ↔ active = 0) ∧
+      guard.1 = active ∧ (guard.2 = 0 ↔ active = 0) := by
+  have h : {width} = 32 ∨ {width} = 64 := by decide
+  have join : (active &&& pred) ||| active = active := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp
+    grind
+  simp only [orSaveexec, andSaveexec, storeExec, activeMask_eq, orB, andB, withScc,
+    ← BitVec.and_assoc, BitVec.and_self, BitVec.or_self, join, voteResult h, voteActive h]
+  simp [scc]
 #print axioms {name}
 """
     if pair[0] == "wqm_phi_kill":
@@ -7842,7 +8004,7 @@ def verify(out, proofs):
     goals = {name: pair for pair, name in proofs.items()}
 
     prelude = IMPORTS + LEMMAS
-    if any(pair[0] in ("wqm_vote", "wqm_branch", "wqm_both", "wqm_kill", "wqm_phi_kill") for pair in goals.values()):
+    if any(pair[0] in ("wqm_vote", "wqm_branch", "wqm_both", "wqm_kill", "wqm_phi_kill", "wqm_atomic") for pair in goals.values()):
         prelude += VOTE_LEMMAS
     if any(pair[-1] in ("bit_select", "scalar_bit_select") for pair in goals.values()):
         prelude += BIT_SELECT_LEMMAS
@@ -8677,6 +8839,7 @@ PAIRED_ASSEMBLY = {
 }
 
 ASSEMBLY_TARGETS = {
+    "amdgpu6.00": "amdgpu6.00-unknown-unknown-unknown-gfx600",
     "amdgpu6.01": "amdgpu6.01-unknown-unknown-unknown-gfx601",
     "amdgpu8.02": "amdgpu8.02-unknown-unknown-unknown-gfx802",
     "amdgpu6.00-amd-amdpal": "amdgpu6.00-amd-amdpal-unknown-gfx600",
@@ -9425,6 +9588,9 @@ def loop_alignment(module, ir, ops):
 
 
 def cases(before, after, output=None):
+    if "@llvm.amdgcn.wqm.vote(" in after and "-amdgpu-atomic-optimizer-strategy=DPP " in after:
+        yield from atomic_vote_cases(before, after, output)
+        return
     if (
         "@llvm.amdgcn.wqm.vote(" in after
         and "define amdgpu_ps float " in after
@@ -13878,6 +14044,10 @@ def render_comment(template, base, head, totals, revision):
         "offset": (
             "offset calculations",
             "We checked byte offsets on the listed path, assuming the same descriptor and selected lane, with IR no-wrap premises where used. This excludes access validity and load merging.",
+        ),
+        "atomic_vote": (
+            "atomic shader store masks",
+            "We checked EXEC restoration and the store guard for two true votes, assuming any active subset for the atomic. This excludes arithmetic, memory order and timing.",
         ),
         "mir_vote": (
             "vote input masks",

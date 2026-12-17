@@ -759,6 +759,11 @@ The `kind` column identifies the property proved. Each check has a limited scope
   path. The IR arithmetic wraps at 32 bits. The final instruction immediate is added
   without wrapping. Any required IR `nuw` hypotheses appear in the theorem. The check
   excludes access validity and the legality of merging loads.
+* `atomic_vote` checks the store mask for two true votes around a buffer
+  atomic add. Lean checks EXEC restoration and the SCC branch for any
+  subset of active lanes selected for the atomic. This includes the
+  single-vote lowering. The atomic value, stored data, memory ordering and
+  scheduling are outside the proof. With `--llc-output`, supply head assembly.
 * `mir_vote` checks the GFX803 vote input after register bank legalization.
   Scalar inputs broadcast bit zero to active lanes. Vector comparisons use VCC
   directly. This assumes shared comparison bits and models the SCC copy as
