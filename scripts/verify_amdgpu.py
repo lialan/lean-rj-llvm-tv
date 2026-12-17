@@ -2859,6 +2859,12 @@ def scalar_trace(ops, *, shader=False):
             pattern = rf"{op} s<{count}>, s<2>, 0x[0-9a-f]+ nv"
             if shader and op in ("s_load_b32", "s_load_u16", "s_load_u8"):
                 pattern += rf"|{op} s<1>, s<2>, s<1> offset:0x[0-9a-f]+(?: scale_offset)? nv"
+        elif shader and op == "s_buffer_load_b64":
+            count = 2
+            pattern = r"s_buffer_load_b64 s<2>, s<4>, s<1> offset:0x0 nv"
+        elif shader and op in ("s_add_f32", "s_cvt_f32_f16"):
+            count = 1
+            pattern = r"s_add_f32 s<1>, s<1>, s<1>|s_cvt_f32_f16 s<1>, s<1>"
         elif shader and op in ("s_add_co_u32", "s_add_co_ci_u32"):
             count = 1
             pattern = rf"{op} s<1>, s<1>, s<1>"
@@ -2903,6 +2909,7 @@ def scalar_trace(ops, *, shader=False):
         else:
             pattern = (
                 r"s_(?:clause|wait_kmcnt|wait_xcnt|wait_loadcnt|wait_storecnt) 0x[0-9a-f]+"
+                r"|s_wait_loadcnt_dscnt 0x0|s_set_pc_i64 s<2>"
                 r"|s_cmp_(?:gt|le)_u32 s<1>, s<1>|s_cmp_lg_u32 s<1>, 0"
                 r"|v_cndmask_b32_e64 v\d+, v\d+, s<1>, s<1>"
                 r"|v_mov_b16_e32 v\d+\.l, s<1>"
@@ -5507,16 +5514,28 @@ def cases(before, after, output=None):
                     result = image_rename(a, b)
                 elif (
                     kind == "changed"
-                    and "-mtriple=amdgpu12.50 " in runs[line][0]
-                    and ir[0].startswith("define amdgpu_ps ")
-                    and " = getelementptr " in body
-                    and any(x.startswith("s_load_") for x in b)
+                    and (
+                        "-mtriple=amdgpu12.50-amd-amdhsa " in runs[line][0]
+                        and ir[0].startswith("define float ")
+                        and any(x.startswith("s_cvt_f32_f16 ") for x in b)
+                        or "-mtriple=amdgpu12.50 " in runs[line][0]
+                        and ir[0].startswith("define amdgpu_ps ")
+                        and (
+                            " = getelementptr " in body
+                            and any(x.startswith("s_load_") for x in b)
+                            or ir[0].startswith("define amdgpu_ps float ")
+                            and any(x.startswith("s_buffer_load_b64 ") for x in b)
+                        )
+                    )
                 ):
                     kind = "sgpr_rename"
-                    for block, prefixes in ((old[fn], base), (body, new)):
-                        contiguous_checks(
-                            block, prefixes, fn, "; return to shader part epilog"
-                        )
+                    end = (
+                        "s_set_pc_i64 s[30:31]"
+                        if ir[0].startswith("define float ")
+                        else "; return to shader part epilog"
+                    )
+                    contiguous_checks(old[fn], base, fn, end)
+                    contiguous_checks(body, new, fn, end)
                     result = scalar_rename(a, b, shader=True)
                 elif (
                     kind == "changed"

@@ -1772,6 +1772,23 @@ define amdgpu_kernel void @f() {{
             with self.assertRaisesRegex(ValueError, "different kernel operations"):
                 verifier.kernel_dataflow(old, [field.replace("s11", reg), mul, *tail])
 
+    def test_scalar_float_return(self):
+        def ops(dst):
+            return [
+                "s_wait_loadcnt_dscnt 0x0",
+                "s_load_b64 s[0:1], s[0:1], 0x0 nv",
+                "s_wait_kmcnt 0x0",
+                f"s_lshr_b32 {dst}, s0, 16",
+                f"s_cvt_f32_f16 {dst}, {dst}",
+                f"v_mov_b32_e32 v0, {dst}",
+                "s_set_pc_i64 s[30:31]",
+            ]
+
+        def compare(dst):
+            return verifier.scalar_rename(ops("s0"), ops(dst), shader=True)[-1]
+
+        self.check_proofs([compare("s2")], [compare("s30")])
+
     def test_prefetch_address(self):
         def body(dst, use, wait="", high=1):
             return f"""; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
