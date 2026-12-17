@@ -2623,7 +2623,7 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
         require(not re.search(r"[<>{]|\[\[", line), "unresolved kernel operand")
         form = re.sub(r"\bs(?:\d+\b|\[\d+:\d+\])", record, line)
         require(all(r < 106 for r in regs), "special scalar register")
-        if re.fullmatch(r"s_clause 0x[126]", line):
+        if re.fullmatch(r"s_clause 0x[1236]", line):
             continue
         if line == "s_wait_kmcnt 0x0":
             pending.clear()
@@ -2725,7 +2725,7 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
                     r"|s_setreg_imm32_b32 hwreg\(HW_REG_WAVE_MODE, 25, 1\), 1"
                     r"|s_cmp_lg_u32 s<1>, 0|v_nop|global_prefetch_b8 v0, s<2> scope:SCOPE_SE"
                     r"|global_load_b(?:32|64|128) v.+, v\d+, s<2>(?: scale_offset| offset:16)?"
-                    r"|s_wait_loadcnt 0x1|s_cmp_eq_u32 s<1>, [0-3]"
+                    r"|s_wait_loadcnt 0x[1-3]|s_cmp_eq_u32 s<1>, [0-3]"
                     r"|ds_load_b64 v\[\d+:\d+\], v\d+"
                     r"|global_store_d16_hi_b16 (?:v\d+, v\d+, s<2>|v\[\d+:\d+\], v\d+, off)"
                     r"|v_bfi_b32 v\d+, (?:0xffff|s<1>), s<1>, v\d+|v_ldexp_f32 v\d+, s<1>, s<1>"
@@ -2739,7 +2739,7 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
                     r"|buffer_atomic_(?:add|min_num|max_num)_f64 v\[0:1\], v2, s<4>, "
                     r"(?:s<1> offen|null idxen offset:4) th:TH_ATOMIC_NT_RETURN"
                     r"|(?:buffer_atomic_(?:add_u(?:32|64)|sub_u(?:32|64)|cmpswap_b32)"
-                    r"|buffer_load_(?:b32|b64|u16|d16_(?:hi_)?b16|format_x)|tbuffer_load_format_xyz|global_atomic_add_u32"
+                    r"|buffer_load_(?:b32|b64|b128|u8|u16|d16_(?:hi_)?b16|format_x)|tbuffer_load_format_xyz|global_atomic_add_u32"
                     r"|image_(?:gather4|load|store)"
                     r"|ds_(?:add|sub|and|or|xor|min|max)_rtn_[biu](?:32|64)"
                     r"|(?:buffer|global)_store_b(?:8|16|32|64|96|128)) v.+"
@@ -5711,7 +5711,7 @@ def cases(before, after, output=None):
                     and any(
                         re.match(
                             r"s_(?:mul_u64|lshl_b64|add_co_i32|add_co_ci_u32|cvt_f32_[iu]32) "
-                            r"|global_store_d16_hi_b16 "
+                            r"|global_store_d16_hi_b16 |buffer_load_(?:u8|b128) .* null offen.* nv$"
                             r"|v_(?:msad_u8|ashr_pk_u8_i32|med3_i32|perm_pk16_b4_u4|pk_\w+) ",
                             x,
                         )
@@ -5722,7 +5722,10 @@ def cases(before, after, output=None):
                     contiguous_checks(old[fn], base, fn)
                     contiguous_checks(body, new, fn)
                     result = arithmetic_dataflow(
-                        a, b, "-mtriple=amdgpu12.5" in runs[line][0]
+                        a,
+                        b,
+                        "-mtriple=amdgpu12.5" in runs[line][0]
+                        and re.findall(r"-mattr=(\S+)", runs[line][0]) != ["-wait-xcnt"],
                     )
                 else:
                     kind, result = compare_slices(a, b)

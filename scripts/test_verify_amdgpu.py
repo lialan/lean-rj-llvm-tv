@@ -1729,6 +1729,32 @@ define amdgpu_kernel void @f() {{
             with self.assertRaisesRegex(ValueError, "pending scalar load"):
                 verifier.kernel_dataflow(old, new[:i] + new[i + 1 :])
 
+    def test_buffer_no_xcnt(self):
+        def kernel(dst):
+            return f"""; RUN: llc -mtriple=amdgpu12.50-amd-amdhsa -mattr=-wait-xcnt < %s | FileCheck %s
+define amdgpu_kernel void @f() {{
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_load_b128 s[0:3], s[4:5], 0x10 nv
+; CHECK-NEXT: s_mov_b32 s{dst}, 0x3ff
+; CHECK-NEXT: v_dual_mov_b32 v1, 0 :: v_dual_bitop2_b32 v0, s{dst}, v0 bitop3:0x40
+; CHECK-NEXT: s_wait_kmcnt 0x0
+; CHECK-NEXT: buffer_load_u8 v0, v0, s[0:3], null offen nv
+; CHECK-NEXT: s_wait_loadcnt 0x0
+; CHECK-NEXT: s_endpgm
+  ret void
+}}"""
+
+        def compare(flag):
+            (row,) = verifier.cases(
+                *(kernel(dst).replace("-wait-xcnt", flag) for dst in (6, 4))
+            )
+            return row
+
+        self.check_proofs([compare("-wait-xcnt")[3][-1]], [])
+        for flag in ("+wait-xcnt", "-wait-xcnt,+wait-xcnt"):
+            self.assertEqual(compare(flag)[4], "pending kernarg address")
+
     def test_prefetch_address(self):
         def body(dst, use, wait="", high=1):
             return f"""; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
