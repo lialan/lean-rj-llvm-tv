@@ -480,11 +480,12 @@ The `kind` column identifies the property proved. Each check has a limited scope
   around VMEM accesses it checks XCNT and VM_VSRC waits before overwriting
   address or data operands and VA_VDST before consuming the move result.
   These checks cover MIR expectations, excluding hardware timing, memory
-  ordering and general CFGs. For a single wide matrix-scale
-  successor at `VA_VDST(2)`, Lean proves sufficiency if both decrements are
-  ordered and exhibits a pending dependency if only one must be ordered.
-  This row stays `UNKNOWN` because the counter model cannot establish
-  hardware ordering.
+  ordering and general CFGs. When a bound needs the second decrement of
+  a single wide matrix-scale successor, Lean proves sufficiency under that
+  ordering assumption and exhibits a pending dependency without it.
+  This includes `VA_VDST(2)` with that successor alone and `VA_VDST(3)`
+  with another ordered successor. These rows stay `UNKNOWN` because the
+  counter model cannot establish hardware ordering.
 * `mir_wait` checks the placement of GFX12 `VA_VDST(0)` immediately before a
   global load or store with a read-after-write, write-after-read or write-after-write
   conflict with inline assembly in expert scheduling mode. It checks absence for

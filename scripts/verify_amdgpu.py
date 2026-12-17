@@ -5337,20 +5337,6 @@ theorem {name} :
     {folded} + {width} {relation} {bits} := by decide
 #print axioms {name}
 """
-    if pair[0] == "scale_order":
-        # The second decrement need not be ordered in the weaker model.
-        return f"""
-theorem {name} :
-    (∀ d first second other : Nat, d ≤ first → d ≤ second →
-      d + first + second + other ≤ {pair[1]} → d = 0) ∧
-    (∃ d first second other : Nat, d ≤ first ∧ second < d ∧
-      d + first + second + other ≤ {pair[1]} ∧ d ≠ 0) := by
-  constructor
-  · intros
-    omega
-  · exact ⟨1, 1, 0, 0, by decide⟩
-#print axioms {name}
-"""
     if pair[0] == "vmem_wait":
         _, reads, defs, mov, consumers, war, raw = pair
         return f"""
@@ -5369,24 +5355,37 @@ theorem {name} :
     (∀ r ∈ ({list(uses)} : List Nat), r ∉ ({list(writes)} : List Nat)) := by decide
 #print axioms {name}
 """
-    if pair[0] == "ordered":
+    if pair[0] in ("ordered", "scale_order"):
         # Each variable is an outstanding count at a wait. A pending
         # dependency forces every ordered successor to remain pending.
         goals = []
         for threshold, later in pair[1]:
             names = [f"p{i}" for i in range(len(later))]
             order = "".join(
-                f"d ≤ {p} → " for p, ordered in zip(names, later) if ordered
+                f"d ≤ {p} → "
+                for p, ordered in zip(names, later)
+                if ordered is not False
             )
             count = " + ".join(["d", *names, "other"])
             args = " ".join(["d", *names, "other"])
             goals.append(f"(∀ {args} : Nat, {order}{count} ≤ {threshold} → d = 0)")
+            if None in later:
+                # In the weaker model let every guaranteed ordered successor
+                # have d pending events and all unordered ones have zero.
+                n = later.count(True)
+                goals.append(
+                    f"(∃ d second other : Nat, second < d ∧ "
+                    f"d + {n} * d + second + other ≤ {threshold} ∧ d ≠ 0)"
+                )
+        tactic = "intros; omega"
+        if pair[0] == "scale_order":
+            tactic = "first | exact ⟨1, 0, 0, by decide⟩ | (intros; omega)"
         statement = " ∧\n    ".join(goals)
         return f"""
 theorem {name} :
     {statement} := by
   repeat' apply And.intro
-  all_goals intros; omega
+  all_goals {tactic}
 #print axioms {name}
 """
     if pair[0] == "wait":
@@ -8449,8 +8448,10 @@ def ordered_wait(path):
                 )
                 # A wide scale successor supplies one ordered decrement.
                 # Only use its second increment in a conditional bound.
-                if threshold == 2 and end == i + 2 and events[i + 1][0] == "scale":
-                    later = (True, None)
+                if threshold == later.count(True) + 1 and sum(
+                    p == "scale" for p, *_ in events[i + 1 : end]
+                ) == 1:
+                    later += (None,)
                 goals.append((threshold, later))
         elif op != "S_NOP 0":
             require(not pending_load, "VALU after pending load")
@@ -8666,8 +8667,7 @@ def ordered_cases(blocks, line, actual=None):
                 pair = explicit_wait(src, paths[0])
                 label = "explicit VA_VDST preservation"
             elif any(None in later for _, later in goals):
-                require(len(goals) == 1, "multiple scale dependencies")
-                pair = "scale_order", goals[0][0]
+                pair = "scale_order", goals
                 label = "conditional VA_VDST bound"
                 reason = "ordering of second matrix-scale increment unknown"
             else:

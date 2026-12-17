@@ -3388,6 +3388,22 @@ can reassign: %43 from $vgpr1 to $vgpr2
             ),
             [(1, (True,))],
         )
+        # A second ordered successor raises both bounds by one. The
+        # final store also needs an unconditional wait on the last WMMA.
+        wide = scale.replace(
+            "V_WMMA_SCALE_F32_16X16X128_F8F6F4_f8_f8",
+            "V_WMMA_F32_16X16X64_FP8_FP8",
+        ).replace(regs, other)
+        last = store.replace("vgpr30", "vgpr8")
+        path = [mov, scale, wide, wait[:-1] + "3", store, wait[:-1] + "0", last]
+        with patch.object(verifier, "ordered_paths", return_value=([], [], [path])):
+            row = next(verifier.ordered_cases({"kernel": ""}, 1))
+        self.assertIn("second matrix-scale increment", row[4])
+        proofs[row[3][-1]] = "case4"
+        path[-2] = wait
+        with patch.object(verifier, "ordered_paths", return_value=([], [], [path])):
+            row = next(verifier.ordered_cases({"kernel": ""}, 1))
+        proofs[row[3][-1]] = "case5"
         with self.assertRaisesRegex(ValueError, "matrix-scale dependency"):
             verifier.ordered_wait(
                 [scale, wait, "$vgpr0 = DS_READ_B32_gfx9 $vgpr24, 0, 0, implicit $exec"]
@@ -3402,7 +3418,7 @@ can reassign: %43 from $vgpr1 to $vgpr2
         ):
             self.assertEqual(
                 verifier.verify(Path(tmp), proofs),
-                {"case1": "PROVED", "case2": "UNKNOWN"},
+                {"case1": "PROVED", "case2": "UNKNOWN", "case4": "UNKNOWN"},
             )
 
     def test_ordered_pipes(self):
