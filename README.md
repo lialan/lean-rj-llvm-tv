@@ -509,12 +509,13 @@ The `kind` column identifies the property proved. Each check has a limited scope
 * `clamp` checks selection and reuse assuming the same clamp and addition on both
   sides, including their behavior on NaNs, signed zeros and denormals.
 * `fp8_inf` checks both infinity selections in GFX1250 software FP8 and
-  BF8 conversions against saturated OCP conversion. `bf8_constant` checks
+  BF8 conversions and GFX1310 strict software expansion against saturated
+  OCP conversion. Strict FP exceptions are outside the proof. `bf8_constant` checks
   GFX900 return bytes for positive infinity or a packed positive/negative
   pair with the IR saturation flag. Neither checks finite rounding or NaNs.
   With `--llc-output`, both use the emitted head instructions in place of
-  FileCheck expectations. The bare GFX1250 triple emits no target directive,
-  so its target is trusted. A proved disagreement is reported as `MISMATCH`.
+  FileCheck expectations. The bare triples have no `.amdgcn_target`
+  directive, so their targets are trusted. A proved disagreement is reported as `MISMATCH`.
 * `fp8` checks the GFX13 saturation mode bracket and packed result bytes assuming
   shared saturated FP8 or BF8 conversions with round-to-nearest-even. `ovfl` and
   `mir_ovfl` check MODE bit 23 at selected instructions, excluding data results.

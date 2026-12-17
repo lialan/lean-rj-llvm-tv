@@ -1372,7 +1372,10 @@ def bf8_constant(ir, b):
 def fp8_infinity(ir, b):
     # Trace only the two infinity paths. An opaque result kills the old
     # destination. It can feed the unselected arm of the class test.
-    n, half, fmt = fp8_conversion(ir)
+    # The selected bytes are independent of exception behavior. Keep the
+    # strict attribute on the reported IR and out of hardware pack checks.
+    signature = re.sub(r" strictfp \{$", " {", ir[0])
+    n, half, fmt = fp8_conversion([signature, *ir[1:]])
     require(n == 1 or n == (2 if half else 4), "unsupported infinity lanes")
     width = 16 if half else 32
     inputs = ["v0.l", "v0.h"][:n] if half else [f"v{i}" for i in range(n)]
@@ -7158,9 +7161,14 @@ def cases(before, after, output=None):
                 elif (
                     "@llvm.convert.to.arbitrary.fp." in body
                     and "Float8" in body
-                    and runs[line][0].strip() == "; RUN: llc -mtriple=amdgpu12.50 < %s"
-                    and "strictfp" not in ir[0]
                     and len(ir) == 4
+                    and (
+                        runs[line][0].strip() == "; RUN: llc -mtriple=amdgpu12.50 < %s"
+                        or (
+                            ir[0].endswith(" strictfp {")
+                            and runs[line][0].strip() == "; RUN: llc -mtriple=amdgpu13.10 < %s"
+                        )
+                    )
                 ):
                     kind = "fp8_inf"
                     require(len(new) == 1, "multiple infinity check prefixes")
@@ -7174,7 +7182,7 @@ def cases(before, after, output=None):
                         "incomplete infinity checks",
                     )
                     if output:
-                        # The bare amdgpu12.50 triple emits no .amdgcn_target.
+                        # The bare triples emit no .amdgcn_target.
                         ops = function_output(output(line)[-1], fn, None)
                         b = [x for x in ops if not x.startswith("s_delay_alu ")]
                     result = fp8_infinity(ir, b)
@@ -9244,8 +9252,8 @@ def render_comment(template, base, head, totals, revision):
             "We checked the low return bits of scalar and packed infinity constants against OCP E5M2 conversion with the IR saturation flag.",
         ),
         "fp8_inf": (
-            "GFX1250 infinity selections",
-            "We compared only the selected bytes for both infinities with saturated OCP conversion. This excludes finite rounding, NaNs and the GFX13 hardware path.",
+            "Software FP8 infinity selections",
+            "We compared only the selected bytes for both infinities with saturated OCP conversion. This excludes finite rounding, NaNs, exceptions and the GFX13 hardware path.",
         ),
         "fp8": (
             "FP8 and BF8 packs",
@@ -9325,7 +9333,7 @@ def render_comment(template, base, head, totals, revision):
     mismatches = totals.get(("fp8_inf", "MISMATCH"), 0)
     if mismatches:
         noun = "conversion" if mismatches == 1 else "conversions"
-        summary += f". Lean proved a mismatch for both signs of infinity in {mismatches} GFX1250 software {noun}. This comparison alone does not establish a regression"
+        summary += f". Lean proved a mismatch for both signs of infinity in {mismatches} software {noun}. This comparison alone does not establish a regression"
     if count := totals.get(("bf8_constant", "MISMATCH")):
         summary += f". Lean proved {count} BF8 constant mismatches"
     if count := totals.get(("bfe_width", "MISMATCH")):

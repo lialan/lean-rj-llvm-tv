@@ -691,10 +691,10 @@ ret i8 %r
             "s_set_pc_i64 s[30:31]",
         ]
 
-        def extract(ops, output=None):
+        def extract(ops, output=None, *, target="12.50", strict=False):
             lines = [
-                "; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s",
-                ir[0],
+                f"; RUN: llc -mtriple=amdgpu{target} < %s | FileCheck %s",
+                ir[0].replace(" {", " strictfp {") if strict else ir[0],
                 "; CHECK-LABEL: f:",
                 "; CHECK: ; %bb.0:",
             ]
@@ -704,6 +704,12 @@ ret i8 %r
 
         bad = extract(ops)[-1]
         fixed = extract([op.replace("0x7c", "0x7b") for op in ops])[-1]
+        for target in ("12.50", "13.10"):
+            row = extract(ops, target=target, strict=True)
+            self.assertIn("strictfp", row[0][0])
+            self.assertEqual(row[-1], bad)
+            self.assertIsNone(extract(ops[1:], target=target, strict=True))
+        self.assertIsNone(extract(ops, target="13.10"))
         asm = "f:\n" + "\n".join(ops) + "\n.Lfunc_end0:\n"
         self.assertEqual(
             extract(ops, lambda _: [asm.replace("0x7c", "0x7b")])[-1], fixed
