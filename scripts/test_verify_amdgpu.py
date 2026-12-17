@@ -2975,6 +2975,43 @@ entry:
         with self.assertRaisesRegex(ValueError, "target"):
             extract(output.replace("10.30", "11.00"))
 
+    def test_wmma_scales(self):
+        asm = """.amd_amdgpu_isa "amdgpu12.50-unknown-unknown-unknown-gfx1250"
+f:
+ v_wmma_scale_f32_16x16x128_f8f6f4 v[0:7], v[8:23], v[24:39], 0, v255, 0
+ s_endpgm
+.Lfunc_end0:
+; ScratchSize: 0
+; Occupancy: 1
+"""
+        log = """********** GREEDY REGISTER ALLOCATION **********
+can reassign: %43 from $vgpr1 to $vgpr2
+********** REWRITE VIRTUAL REGISTERS **********
+********** Function: f
+> $vgpr0 = V_WMMA_SCALE_F32_16X16X128_F8F6F4_f8_f8_w32_threeaddr $vgpr1, $vgpr2, 8, 0, 0, killed $vgpr0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, implicit $exec
+> S_ENDPGM 0
+"""
+
+        def scales(text, mode):
+            return verifier.wmma_scales(text, "f", mode)[1]
+
+        self.assertEqual(scales(asm, None), (255,))
+        self.assertEqual(scales(log, True), (0,))
+        self.check_proofs(
+            [("wmma_scale", (255,), (0,))],
+            [("wmma_scale", scales(asm.replace("v255", "v256"), None), (0,)),
+             ("wmma_scale", (0,), scales(log.replace("killed $vgpr0", "killed $vgpr300"), True))],
+        )
+        for text, mode in [
+            (asm.replace("ScratchSize: 0", "ScratchSize: 4"), None),
+            (asm.replace("Occupancy: 1", "Occupancy: 2"), None),
+            (log, False), (log.replace("can reassign:", ""), True),
+            (log.replace("> S_ENDPGM 0", ""), True),
+            (log.replace("killed $vgpr0", "%1"), True),
+        ]:
+            with self.assertRaises(ValueError):
+                scales(text, mode)
+
     def test_mir_lo256(self):
         def group(start):
             return "$" + "_".join(f"vgpr{i}" for i in range(start, start + 32))

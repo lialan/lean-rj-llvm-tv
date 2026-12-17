@@ -449,6 +449,12 @@ The `kind` column identifies the property proved. Each check has a limited scope
   live 32-register tuples and one result restricted to v0–v255. The tuples
   must be disjoint, avoid the result and fit within v0–v511, with at least
   one starting above v255. It excludes spill costs and allocator heuristics.
+* `wmma_scale` needs both revisions' llc output for the ordinary GFX1250
+  run and all three assertions-enabled register allocation runs (including
+  stderr). Lean checks that physical scale operands are below v256. The
+  extractor checks the reported zero scratch size and occupancy of one in
+  assembly, and whether local reassignment candidates appear in the final
+  three runs. It does not prove allocator decisions or hardware occupancy.
 * `mir_wait` checks the placement of GFX12 `VA_VDST(0)` immediately before a
   global load or store with a read-after-write, write-after-read or write-after-write
   conflict with inline assembly in expert scheduling mode. It checks absence for

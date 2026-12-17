@@ -4978,6 +4978,13 @@ theorem {name} :
      {bits} ∈ encodings) := by decide
 #print axioms {name}
 """
+    if pair[0] == "wmma_scale":
+        _, old, new = pair
+        return f"""
+theorem {name} :
+    (∀ v ∈ ({list(old)} ++ {list(new)} : List Nat), v < 256) := by decide
+#print axioms {name}
+"""
     if pair[0] == "lo256":
         _, low, wide = pair
         return f"""
@@ -6384,7 +6391,87 @@ def tensor_cases(after, output):
             )
 
 
+def wmma_scales(text, fn, mode):
+    if mode is None:
+        require(
+            re.findall(r'^\s*\.amd_amdgpu_isa "([^"]+)"$', text, re.M)
+            == ["amdgpu12.50-unknown-unknown-unknown-gfx1250"]
+            and re.findall(r"^; (?:ScratchSize|Occupancy): .+$", text, re.M)
+            == ["; ScratchSize: 0", "; Occupancy: 1"],
+            "unexpected WMMA target, scratch size or occupancy",
+        )
+        ops = kernel_output(text, fn, None)
+        lines = [x for x in ops if "wmma" in x]
+        pattern = (
+            r"v_wmma_scale_f32_16x16x128_f8f6f4 (?:v\[\d+:\d+\], ){3}0, "
+            r"(?:0|v(\d+)), (?:0|v(\d+))"
+        )
+    else:
+        # Earlier rewrite dumps still contain virtual scale registers.
+        marker = "********** REWRITE VIRTUAL REGISTERS **********\n"
+        _, found, final = text.rpartition(marker)
+        require(
+            found and final.startswith(f"********** Function: {fn}\n")
+            and final.rstrip().endswith("> S_ENDPGM 0")
+            and "GREEDY REGISTER ALLOCATION" in text
+            and ("can reassign:" in text) == mode,
+            "incomplete or unexpected reassignment diagnostics",
+        )
+        lines = [x for x in final.splitlines() if x.startswith("> ") and "WMMA" in x]
+        scale = r"(?:0|(?:killed )?\$vgpr(\d+))"
+        pattern = (
+            r"> .* = V_WMMA_SCALE_F32_16X16X128_F8F6F4_f8_f8_w32_threeaddr "
+            rf"[^,]+, [^,]+, 8, 0, {scale}, {scale}(?:, 0){{10}}, implicit \$exec"
+        )
+    regs = []
+    for line in lines:
+        match = re.fullmatch(pattern, line)
+        require(match, "unexpected WMMA scale operands")
+        regs.extend(int(x) for x in match.groups() if x is not None)
+    require(regs, "no physical WMMA scales")
+    return lines, tuple(regs)
+
+
+def wmma_cases(before, after, output):
+    require(output, "WMMA allocation requires assembly and regalloc logs")
+    cmd = "; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s"
+    stress = (
+        "; RUN: %if asserts %{ llc -mtriple=amdgpu12.50 -stress-regalloc=24 "
+        "-mattr=-needs-lds-flush-for-async-lds-access "
+    )
+    runs = [cmd]
+    for option in ["", "-enable-local-reassign=true ", "-enable-local-reassign=false "]:
+        check = "REASSIGN" if "true" in option else 'NO-REASSIGN --implicit-check-not="can reassign:"'
+        runs.append(
+            stress + option + "-debug-only=regalloc -o /dev/null %s 2>&1 | FileCheck %s "
+            + "--check-prefix=" + check + " %}"
+        )
+    names = re.findall(r"^define amdgpu_kernel void @(\w+)\(", after, re.M)
+    count = after.count("call <8 x float> @llvm.amdgcn.wmma.scale.f32.16x16x128.")
+    require(
+        before.replace("-stress-regalloc=16 ", "-stress-regalloc=24 ") == after
+        and after.splitlines()[:4] == runs and after.count("RUN:") == 4
+        and len(names) == after.count("define ") == 1 and count > 0
+        and re.findall(r"^; (?:CHECK|(?:NO-)?REASSIGN).*", after, re.M)
+        == ["; REASSIGN: can reassign:", "; NO-REASSIGN: GREEDY REGISTER ALLOCATION",
+            "; CHECK: ; ScratchSize: 0", "; CHECK: ; Occupancy: 1"],
+        "unexpected WMMA allocation test",
+    )
+    fn = names[0]
+    for line, mode in enumerate([None, False, True, False], 1):
+        try:
+            (a, old), (b, new) = [wmma_scales(t, fn, mode) for t in output(line)]
+            require(len(a) == len(b) == count, "missing WMMA instructions")
+        except ValueError as e:
+            yield fn, line, "wmma_scale", None, str(e)
+        else:
+            yield fn, line, "wmma_scale", (a, b, "scale VGPRs", ("wmma_scale", old, new)), ""
+
+
 def cases(before, after, output=None):
+    if "-stress-regalloc=" in after and "@llvm.amdgcn.wmma.scale." in after:
+        yield from wmma_cases(before, after, output)
+        return
     if (
         not before
         and "; CHECK-COUNT-2: v_readfirstlane_b32" in after
