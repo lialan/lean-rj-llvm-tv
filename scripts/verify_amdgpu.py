@@ -3004,6 +3004,7 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
     shape, steps, loads = [], [], []
     written, pending, addresses = set(), set(), set()
     kernarg_addresses = set()
+    loop_addresses = []
 
     def fresh(key, count):
         return [slots.setdefault((key, j), 256 + len(slots)) for j in range(count)]
@@ -3025,6 +3026,9 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
     setup = "s_mov_b32 exec_lo, 63" in ops and any(
         x.startswith(("global_load_async_to_lds_", "tensor_load_to_lds ")) for x in ops
     )
+    pipeline = loop is not None and not any(x.startswith("tensor_load_to_lds ") for x in ops)
+    if pipeline:
+        setup = False
     barrier = setup and "s_barrier_wait -1" in ops
     exec_version = 0
     for i in range(len(ops) - 1):
@@ -3091,15 +3095,76 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
                 require(op == "s_cbranch_scc1", "unsupported conditional branch")
                 require(len(loop) == 1 and line.split()[-1] + ":" in ops, "bad backedge")
                 loop.append(len(steps))
+            # GFX1250 interleaves SMEM and VMEM with an implicit XCNT
+            # drain (SIInsertWaitcnts). It does not complete scalar loads.
+            if pipeline and op.startswith("s_load_"):
+                addresses.clear()
+                loop_addresses.clear()
+                require(len(groups) == 2 and len(groups[1]) == 2, "bad scalar address")
+                kernarg_addresses.update(groups[1])
+            if op in ("global_load_async_to_lds_b32", "global_load_b32", "global_store_b32"):
+                if pipeline:
+                    kernarg_addresses.clear()
+                loop_addresses.append((op, regs))
+                addresses.update(regs)
+            if line == "s_wait_xcnt 0x0":
+                loop_addresses.clear()
+            if form == "s_wait_xcnt 0x1":
+                require(
+                    len(loop) == 1
+                    and [op for op, _ in loop_addresses]
+                    == ["global_load_async_to_lds_b32", "global_load_b32"],
+                    "expected two outstanding addresses",
+                )
+                loop_addresses.pop(0)
+                addresses.clear()
+                addresses.update(loop_addresses[0][1])
+                shape.append(form)
+                continue
+            # In the pipeline prologue the low add can straddle the two
+            # first-lane reads. Record each write at issue (one read can
+            # overwrite the low input), aligning only the shape and slots.
+            if pipeline and not loop and form == "s_add_co_u32 s<1>, s<1>, 8":
+                reads = [
+                    "s_wait_loadcnt 0x1", "v_readfirstlane_b32 s<1>, v2",
+                    "s_wait_loadcnt 0x0", "v_readfirstlane_b32 s<1>, v3",
+                ]
+                pos = len(shape) - 4 if shape[-4:] == reads else len(shape)
+                step(regs[1:], regs[:1], fresh(("low", pos), 1))
+                shape.insert(pos, form)
+                continue
+            if pipeline and not loop and op == "v_readfirstlane_b32":
+                require(re.fullmatch(r"v_readfirstlane_b32 s<1>, v[23]", form), "bad lane read")
+                epoch = sum(x.startswith("v_readfirstlane_b32 ") for x in shape)
+                step([], regs, fresh(("lane", epoch), 1))
+                shape.append(form)
+                continue
+            if form == "s_add_co_ci_u32 s<1>, s<1>, 0":
+                # Waits, moves and first-lane reads preserve SCC.
+                skip = ("v_mov_b32_e32 ", "s_wait_loadcnt ", "v_readfirstlane_b32 ")
+                prev = next((x for x in reversed(shape) if not x.startswith(skip)), "")
+                require(
+                    re.fullmatch(r"s_add_co_u32 s<1>, s<1>, [48]", prev),
+                    "missing low address carry",
+                )
+                shape.append(form)
+                step(regs[1:], regs[:1], fresh(len(shape), 1))
+                continue
             if re.fullmatch(
                 r"s_cbranch_scc1 \.LBB\d+_\d+|s_cmp_lt_[iu]32 s<1>, s<1>"
-                r"|global_load_async_to_lds_b32 v\d+, v\d+, s<2> offset:(?:8|12)",
+                r"|global_load_async_to_lds_b32 v\d+, v\d+, s<2> offset:(?:4 nv|8|12)"
+                r"|global_load_b32 v\d+, v\d+, s<2> offset:4|s_wait_asynccnt 0x2",
                 form,
             ):
-                if op == "global_load_async_to_lds_b32":
-                    addresses.update(regs)
                 shape.append(form)
                 step(regs)
+                continue
+            if re.fullmatch(
+                r"s_add_nc_u64 s<2>, s<2>, [48]|s_lshl2_add_u32 s<1>, s<1>, s<1>", form
+            ):
+                count = len(groups[0])
+                shape.append(form)
+                step(regs[count:], regs[:count], fresh(len(shape), count))
                 continue
             # Keep all loop reads explicit, even copies. Each corresponding
             # instruction supplies a shared result after its inputs agree.
@@ -3151,7 +3216,7 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
             kernarg_addresses.clear()
             addresses.clear()
             continue
-        if line == "s_wait_loadcnt 0x0":
+        if line == "s_wait_loadcnt 0x0" and loop is None:
             addresses.clear()
         if op.startswith(("global_load_", "global_store_async_", "cluster_load_async_")) or (
             op.startswith("buffer_atomic_") and op.endswith("_f64")
@@ -8429,7 +8494,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "async_loop": (
             "asynchronous loop operands",
-            "We compared stage order and scalar inputs at loop entry, an arbitrary iteration and exit. This assumes shared operation results and excludes memory effects and hardware timing.",
+            "We compared stage order and scalar inputs at loop entry, an arbitrary iteration and exit. We assume shared operation results and the GFX1250 implicit XCNT drain between scalar and vector memory operations. This excludes memory effects and hardware timing.",
         ),
         "async_flow": (
             "asynchronous transfer operands",

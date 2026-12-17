@@ -2279,6 +2279,47 @@ define amdgpu_kernel void @f() {
             "changed async stages",
         )
 
+    def test_async_pipeline(self):
+        start = ["s_load_b32 s11, s[4:5], 0x44 nv"]
+        add = "s_add_co_u32 s6, s8, 8"
+        reads = [
+            "s_wait_loadcnt 0x1",
+            "v_readfirstlane_b32 s16, v2",
+            "s_wait_loadcnt 0x0",
+            "v_readfirstlane_b32 s17, v3",
+        ]
+        tail = [
+            "s_add_co_ci_u32 s7, s9, 0",
+            ".LBB2_1:",
+            "global_load_b32 v2, v1, s[6:7]",
+            "s_add_co_u32 s4, s15, 8",
+            "s_wait_xcnt 0x0",
+            "global_load_async_to_lds_b32 v3, v1, s[6:7] offset:4 nv",
+            "global_load_b32 v4, v1, s[0:1]",
+            "s_wait_kmcnt 0x0",
+            "s_wait_xcnt 0x1",
+            "s_add_nc_u64 s[6:7], s[6:7], 4",
+            "s_wait_xcnt 0x0",
+            "s_cmp_lt_i32 s14, s11",
+            "s_cbranch_scc1 .LBB2_1",
+            "s_endpgm",
+        ]
+        old = start + [add] + reads + tail
+        new = start + reads + [add] + tail
+        clobber = [x.replace("s16, v2", "s8, v2") for x in new]
+        self.check_proofs(
+            [verifier.async_loop(old, new)[-1]],
+            [verifier.async_loop(old, clobber)[-1]],
+        )
+        # A branch alone cannot drain SMEM. A VMEM issue drains the address
+        # read, but the load result still needs KMCNT.
+        with self.assertRaisesRegex(ValueError, "pending kernarg address"):
+            verifier.async_loop(old, [x for x in new if x != tail[2]])
+        with self.assertRaisesRegex(ValueError, "pending scalar load"):
+            verifier.async_loop(old, [x for x in new if x != "s_wait_kmcnt 0x0"])
+        with self.assertRaisesRegex(ValueError, "pending global load address"):
+            verifier.async_loop(old, [x.replace("s[6:7], s[6:7]", "s[0:1], s[0:1]") for x in new])
+
     def test_async_setup(self):
         def body(ops):
             return (
