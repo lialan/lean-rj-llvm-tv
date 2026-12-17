@@ -767,8 +767,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   Modeling BCNT as population and MBCNT as separate low and high prefix counts,
   Lean proves that rank zero selects the first active lane and that the wave
   delta and each active lane's stored word agree with serialized lane order.
-  For both combined paths, Lean proves that on nonempty EXEC exactly one
-  active lane has rank zero. Given the prior word at that lane, the pinned
+  For both combined paths, Lean derives the election mask from the U32
+  comparison with zero. CMPX and CMP followed by AND_SAVEEXEC select
+  the same first active lane on nonempty EXEC. Given the prior word
+  at that lane, the pinned
   `readFirstLane` model returns it regardless of the other lanes' contents.
   This assumes a shared atomic address and a returning atomic add.
   For varying addends combined by DPP, the extractor checks the complete

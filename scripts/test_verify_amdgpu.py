@@ -854,6 +854,8 @@ buffer_store_dword v4, off, s[0:3], 0
 .LBB1_6:
 s_endpgm"""
         for old, new in [
+            ("v_cmp_eq_u32_e32 vcc_lo, 0, v0", "v_cmp_eq_u32_e32 vcc_lo, 1, v0"),
+            ("s_and_saveexec_b32 s10, vcc_lo", "s_and_saveexec_b32 s10, s8"),
             ("v1, 0, v0, s10", "v1, 0, v0, s8"),
             ("v1, 0, v0, s10", "v1, v0, 0, s10"),
             ("v_add_nc_u32_e32 v4, s4, v0", "v_add_nc_u32_e32 v4, s4, v1"),
@@ -910,6 +912,7 @@ s_endpgm"""
             ("s_wait_loadcnt 0x0", "s_waitcnt vmcnt(0)"),
             ("s_wait_loadcnt 0x0\nv_readfirstlane_b32 s4, v1", "v_readfirstlane_b32 s4, v1\ns_wait_loadcnt 0x0"),
             ("exec_hi, v0", "exec_lo, v0"),
+            ("v_cmpx_eq_u32_e32", "v_cmpx_ne_u32_e32"),
             ("s14, s[14:15]", "s14, exec"),
             ("s14, s14, 5", "s14, s14, 6"),
             ("s4, v1", "s4, v0"),

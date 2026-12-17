@@ -5971,27 +5971,40 @@ private theorem rankZero {w : Nat} (hw : w ≤ 64) (p : Nat → Bool) (i : Fin w
   rw [rankCount, ← BitVec.toNat_inj, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
   simp [List.countP_eq_zero]
 
--- Only elected lanes receive the atomic result. Other lanes retain arbitrary words.
+private def electionMask {w : Nat} (active : BitVec w) :=
+  let ranks := Vector.ofFn fun i : Fin w => BitVec.ofNat 32 (laneRank active.getLsbD i)
+  voteCmp false active (Vector.replicate w 0) ranks
+
+-- CMPX writes EXEC directly. CMP followed by SAVEEXEC intersects it with EXEC again.
 private def atomicBroadcast {w : Nat} (active : BitVec w) (old : BitVec 32) : Prop :=
-  active ≠ 0 →
-    let elected := fun i : Fin w =>
-      active.getLsbD i = true ∧ BitVec.ofNat 32 (laneRank active.getLsbD i) = 0
-    (∀ i, elected i ↔ i.val = RjArith.Lane.firstActiveLane active) ∧
-    ∀ rest : RjArith.Vgpr w,
-      RjArith.Lane.readFirstLane 0 0 active
-        (Vector.ofFn fun i => if elected i then old else rest[i]) = .ok old
+  let mask := electionMask active
+  (andSaveexec mask active).exec = mask ∧
+    (active ≠ 0 →
+      (∀ i : Fin w, mask.getLsbD i ↔ i.val = RjArith.Lane.firstActiveLane active) ∧
+      ∀ rest : RjArith.Vgpr w, RjArith.Lane.readFirstLane 0 0 active
+        (RjArith.Vgpr.mapExec mask rest fun _ => old) = .ok old)
 
 private theorem atomicBroadcastOk {w : Nat} (hw : w ≤ 64) (active : BitVec w) (old : BitVec 32) :
     atomicBroadcast active old := by
-  intro h elected
+  unfold atomicBroadcast
+  intro mask
+  constructor
+  · simp only [mask, electionMask, voteCmp_eq, andSaveexec, storeExec, andB, withScc]
+    rw [BitVec.and_comm active, BitVec.and_assoc, BitVec.and_self]
+  intro h
+  have elected (i : Fin w) : mask.getLsbD i ↔
+      active.getLsbD i = true ∧ BitVec.ofNat 32 (laneRank active.getLsbD i) = 0 := by
+    simp only [mask, electionMask, voteCmp_eq, Bool.false_eq_true, ↓reduceIte, irEqual,
+      BitVec.getLsbD_and, RjArith.getLsbD_laneMask, dite_eq_left i.isLt]
+    simp [and_comm]
+    exact fun _ => eq_comm
   obtain ⟨live, lower⟩ := RjArith.Lane.firstActiveLane_spec active h
   have bound : RjArith.Lane.firstActiveLane active < w := by
     apply Nat.lt_of_not_ge
     intro ge
     simp [BitVec.getLsbD_of_ge active _ ge] at live
-  have unique (i : Fin w) : elected i ↔ i.val = RjArith.Lane.firstActiveLane active := by
-    unfold elected
-    rw [rankZero hw]
+  have unique (i : Fin w) : mask.getLsbD i ↔ i.val = RjArith.Lane.firstActiveLane active := by
+    rw [elected, rankZero hw]
     constructor
     · rintro ⟨hi, earlier⟩
       apply Nat.le_antisymm
@@ -6003,7 +6016,7 @@ private theorem atomicBroadcastOk {w : Nat} (hw : w ≤ 64) (active : BitVec w) 
   refine ⟨unique, fun rest => ?_⟩
   have chosen := (unique ⟨_, bound⟩).mpr rfl
   change Except.ok (RjArith.Vgpr.lane _ _) = _
-  simp [RjArith.Vgpr.lane, bound, chosen]
+  simp [RjArith.Vgpr.lane, RjArith.Vgpr.mapExec, bound, ← BitVec.getLsbD_eq_getElem, chosen]
 
 -- Lists denote sums of the indexed words modulo 2^32. Concatenation
 -- represents addition, preserving repeated inputs as well as their order.
@@ -8482,10 +8495,10 @@ def verify(out, proofs):
     }
     if mir_votes or asm_votes:
         prelude += VOTE_LANES
-    if kinds & {"wqm_constant", "wqm_scan"}:
-        prelude += ATOMIC_LEMMAS
     if asm_votes or "vote_vcc" in kinds:
         prelude += VOTE_COMPARE
+    if kinds & {"wqm_constant", "wqm_scan"}:
+        prelude += ATOMIC_LEMMAS
     if asm_votes:
         prelude += VOTE_LEMMAS
     if any(pair[-1] in ("bit_select", "scalar_bit_select") for pair in goals.values()):
