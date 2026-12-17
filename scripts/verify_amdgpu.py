@@ -3343,9 +3343,12 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
             op.startswith("buffer_atomic_") and op.endswith("_f64")
         ):
             addresses.update(regs)
-        if line == "s_load_b64 s[2:3], s[0:1], 0x24 nv":
-            # The unknown OS ABI uses a different kernarg pair. Keep this
-            # load in order and observe the actual address at issue.
+        if (
+            line == "s_load_b64 s[2:3], s[0:1], 0x24 nv"
+            or form == "s_load_b64 s<2>, s<2>, 0x0"
+        ):
+            # The unknown OS kernarg pair and indirect scalar loads need
+            # the actual address at issue. Keep these reads in order.
             shape.append(form)
             step(groups[1], groups[0], fresh(len(shape), 2))
             pending.update(groups[0])

@@ -2062,6 +2062,34 @@ define amdgpu_kernel void @f(ptr addrspace(1) %out) {
         with self.assertRaisesRegex(ValueError, "Attributor"):
             list(verifier.cases(old, new.replace("id.z", "id.y")))
 
+    def test_indirect_packed_load(self):
+        def kernel(addr):
+            return [
+                f"s_load_b64 {addr}, s[4:5], 0x24 nv",
+                "s_wait_kmcnt 0x0",
+                f"s_load_b64 s[0:1], {addr}, 0x0",
+                "s_wait_kmcnt 0x0",
+                "s_mov_b64 s[2:3], s[0:1]",
+                "v_pk_fma_f64 v[2:5], s[0:3], 0x40590000, v[2:5]",
+                f"global_store_b128 v0, v[2:5], {addr} scale_offset",
+                "s_endpgm",
+            ]
+
+        old = kernel("s[8:9]")
+        new = kernel("s[6:7]")
+        self.check_proofs([verifier.arithmetic_dataflow(old, new, True)[-1]], [])
+        for i in (2, 6):
+            bad = new.copy()
+            bad[i] = bad[i].replace("s[6:7]", "s[8:9]")
+            with self.assertRaisesRegex(ValueError, "different arithmetic inputs"):
+                verifier.arithmetic_dataflow(old, bad, True)
+        for i in (1, 3):
+            with self.assertRaisesRegex(ValueError, "pending scalar load"):
+                verifier.arithmetic_dataflow(old, new[:i] + new[i + 1:], True)
+        bad = new[:3] + ["s_mov_b64 s[6:7], 0"] + new[3:]
+        with self.assertRaisesRegex(ValueError, "pending kernarg address"):
+            verifier.arithmetic_dataflow(old, bad, True)
+
     def test_packed_fp64_broadcasts(self):
         def kernel(pair, literal, reverse):
             copies = [
