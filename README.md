@@ -658,7 +658,7 @@ to reject divergent model pins.
 | Dependency | Revision | Role |
 |---|---|---|
 | Lean 4 | `leanprover/lean4:v4.36.0` (`lean-toolchain`) | prover and kernel; install with [elan](https://github.com/leanprover/elan) |
-| [lialan/lean-rj-isa](https://github.com/lialan/lean-rj-isa) | `3ef6b68811c0` | gfx1250 decoder, machine model and its asynchronous mode, memory lifting, the generic per-lane lifting in `RjIsa/Logic/Cdna5/Lift/`, and (frozen) the ELF loader |
+| [lialan/lean-rj-isa](https://github.com/lialan/lean-rj-isa) | `843d9bcc59a6` | gfx1250 decoder, machine model and its asynchronous mode, memory lifting, the generic per-lane lifting in `RjIsa/Logic/Cdna5/Lift/`, and (frozen) the ELF loader |
 | [lialan/lean-rj-arith](https://github.com/lialan/lean-rj-arith) | `afb4a5be4ae5` | arithmetic library, through lean-rj-isa (one copy) |
 | lean-nano-llvm | `67c0badcc046`, branch `vendor/lean-nano-llvm-fork` of this repository | LLVM IR parser and semantics; port of [arco-compilers/lean-nano-llvm](https://github.com/arco-compilers/lean-nano-llvm) `ae86a936` from Lean v4.28 to v4.36, plus the work-item intrinsics, the prefetch intrinsics and the AMDGPU raw buffer intrinsics (`docs/port.md`) |
 | rocjitsu | `e74d2436` | reference semantics that lean-rj-isa follows; not a build dependency |

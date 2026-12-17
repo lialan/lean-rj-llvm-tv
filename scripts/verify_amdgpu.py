@@ -14,11 +14,12 @@ from pathlib import Path
 from urllib.parse import quote
 
 ROOT = "llvm/test/CodeGen/AMDGPU/"
-ISA = "3ef6b68811c09f98d17489e7cfbe02102f810003"
+ISA = "843d9bcc59a644a1776a7b06faace214a060d884"
 MODEL = "afb4a5be4ae515041daaa4c82c920bd57910aabb"
 REG = r"(?:s|v|ttmp)[0-9]+"
 IMPORTS = """import RjIsa.Machine.Dependencies
 import RjIsa.Machine.Mode
+import RjIsa.Machine.Routing
 import RjIsa.Encoding
 import RjArith.Int.Carry
 import RjArith.Int.Mul
@@ -33,7 +34,7 @@ import RjArith.Scalar.Field
 import RjArith.Int.Bitfield
 import RjArith.Int.Shift
 import RjArith.Int.Bitop3
-open RjIsa.Machine.Mode RjIsa.Glue.Vfp
+open RjIsa.Machine.Mode RjIsa.Machine.Routing RjIsa.Glue.Vfp
 open RjArith.Int RjArith.Scalar RjArith.Float RjIsa.Machine.Dependencies
 set_option linter.unusedSimpArgs false
 set_option maxHeartbeats 2000000
@@ -6193,13 +6194,13 @@ def shuffle_map(ir, wave):
         )
         if lo:
             require(not lo[1] or int(lo[1]) == min(wave, 33), "mbcnt.lo range")
-            expr, bound = "min i 32", min(wave - 1, 32)
+            expr, bound = "(mbcntLo i)", min(wave - 1, 32)
         elif hi:
             require(
-                values.get(hi[2]) == "min i 32" and (not hi[1] or int(hi[1]) == wave),
+                values.get(hi[2]) == "(mbcntLo i)" and (not hi[1] or int(hi[1]) == wave),
                 "mbcnt.hi input or range",
             )
-            expr, bound = "i", wave - 1
+            expr, bound = "(mbcntHi i (mbcntLo i))", wave - 1
         else:
             m = re.fullmatch(
                 r"(add|sub|xor|and|shl)( nuw nsw| nsw)? i32 (%\w+), (-?\d+)", op
@@ -6245,11 +6246,10 @@ def shuffle_map(ir, wave):
             return "address", f"{values[key]} % 4294967296"
         return "lane", f"{values[key]} % {wave}"
     if op == "permlane64.i32(i32 %val)" and wave == 64:
-        return "lane", "(i ^^^ 32)"
+        return "lane", "permlane64Source lane"
     rotate = re.fullmatch(r"ds\.swizzle\(i32 %val, i32 (\d+)\)", op)
     require(rotate and int(rotate[1]) & ~0x3E0 == 0xC000, "unsupported swizzle")
-    shift = (int(rotate[1]) >> 5) & 31
-    return "lane", f"(i / 32 * 32 + (i + {shift}) % 32)"
+    return "lane", f"(RjArith.Lane.swizzleSource {int(rotate[1])} (BitVec.ofNat 32 i)).toNat"
 
 
 def shuffle_cases(before, after, output):

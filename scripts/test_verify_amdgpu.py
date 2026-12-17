@@ -1002,11 +1002,16 @@ ret <2 x i8> %r
         w64 = run.replace("-passes", "-mattr=+wavefrontsize64 -passes")
         add1 = source.replace(", 35", ", 1")
         rotate1 = target.replace("49248", "49184")
+        swap = target.replace("ds.swizzle(i32 %val, i32 49248)", "permlane64.i32(i32 %val)")
+        xor = source.replace("add i32 %i, 35", "xor i32 %i, 32")
+        self.assertIsNone(extract(run, xor, swap))
         proofs = {
             extract(run, source, target): "case1",
             extract(run, add1, rotate1): "case2",
             extract(w64, add1, rotate1): "case3",
             extract(run, add1, target): "case4",
+            extract(w64, xor, swap): "case5",
+            extract(w64, xor.replace(", 32", ", 16"), swap): "case6",
         }
         with tempfile.TemporaryDirectory() as tmp, patch.object(
             verifier,
@@ -1015,7 +1020,7 @@ ret <2 x i8> %r
         ):
             self.assertEqual(
                 verifier.verify(Path(tmp), proofs),
-                {"case1": "PROVED", "case2": "PROVED"},
+                {"case1": "PROVED", "case2": "PROVED", "case5": "PROVED"},
             )
 
     def test_fp8_four_lanes(self):
