@@ -7984,6 +7984,34 @@ def mir_half(src, dst):
     return 16, f"toHalf (v0.setWidth 8).{cast}", f"toHalf {arg}", "inttofp", signed
 
 
+def mir_round_loop(raw, checks):
+    # The checked window omits the branch. Quantify over every incoming
+    # MODE so that the proof applies equally to entry and the back edge.
+    denorm = "S_SETREG_IMM32_B32 3, 2305"
+    require(
+        len(raw) == 6
+        and raw[1].startswith("liveins: ")
+        and raw[2] == denorm + ", implicit-def $mode, implicit $mode"
+        and " = V_FRACT_F64_e32 " in raw[3]
+        and " = V_INTERP_P1LL_F16 " in raw[4]
+        and all("implicit $mode" in op for op in raw[3:5])
+        and checks[:1] == [("", denorm)]
+        and all(k == "-NEXT" for k, _ in checks[1:]),
+        "unsupported MODE loop",
+    )
+    state = "(write v0 2305 3)"
+    reads, observed = [], []
+    for _, op in checks[1:]:
+        m = re.fullmatch(r"S_SETREG_IMM32_B32 ([0-3]), (2177|2305)", op)
+        if m:
+            state = f"(write {state} {m[2]} {m[1]})"
+        else:
+            reads.append(op)
+            observed.append(f"modeRoundF16F64 {state}")
+    require(reads == ["V_FRACT_F64", "V_INTERP_P1LL_F16"], "changed loop consumers")
+    return 64, ("0", "3"), tuple(observed), "round"
+
+
 def mir_round(raw, checks, dst):
     # A partial CHECK-NOT only supports a claim about the preceding write.
     # For a complete path also check FP16_OVFL at each consumer.
@@ -7991,6 +8019,8 @@ def mir_round(raw, checks, dst):
         raw[:1] == ["bb.0:"] and not any(x.startswith("bb.") for x in raw[1:]),
         "unsupported MODE blocks",
     )
+    if raw[-1] == "S_BRANCH %bb.0":
+        return mir_round_loop(raw, checks)
     src = mir_operations(raw)
     partial = ("-LABEL", "bb.0:") in checks
     if partial:
@@ -10101,7 +10131,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "mir_round": (
             "MIR rounding fields",
-            "We assumed RNE at entry. For a partial negative check we proved only preservation of MODE bits 3:2 by the specified write. For a complete path we checked those bits at F64 and bit 23 at the listed consumers.",
+            "For a loop we checked RNE at F64 and RTZ at F16 interpolation for every MODE entering the checked window. Other paths assume RNE at entry. A partial negative check covers only preservation of bits 3:2 by the specified write. A complete path also checks bit 23 at the listed consumers.",
         ),
         "mir_ovfl": (
             "MIR overflow modes",

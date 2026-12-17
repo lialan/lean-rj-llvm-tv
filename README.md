@@ -555,7 +555,9 @@ The `kind` column identifies the property proved. Each check has a limited scope
   memory-model refinement are outside the proof.
 * `mode` compares MODE bits 3:2 given round-to-nearest-even at entry.
   `mir_round` checks preservation across a denormal write or checks rounding
-  and overflow at the listed consumers. These and the overflow traces use
+  and overflow at the listed consumers. In a self-loop the checked window
+  must select RNE at F64 and RTZ at F16 interpolation for any incoming MODE,
+  including the value carried around the back edge. These and the overflow traces use
   `RjIsa.Machine.Mode` for successful SETREG writes and VFP field reads.
   Register access permissions and FP results are outside these checks.
 * `bf16` checks

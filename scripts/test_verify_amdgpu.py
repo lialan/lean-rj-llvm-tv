@@ -1234,6 +1234,44 @@ body: |
             [extract(doc)[-1]], [extract(doc.replace("2305", "2177"))[-1]]
         )
 
+    def test_mir_rounding_loop(self):
+        text = """# RUN: llc -mtriple=amdgpu9.00 -passes=si-mode-register  %s -o - | FileCheck %s
+---
+# CHECK-LABEL: name: loop
+# CHECK: S_SETREG_IMM32_B32 3, 2305
+# CHECK-NEXT: S_SETREG_IMM32_B32 0, 2177
+# CHECK-NEXT: V_FRACT_F64
+# CHECK-NEXT: S_SETREG_IMM32_B32 3, 2177
+# CHECK-NEXT: V_INTERP_P1LL_F16
+name: loop
+body: |
+  bb.0:
+    liveins: $vgpr0, $vgpr1_vgpr2
+    S_SETREG_IMM32_B32 3, 2305, implicit-def $mode, implicit $mode
+    $vgpr1_vgpr2 = V_FRACT_F64_e32 $vgpr1_vgpr2, implicit $mode, implicit $exec
+    $vgpr3 = V_INTERP_P1LL_F16 0, $vgpr0, 2, 1, 0, 0, 0, implicit $mode, implicit $m0, implicit $exec
+    S_BRANCH %bb.0
+...
+"""
+
+        def extract(after):
+            (row,) = verifier.mir_cases(text.split("---")[0], after)
+            return row[3]
+
+        for old, bad in (
+            ("V_FRACT_F64", "V_FRACT_F32"),
+            ("S_BRANCH %bb.0", "S_BRANCH %bb.1"),
+            ("CHECK-NEXT: V_INTERP", "CHECK: V_INTERP"),
+        ):
+            self.assertIsNone(extract(text.replace(old, bad)))
+        self.check_proofs(
+            [extract(text)[-1]],
+            [
+                extract(text.replace("# CHECK-NEXT: S_SETREG_IMM32_B32 0, 2177\n", ""))[-1],
+                extract(text.replace("3, 2177", "3, 2305"))[-1],
+            ],
+        )
+
     def test_mir_rounding_after_saturation(self):
         write = "S_SETREG_IMM32_B32 {}, 1473, implicit-def $mode, implicit $mode"
         raw = """bb.0:
