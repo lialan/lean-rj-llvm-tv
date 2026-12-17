@@ -2812,8 +2812,11 @@ def scheduled_words(ops, xcnt):
         if line == "s_clause 0x1":
             require(
                 i + 2 < len(ops)
-                and all(x.startswith("s_load_") for x in ops[i + 1 : i + 3]),
-                "invalid load clause",
+                and any(
+                    all(x.startswith(prefix) for x in ops[i + 1 : i + 3])
+                    for prefix in ("s_load_", "global_store_")
+                ),
+                "invalid memory clause",
             )
             continue
         # Both halves of VOPD read the state at issue.
@@ -2847,10 +2850,10 @@ def scheduled_words(ops, xcnt):
                 "special register",
             )
             load = re.fullmatch(
-                r"s_load_b(32|64|96|128) s<(\d+)>, s<2>, 0x[\da-f]+(?: nv)?", form
+                r"s_load_b(32|64|96|128|256) s<(\d+)>, s<2>, 0x[\da-f]+(?: nv)?", form
             )
             store = re.fullmatch(
-                r"global_store_b32 v<2>, v<1>, off"
+                r"global_store_b32 v<2>, v<1>, off|global_store_b128 v<2>, v<4>, off"
                 r"|ds_store_b64 v<1>, v<2>(?: offset:\d+)?"
                 r"|ds_store_2addr_b32 v<1>, v<1>, v<1>(?: offset0:\d+)? offset1:\d+",
                 form,
@@ -2868,13 +2871,16 @@ def scheduled_words(ops, xcnt):
                     i and ops[i - 1].startswith("s_cmp_eq_u32 "), "missing comparison"
                 )
                 regs.append("scc")
+            elif form == "v_mov_b16_e32 v<1>.h, v<1>.l":
+                # The lower half survives the partial write.
+                regs.append(regs[0])
             elif form == "s_addk_co_i32 s<1>, 0xc60":
                 regs.append(regs[0])
             elif re.fullmatch(
                 r"v_add_co_u32 v<1>, (?:s<1>|vcc_lo), s<1>, v<1>"
                 r"|v_(?:mad_co_u64_u32 v<2>, null, [sv]<1>, [sv]<1>, v<2>"
                 r"|add_nc_u64_e32 v<2>, s<2>, v<2>|lshl_add_u64 v<2>, v<2>, 2, s<2>"
-                r"|lshlrev_b64_e32 v<2>, 2, v<2>|mov_b64_e32 v<2>, s<2>)",
+                r"|lshlrev_b64_e32 v<2>, 2, v<2>|mov_b64_e32 v<2>, (?:s<2>|0|16))",
                 form,
             ):
                 count = 2
@@ -2883,7 +2889,8 @@ def scheduled_words(ops, xcnt):
                     re.fullmatch(
                         r"s_getreg_b32 s<1>, hwreg\(HW_REG_IB_STS2, 6, 4\)"
                         r"|s_(?:bfe_u32|and_b32|add_co_i32|mul_i32|lshl_b32) s<1>, (?:ttmp[69]|s<1>), (?:s<1>|0x[\da-f]+|\d+)"
-                        r"|s_mov_b32 s<1>, (?:s<1>|0xffc)"
+                        r"|s_mov_b32 s<1>, (?:s<1>|0xffc)|s_lshr_b32 s<1>, s<1>, (?:16|24)"
+                    r"|v_perm_b32 v<1>, s<1>, s<1>, v<1>|v_mov_b32_e32 v<1>, 0x6050400"
                         r"|v_(?:dual_mov_b32 v<1>, s<1>|dual_lshrrev_b32 v<1>, 8, v<1>"
                         r"|dual_bitop2_b32 v<1>, s<1>, v<1> bitop3:0x40|mov_b32_e32 v<1>, 0"
                         r"|(?:mul_lo_u32|dual_add_nc_u32|add_nc_u32_e32|and_b32_e32) v<1>, (?:[sv]<1>|1|0x[\da-f]+), v<1>"
@@ -6009,9 +6016,14 @@ def cases(before, after, output=None):
                 elif (
                     kind == "changed"
                     and ir[0].startswith("define amdgpu_kernel ")
-                    and re.search(r"-mtriple=amdgpu(?:12\.50s?|13\.10)-(?:amd)?-amdpal ", runs[line][0])
-                    and any(x.startswith("s_getreg_b32 ") for x in b)
-                    and any(x.startswith(("ds_store_", "v_mad")) for x in b)
+                    and (
+                        re.search(r"-mtriple=amdgpu(?:12\.50s?|13\.10)-(?:amd)?-amdpal ", runs[line][0])
+                        and any(x.startswith("s_getreg_b32 ") for x in b)
+                        and any(x.startswith(("ds_store_", "v_mad")) for x in b)
+                        or "-mtriple=amdgpu12.50 " in runs[line][0]
+                        and "<32 x i8>" in ir[0]
+                        and any(x.startswith("v_perm_b32 ") for x in b)
+                    )
                 ):
                     kind = "scheduled"
                     contiguous_checks(old[fn], base, fn)

@@ -362,6 +362,27 @@ ret <4 x bfloat> %r
                 {f"case{i}": "PROVED" for i in range(len(good))},
             )
 
+    def test_scheduled_bytes(self):
+        addr = "v_mov_b64_e32 v[4:5], 0"
+        mask = "v_mov_b32_e32 v2, 0x6050400"
+        low = "v_perm_b32 v0, s4, s5, v2"
+        high = "v_perm_b32 v1, s5, s4, v2"
+        tail = [
+            "v_mov_b16_e32 v0.h, v1.l",
+            "v_mov_b32_e32 v3, 0",
+            "global_store_b128 v[4:5], v[0:3], off",
+            "s_endpgm",
+        ]
+        old = [addr, mask, low, high] + tail
+        new = [mask, high, low, addr] + tail
+        bad = [mask, high, high.replace("v1", "v0"), addr] + tail
+        self.check_proofs(
+            [verifier.scheduled_kernel(old, new, False)[-1]],
+            [verifier.scheduled_kernel(old, bad, False)[-1]],
+        )
+        with self.assertRaises(ValueError):
+            verifier.scheduled_kernel(old, [mask, low, addr] + tail, False)
+
     def test_scheduled_mad(self):
         def ops(tmp, carry):
             return [
