@@ -2654,7 +2654,7 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
             pending.update(groups[0])
             continue
         if m := re.fullmatch(
-            r"s_mov_b(32|64) s<(\d+)>, (s<\2>|0|4|-1|0x31016000)", form
+            r"s_mov_b(32|64) s<(\d+)>, (s<\2>|-?\d+|0x[\da-f]+)", form
         ):
             require(int(m[1]) == 32 * int(m[2]), "wrong move width")
             src = groups[1] if len(groups) == 2 else fresh(m[3], len(regs))
@@ -2685,6 +2685,9 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
         elif re.fullmatch(
             r"s_(?:bcnt1_i32_b(?:32|64)|mul_i32|mul_hi_u32|add_co_u32|and_b32|lshl_b32|not_b32) s<1>, .+"
             r"|s_(?:and|or)_b64 s<2>, .+|s_or_b32 s<1>, .+"
+            r"|s_(?:mul_u64|add_nc_u64) s<2>, s<2>, (?:s<2>|0x[\da-f]+)"
+            r"|s_lshl_b64 s<2>, s<2>, s<1>|s_add_co_i32 s<1>, s<1>, s<1>"
+            r"|s_bfe_u32 s<1>, s<1>, 0x[\da-f]+"
             r"|s_load_(?:b32|[iu]8) s<1>, s<2>, 0x0|s_load_b128 s<4>, s<2>, 0x0"
             r"|s_(?:lshr_b32|pack_ll_b32_b16) s<1>, .+|s_lshl_b64 s<2>, 0xffff, s<1>"
             r"|s_(?:m(?:in|ax)_[iu]32|ashr_i32|bfe_i32|sext_i32_i8|cselect_b32) s<1>, .+"
@@ -2710,6 +2713,8 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
                     r"|global_load_b(?:32|64|128) v.+, v\d+, s<2>(?: scale_offset| offset:16)?"
                     r"|s_wait_loadcnt 0x1|s_cmp_eq_u32 s<1>, [0-3]"
                     r"|v_bfi_b32 v\d+, (?:0xffff|s<1>), s<1>, v\d+"
+                    r"|v_(?:msad_u8|ashr_pk_u8_i32|med3_i32|max_num_f32_e64|perm_pk16_b4_u4) v.+"
+                    r"|flat_(?:load_b128|store_b(?:64|128)) v.+|s_wait_loadcnt_dscnt 0x0"
                     r"|v_(?:m(?:in|ax)3?_num_f(?:16|32|64)(?:_e32)?|max_[iu]32_e32|perm_b32|lshl_or_b32) v.+"
                     r"|s_cbranch_exec(?:n)?z \.LBB\d+_\d+|\.LBB\d+_\d+:"
                     r"|s_wait_(?:load|store|ds|sample)cnt 0x0|global_(?:wb|inv) scope:SCOPE_(?:DEV|SE)"
@@ -2744,6 +2749,22 @@ def kernel_dataflow(a, b, *, kernarg_xcnt=False):
     right, dst = kernel_trace(b, slots, kernarg_xcnt=kernarg_xcnt)
     require(left == right, "different kernel operations")
     return a, b, "fallthrough scalar inputs", ("trace", src, dst)
+
+
+def arithmetic_dataflow(a, b, xcnt):
+    result = kernel_dataflow(a, b, kernarg_xcnt=xcnt)
+
+    # A reordered pair of identical opcodes can have different input origins.
+    # Reject these before invoking Lean, which retries a failed batch one by one.
+    def origins(steps):
+        state = {}
+        for reads, copies in steps:
+            yield from (state.get(r, r) for r in reads)
+            state.update({dst: state.get(src, src) for dst, src in copies})
+
+    _, src, dst = result[-1]
+    require(list(origins(src)) == list(origins(dst)), "different arithmetic inputs")
+    return result
 
 
 def cfs_dataflow(ir, a, b):
@@ -5664,6 +5685,24 @@ def cases(before, after, output=None):
                             "read addresses from shared v0",
                             (32, lhs, rhs),
                         )
+                elif (
+                    ir[0].startswith("define amdgpu_kernel ")
+                    and re.search(r"-mtriple=amdgpu(?:12\.5[01]|13\.10) ", runs[line][0])
+                    and any(
+                        re.match(
+                            r"s_(?:mul_u64|lshl_b64|add_co_i32) "
+                            r"|v_(?:msad_u8|ashr_pk_u8_i32|med3_i32|perm_pk16_b4_u4|pk_\w+) ",
+                            x,
+                        )
+                        for x in b
+                    )
+                ):
+                    kind = "arithmetic_flow"
+                    contiguous_checks(old[fn], base, fn)
+                    contiguous_checks(body, new, fn)
+                    result = arithmetic_dataflow(
+                        a, b, "-mtriple=amdgpu12.5" in runs[line][0]
+                    )
                 else:
                     kind, result = compare_slices(a, b)
             except ValueError as e:
@@ -7449,6 +7488,10 @@ def render_comment(template, base, head, totals, revision):
         "prefetch": (
             "prefetch address words",
             "We compared pointer words and shader load results, checking XCNT before GFX1250 address reuse. This assumes shared load and first-lane results and excludes cache behavior and hardware timing.",
+        ),
+        "arithmetic_flow": (
+            "kernel arithmetic operands",
+            "We compared scalar words consumed by arithmetic, vector moves and stores assuming invariant kernel arguments and shared operation results. This excludes arithmetic semantics and hardware timing.",
         ),
         "bf16_insert": (
             "BF16 vector insert operands",

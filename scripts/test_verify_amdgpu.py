@@ -1646,6 +1646,42 @@ define amdgpu_kernel void @f() {{
         )
         self.assertIsNone(compare(good.replace("ds_store_b32 v2", "ds_store_b32 v1")))
 
+    def test_wide_arithmetic_inputs(self):
+        def kernel(dst, high):
+            wait = "; CHECK-NEXT: s_wait_xcnt 0x0\n" if dst == 4 else ""
+            return f"""; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
+define amdgpu_kernel void @f() {{
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_load_b128 s[0:3], s[4:5], 0x24 nv
+{wait}; CHECK-NEXT: s_mov_b32 s{dst + 1}, 0
+; CHECK-NEXT: s_wait_kmcnt 0x0
+; CHECK-NEXT: s_mov_b32 s{dst}, s2
+; CHECK-NEXT: s_mul_u64 s[{dst}:{dst + 1}], s[{dst}:{dst + 1}], 0x50
+; CHECK-NEXT: v_dual_mov_b32 v0, s{dst} :: v_dual_mov_b32 v1, s{high}
+; CHECK-NEXT: global_store_b64 v2, v[0:1], s[0:1]
+; CHECK-NEXT: s_endpgm
+  ret void
+}}"""
+
+        def compare(before, after):
+            (row,) = verifier.cases(before, after)
+            self.assertEqual(row[2], "arithmetic_flow")
+            return row[3]
+
+        old, new = kernel(4, 5), kernel(6, 7)
+        pair = compare(old, new)[-1]
+        wrong = new.replace("s7, 0", "s7, 2")
+        self.assertIsNone(compare(old, wrong))
+        self.assertIsNone(compare(old, kernel(6, 5)))
+        self.assertIsNone(compare(old.replace("; CHECK-NEXT: s_wait_xcnt 0x0\n", ""), new))
+        self.assertIsNone(compare(old, new.replace("0x50", "0x51")))
+        bad = verifier.kernel_dataflow(
+            ["s_mul_u64 s[0:1], s[0:1], s[2:3]", "s_endpgm"],
+            ["s_mul_u64 s[0:1], s[0:1], s[4:5]", "s_endpgm"],
+        )
+        self.check_proofs([pair], [bad[-1]])
+
     def test_prefetch_address(self):
         def body(dst, use, wait="", high=1):
             return f"""; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
