@@ -3789,6 +3789,30 @@ entry:
 
         after = kernel("s[6:7]", "s6", "s7")
 
+        def assembly(text):
+            ops = [line.split(": ", 1)[1] for line in text.splitlines() if "CHECK-NEXT:" in line]
+            target = '.amd_amdgpu_isa "amdgpu13.10-unknown-unknown-unknown-gfx1310"'
+            return "\n".join([target, "f:", *ops, ".Lfunc_end0:"])
+
+        def emitted(left, right):
+            (row,) = verifier.cases(before, after, lambda line: (left, right))
+            self.assertEqual(row[2], "sgpr_rename")
+            return row[3]
+
+        left, right = assembly(before), assembly(after)
+        self.assertIsNotNone(emitted(left, right))
+
+        def shifted(line, *, base_line):
+            self.assertEqual((line, base_line), (1, 2))
+            return left, right
+
+        (row,) = verifier.cases("\n" + before, after, shifted)
+        self.assertIsNotNone(row[3])
+        self.assertIsNone(emitted(right, right))
+        self.assertIsNone(emitted(left, left))
+        self.assertIsNone(emitted(left, right.replace("gfx1310", "gfx1250")))
+        self.assertIsNone(emitted(left, right.replace("f:", "f: s_delay_alu instid0(VALU_DEP_1)")))
+
         def compare(new):
             (row,) = verifier.cases(before, new)
             self.assertEqual(row[2], "sgpr_rename")

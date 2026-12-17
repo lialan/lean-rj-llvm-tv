@@ -476,7 +476,9 @@ The `kind` column identifies the property proved. Each check has a limited scope
   and store layout must match. The model assumes shared instruction results
   and completed vector loads at their uses. A scalar load destination cannot
   be read or overwritten before KMCNT(0), even after XCNT(0). The check
-  excludes hardware timing and allocation legality.
+  excludes hardware timing and allocation legality. With `--llc-output`,
+  both revisions must match the target and the complete instruction sequence,
+  including ALU delays. The proof does not evaluate delay timing.
 * `mir_xcnt` checks GFX1250 scalar address waits with XNACK. For a sequence
   of scalar loads or a buffer store, it tracks pending address, descriptor and
   offset words across writes and a single successor. It requires `S_WAIT_XCNT 0`

@@ -645,7 +645,7 @@ def parse(text, *, dag_checks=None):
     return runs, blocks
 
 
-def checks(block, prefixes):
+def checks(block, prefixes, *, keep_delays=False):
     result = []
     for line in block.splitlines():
         m = re.fullmatch(r"\s*;\s*([\w-]+):\s*(.*)", line)
@@ -657,7 +657,7 @@ def checks(block, prefixes):
         if key.removesuffix("-NEXT") not in prefixes:
             continue
         value = value.split(";")[0].strip()
-        if value and not value.startswith("s_delay_alu "):
+        if value and (keep_delays or not value.startswith("s_delay_alu ")):
             result.append(value)
     return result
 
@@ -7221,19 +7221,22 @@ def cases(before, after, output=None):
     prev, old = parse(before, dag_checks=dag_checks) if before else (runs, {})
     # Preserve every original llc invocation. Match added RUN lines to
     # the IR instead of pairing unrelated architectures by line number.
-    remaining = list(prev.values())
+    remaining = list(prev.items())
+    base_lines = {}
     configs = []
     for line, (cmd, new) in runs.items():
         base = None
-        for i, (old_cmd, prefixes) in enumerate(remaining):
+        for i, (number, (old_cmd, prefixes)) in enumerate(remaining):
             if cmd == old_cmd:
-                base = remaining.pop(i)[1]
+                remaining.pop(i)
+                base_lines[line] = number
+                base = prefixes
                 break
         configs.append((line, new, base))
     split = split_isel(prev, runs) if remaining else False
     if split:
         require(not dag_checks, "unordered selector split")
-        ((_, original),) = remaining
+        ((_, (_, original)),) = remaining
         require(configs[0][1] != configs[1][1], "missing selector prefixes")
         for fn in old.keys() & blocks.keys():
             require(
@@ -7955,6 +7958,26 @@ def cases(before, after, output=None):
                         )
                 else:
                     kind, result = compare_slices(a, b)
+                if kind == "sgpr_rename" and output:
+                    # Match each full instruction stream, including delays that
+                    # do not contribute to the scalar word proof.
+                    cmd = runs[line][0]
+                    targets = {
+                        "amdgpu12.5": "amdgpu12.5-unknown-unknown-unknown-gfx12-5-generic",
+                        "amdgpu12.50": "amdgpu12.50-unknown-unknown-unknown-gfx1250",
+                        "amdgpu12.50-amd-amdhsa": "amdgpu12.50-amd-amdhsa-unknown-gfx1250",
+                        "amdgpu13.10": "amdgpu13.10-unknown-unknown-unknown-gfx1310",
+                    }
+                    triples = re.findall(r"-mtriple=(\S+)", cmd)
+                    require(len(triples) == 1 and triples[0] in targets, "unsupported rename target")
+                    target = targets[triples[0]]
+                    base_line = base_lines[line]
+                    left, right = output(line) if line == base_line else output(line, base_line=base_line)
+                    require(
+                        function_output(left, fn, target) == checks(old[fn], base, keep_delays=True)
+                        and function_output(right, fn, target) == checks(body, new, keep_delays=True),
+                        "scalar rename output disagrees with checks",
+                    )
             except ValueError as e:
                 yield fn, line, kind, None, str(e)
             else:
