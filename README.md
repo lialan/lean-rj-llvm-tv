@@ -408,14 +408,15 @@ For kernel dataflow checks, the extractor rejects reads and overwrites of
 pending global, buffer and typed buffer load results on the fallthrough
 path. A partial LOADCNT wait retains the newest requested number of
 tuples in each class, assuming in-order completion within that class.
+Raw and formatted buffer loads are tracked separately because GFX13
+allows them to complete out of order relative to each other.
 Async transfers to LDS do not advance these queues. A flat B128 load
 requires both LOADCNT and DSCNT to reach zero after issue, either
 separately or in a combined wait. For single-component CFS image
 operations, the load result needs LOADCNT(0) and all four gather words
 need SAMPLECNT(0). For DS loads and returning DS atomics, Lean checks
-reads and overwrites with `safeDsWait`
-alongside any XCNT obligations. This assumes one ordered DSCNT token
-per result tuple.
+reads and overwrites with `safeDsWait` alongside any XCNT obligations.
+This assumes one ordered DSCNT token per result tuple.
 
 The `kind` column identifies the property proved. Each check has a limited scope.
 

@@ -3354,7 +3354,7 @@ def check_pending_vgprs(line, pending):
 def check_kernel_results(ops):
     # A partial wait retains the newest n outstanding results. Only count
     # later loads of the same kind as ordered successors, one per tuple.
-    loads = {"global": [], "buffer": [], "tbuffer": []}
+    loads = {"global": [], "buffer": [], "format": [], "tbuffer": []}
     load_zero, ds_zero, sample_zero = set(), set(), set()
     for line in ops:
         op = line.split()[0]
@@ -3391,7 +3391,9 @@ def check_kernel_results(ops):
             ds_zero.update(dst)
         elif op.startswith(("global_load_b", "buffer_load_", "tbuffer_load_")):
             width = {"b64": 2, "b128": 4, "xyz": 3}.get(op.split("_")[-1], 1)
-            loads[op.split("_")[0]].insert(0, vector_result(line, width))
+            # GFX13 formatted loads can complete out of order with raw loads.
+            group = "format" if op.startswith("buffer_load_format_") else op.split("_")[0]
+            loads[group].insert(0, vector_result(line, width))
         elif op.startswith(("buffer_atomic_", "global_atomic_")) and re.search(
             r"\bth:TH_ATOMIC_(?:NT_)?RETURN\b", line
         ):

@@ -2814,6 +2814,19 @@ define amdgpu_kernel void @f(i64 %a, i64 %b) {{
         with self.assertRaisesRegex(ValueError, "invalid vector load"):
             verifier.kernel_trace([load.replace("0:3", "0:2"), "s_endpgm"], {})
 
+    def test_buffer_format_ordering(self):
+        raw = "buffer_load_b32 v1, v8, s[0:3], s7 offen cfs:CFS_128B"
+        fmt = "buffer_load_format_x v0, v8, s[0:3], s7 offen cfs:CFS_128B"
+        partial = "s_wait_loadcnt 0x1"
+        done = "s_wait_loadcnt 0x0"
+        for first, other, reg in ((raw, fmt, "v1"), (fmt, raw, "v0")):
+            read = "v_readfirstlane_b32 s7, " + reg
+            with self.assertRaisesRegex(ValueError, "pending vector load"):
+                verifier.kernel_trace([first, other, partial, read, "s_endpgm"], {})
+            verifier.kernel_trace([first, other, done, read, "s_endpgm"], {})
+            same = first.replace(reg, "v2")
+            verifier.kernel_trace([first, same, partial, read, "s_endpgm"], {})
+
     def test_kernel_load_readiness(self):
         first = "global_load_b128 v[0:3], v8, s[2:3]"
         last = "global_load_b128 v[4:7], v8, s[2:3] offset:16"
