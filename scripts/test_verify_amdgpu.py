@@ -3623,6 +3623,29 @@ define amdgpu_kernel void @f() {
             "changed async stages",
         )
 
+    def test_async_completion_counters(self):
+        def trace(op, wait):
+            addr = op.split("s[")[1].split(":")[0]
+            ops = [op, wait, f"s_mov_b32 s{addr}, 0", "s_endpgm"]
+            return verifier.kernel_dataflow(ops, ops, kernarg_xcnt=True)[-1]
+
+        dma = [
+            "global_load_async_to_lds_b32 v2, v1, s[6:7] offset:4",
+            "cluster_load_async_to_lds_b32 v2, v1, s[8:9] offset:4",
+            "global_store_async_from_lds_b32 v1, v2, s[10:11] offset:4",
+        ]
+        load = "global_load_b32 v2, v1, s[6:7]"
+        self.check_proofs(
+            [trace(op, "s_wait_asynccnt 0x0") for op in dma]
+            + [trace(load, "s_wait_loadcnt 0x0")],
+            [trace(op, "s_wait_loadcnt 0x0") for op in dma]
+            + [
+                trace(dma[0], "s_wait_asynccnt 0x1"),
+                trace(dma[2], "s_wait_storecnt 0x0"),
+                trace(load, "s_wait_asynccnt 0x0"),
+            ],
+        )
+
     def test_async_backedge_xcnt(self):
         def loop(wait):
             ops = [
@@ -3638,8 +3661,8 @@ define amdgpu_kernel void @f() {
 
         # Only the second visit can overwrite a pending address.
         self.check_proofs(
-            [loop(["s_wait_xcnt 0x0"])],
-            [loop([]), loop(["s_wait_xcnt 0x1"])],
+            [loop(["s_wait_xcnt 0x0"]), loop(["s_wait_asynccnt 0x0"])],
+            [loop([]), loop(["s_wait_xcnt 0x1"]), loop(["s_wait_loadcnt 0x0"])],
         )
 
     def test_async_pipeline(self):

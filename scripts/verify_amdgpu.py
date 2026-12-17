@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 ROOT = "llvm/test/CodeGen/AMDGPU/"
-ISA = "b13d560928685cb5735bb26386f7aa26ada9e2b2"
+ISA = "8217a096c5a9500d728a78be30fe52ba485cc312"
 MODEL = "afb4a5be4ae515041daaa4c82c920bd57910aabb"
 REG = r"(?:s|v|ttmp)[0-9]+"
 IMPORTS = """import RjIsa.Machine.Dependencies
@@ -3427,11 +3427,13 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
                     or form in ("v_nop", "global_prefetch_b8 v0, s<2> scope:SCOPE_SE"),
                     "unsupported async setup",
                 )
-        if op.startswith(("global_load_", "cluster_load_async_")) or (
+        if op.startswith(("global_load_async_", "cluster_load_async_", "global_store_async_")):
+            events.append(f".issue .asyncDma {regs}")
+        elif op.startswith("global_load_") or (
             op.startswith("buffer_atomic_") and op.endswith("_f64")
         ):
             events.append(f".issue .load {regs}")
-        elif op.startswith("global_store_async_") or (loop is not None and op == "global_store_b32"):
+        elif loop is not None and op == "global_store_b32":
             events.append(f".issue .store {regs}")
         if loop is not None:
             if re.fullmatch(r"\.LBB\d+_\d+:", line):
@@ -3539,8 +3541,10 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
         if line == "s_wait_xcnt 0x0":
             events.append(".wait 0")
             continue
-        if line == "s_wait_loadcnt 0x0" and loop is None:
+        if line == "s_wait_loadcnt 0x0":
             events.append(".complete .load")
+        if line == "s_wait_asynccnt 0x0":
+            events.append(".complete .asyncDma")
         if (
             line == "s_load_b64 s[2:3], s[0:1], 0x24 nv"
             or form == "s_load_b64 s<2>, s<2>, 0x0"
