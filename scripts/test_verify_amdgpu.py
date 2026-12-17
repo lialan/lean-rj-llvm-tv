@@ -3265,6 +3265,31 @@ define amdgpu_kernel void @f(ptr addrspace(7) %in, ptr addrspace(7) %out) {
         ):
             self.assertIsNone(next(verifier.cases("", bad))[3])
 
+    def test_cfs_image_pair(self):
+        text = """; RUN: llc -mtriple=amdgpu13.10 < %s | FileCheck %s
+define amdgpu_kernel void @f(<8 x i32> inreg %src, i32 %s) {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: image_load v0, v0, s[0:7] dmask:0x1 dim:SQ_RSRC_IMG_1D cfs:CFS_128B
+; CHECK-NEXT: s_wait_loadcnt 0x0
+; CHECK-NEXT: image_store v0, v1, s[0:7] dmask:0x1 dim:SQ_RSRC_IMG_1D cfs:CFS_64B
+; CHECK-NEXT: s_endpgm
+  %v = call float @llvm.amdgcn.image.load.1d.f32.i32(i32 1, i32 %s, <8 x i32> %src, i32 0, i32 0), !amdgpu.cfs !{i32 1}
+  call void @llvm.amdgcn.image.store.1d.f32.i32(float %v, i32 1, i32 0, <8 x i32> %src, i32 0, i32 0), !amdgpu.cfs !{i32 2}
+  ret void
+}"""
+        (row,) = verifier.cases("", text)
+        self.assertEqual(row[3][-1], ("cfs_pair", 1, 2, 128, 64))
+        for bad in (
+            text.replace("image_store v0", "image_store v1"),
+            text.replace("s[0:7]", "s[8:15]", 1),
+            text.replace("i32 0, i32 0)", "i32 0, i32 256)", 1),
+            text.replace("IMG_1D", "IMG_2D"),
+            text.replace("dmask:0x1", "dmask:0x3"),
+            text.replace("s_wait_loadcnt", "s_wait_samplecnt"),
+        ):
+            self.assertIsNone(next(verifier.cases("", bad))[3])
+
     def test_global_cfs(self):
         load = """; RUN: llc -mtriple=amdgpu13.10 < %s | FileCheck %s
 define amdgpu_kernel void @f(ptr addrspace(1) %in, ptr addrspace(1) %out) {

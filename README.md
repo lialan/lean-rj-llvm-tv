@@ -557,7 +557,8 @@ The `kind` column identifies the property proved. Each check has a limited scope
   must match both revisions. This excludes address calculation, hardware
   cache behavior and memory ordering.
 * `cfs_pair` checks GFX1310 flat, global, scratch and buffer i32 copies,
-  including monotonic atomic pairs outside scratch. Lean checks the two
+  including monotonic atomic pairs outside scratch, and single-component
+  1D image copies using a shared resource descriptor. Lean checks the two
   fill sizes independently. The extractor checks the load wait, the stored
   register and any supplied assembly. This excludes address calculation,
   cache behavior and memory ordering.

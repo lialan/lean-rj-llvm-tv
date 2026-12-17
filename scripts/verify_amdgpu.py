@@ -4348,6 +4348,30 @@ def cfs_pair(ir, ops):
     )
     read_ir, load_field = cfs_metadata(ir[-4])
     write_ir, store_field = cfs_metadata(ir[-3])
+    if "@llvm.amdgcn.image.load." in read_ir:
+        image = re.fullmatch(
+            r"(%[\w.]+) = call float @llvm\.amdgcn\.image\.load\.1d\.f32\.i32"
+            r"\(i32 1, i32 %[\w.]+, <8 x i32> (%[\w.]+), i32 0, i32 0\)", read_ir,
+        )
+        require(
+            image and write_ir == (
+                f"call void @llvm.amdgcn.image.store.1d.f32.i32(float {image[1]}, "
+                f"i32 1, i32 0, <8 x i32> {image[2]}, i32 0, i32 0)"
+            ),
+            "unsupported CFS image pair",
+        )
+        require(
+            len(ops) >= 4 and sum(x.startswith("image_") for x in ops) == 2
+            and ops[-3] == "s_wait_loadcnt 0x0",
+            "unexpected CFS image accesses or wait",
+        )
+        flags = r" dmask:0x1 dim:SQ_RSRC_IMG_1D cfs:CFS_(32|64|128)B"
+        src = re.fullmatch(r"image_load (v\d+), v\d+, (s\[\d+:\d+\])" + flags, ops[-4])
+        require(src, "unexpected CFS image load")
+        dst = re.fullmatch(rf"image_store {src[1]}, v\d+, {re.escape(src[2])}" + flags, ops[-2])
+        require(dst, "unexpected CFS image store")
+        return "cfs_pair", load_field, store_field, int(src[3]), int(dst[1])
+
     load = re.fullmatch(
         r"(%[\w.]+) = load( atomic)? i32, ptr( addrspace\([157]\))? %[\w.]+"
         r"( +monotonic)?(, align 4)?", read_ir,
