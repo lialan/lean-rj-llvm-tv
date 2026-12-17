@@ -4,6 +4,7 @@
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -13,9 +14,11 @@ from pathlib import Path
 from urllib.parse import quote
 
 ROOT = "llvm/test/CodeGen/AMDGPU/"
-MODEL = "a40ec2eb98d63343abb9b0f87eddc4f7e7619e4a"
+ISA = "c70fb21861c98fec891ec19a96ade460669a5276"
+MODEL = "afb4a5be4ae515041daaa4c82c920bd57910aabb"
 REG = r"(?:s|v|ttmp)[0-9]+"
-IMPORTS = """import RjArith.Int.Mul
+IMPORTS = """import RjIsa.Machine.AsyncMode
+import RjArith.Int.Mul
 import RjArith.Int.Mad64
 import RjArith.Int.MinMax
 import RjArith.Float.Narrow
@@ -5776,14 +5779,26 @@ def prepare_model(out):
             "fetch",
             "-q",
             "--depth=1",
-            "https://github.com/lialan/lean-rj-arith.git",
-            MODEL,
+            "https://github.com/lialan/lean-rj-isa.git",
+            ISA,
         ],
         cwd=model,
         check=True,
     )
-    subprocess.run(["git", "checkout", "-q", "--detach", MODEL], cwd=model, check=True)
-    subprocess.run(["lake", "build", *modules], cwd=model, check=True)
+    subprocess.run(["git", "checkout", "-q", "--detach", ISA], cwd=model, check=True)
+    packages = json.loads((model / "lake-manifest.json").read_text())["packages"]
+    require(
+        [p["rev"] for p in packages if p["name"].strip("«»") == "lean-rj-arith"]
+        == [MODEL],
+        "unexpected arithmetic dependency in the ISA manifest",
+    )
+    # The standalone verifier also runs from stdin without GitHub SSH access.
+    env = os.environ.copy()
+    index = int(env.get("GIT_CONFIG_COUNT", 0))
+    env["GIT_CONFIG_COUNT"] = str(index + 1)
+    env[f"GIT_CONFIG_KEY_{index}"] = "url.https://github.com/.insteadOf"
+    env[f"GIT_CONFIG_VALUE_{index}"] = "git@github.com:"
+    subprocess.run(["lake", "build", *modules], cwd=model, env=env, check=True)
     return model
 
 
@@ -10089,7 +10104,7 @@ def main():
     base, head, files = inputs(args)
     out = Path(tempfile.mkdtemp(prefix="amdgpu-check-"))
     print("Results", out, flush=True)
-    (out / "revisions.txt").write_text(f"base {base}\nhead {head}\nmodel {MODEL}\n")
+    (out / "revisions.txt").write_text(f"base {base}\nhead {head}\nisa {ISA}\nmodel {MODEL}\n")
     rows, proofs, slices = [], {}, []
     for item in files:
         path = item["filename"]

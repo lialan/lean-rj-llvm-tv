@@ -8,7 +8,7 @@ python3 - <<'PY'
 import json, sys
 m = json.load(open("lake-manifest.json"))
 pins = {
-    "lean-rj-isa": "e9aa4820db641ad15cf5f58d5e36f00cc9a5d348",
+    "lean-rj-isa": "c70fb21861c98fec891ec19a96ade460669a5276",
     "lean-rj-arith": "afb4a5be4ae515041daaa4c82c920bd57910aabb",
 }
 names = [p["name"].strip("«»") for p in m["packages"]]
@@ -32,6 +32,11 @@ lean_pins = dict(re.findall(r'\("([\w-]+)", "([0-9a-f]{40})"\)', sm))
 revs = {p["name"].strip("«»"): p["rev"] for p in m["packages"]}
 if lean_pins != revs:
     sys.exit(f"RjLLVM/Refinement/StrictModel.lean depPins {lean_pins} differ from lake-manifest.json {revs}")
+# The standalone script can run from stdin, so it must carry the same pins.
+script = open("scripts/verify_amdgpu.py").read()
+for constant, package in (("ISA", "lean-rj-isa"), ("MODEL", "lean-rj-arith")):
+    if f'{constant} = "{revs[package]}"' not in script.splitlines():
+        sys.exit(f"standalone verifier {constant} differs from {package} in lake-manifest.json")
 tc = re.search(r'def leanToolchain : String := "([^"]+)"', sm)
 if not tc or tc.group(1) != open("lean-toolchain").read().strip():
     sys.exit("RjLLVM/Refinement/StrictModel.lean leanToolchain differs from lean-toolchain")

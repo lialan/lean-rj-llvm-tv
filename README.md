@@ -335,8 +335,9 @@ runs `opt`, `llc`, `ld.lld` and `llvm-objdump`, and it records the versions and 
 ## Check an LLVM AMDGPU pull request
 
 Run the [verifier](scripts/verify_amdgpu.py) from a checkout with Python 3.9+, Git, elan and
-network access. It fetches the LLVM test files and builds only the arithmetic modules
-at its own lean-rj-arith pin. This check runs independently of the rjtv build.
+network access. It fetches the LLVM test files and builds the imported Lean modules
+from the same ISA and transitive arithmetic revisions as rjtv. It can run from stdin
+without a local rjtv build. The output records both model revisions in `revisions.txt`.
 
 ```bash
 python3 scripts/verify_amdgpu.py --pr 250368
@@ -576,13 +577,36 @@ pinned reproduction commands. It never posts to GitHub.
 
 ## Dependencies
 
-All revisions are pinned in `lakefile.toml` and `lake-manifest.json`. `scripts/check_deps.sh`
-checks the pins.
+Both rjtv and the standalone PR verifier use the same dependency chain.
+
+```text
+lean-rj-llvm-tv ──► lean-rj-isa ──► lean-rj-arith
+       └─────────► lean-nano-llvm (rjtv only)
+```
+
+For subsequent changes, put each rule in its owning repository once.
+
+* **lean-rj-arith** defines reusable bit-vector and floating-point operations, including
+  rounding, saturation and special values.
+* **lean-rj-isa** defines AMDGPU instruction behavior, register effects, encoding
+  restrictions, pipelines and wait rules. Record the source of each rule and expose
+  unconfirmed hardware assumptions as hypotheses.
+* **lean-rj-llvm-tv** extracts LLVM IR, MIR, FileCheck and compiler output, maps LLVM
+  operands and opcodes, analyzes control flow and register allocation, and proves
+  properties of the extracted program. Keep instruction semantics out of Python.
+  Unresolved assumptions must leave the affected result `UNKNOWN`.
+  [lean-gmir](https://github.com/lialan/lean-gmir) handles generic Machine IR rewrites
+  separately and can reuse the same ISA rules.
+
+Land and test a shared rule upstream first. Update the Lake pin and manifest, the
+certificate model and the standalone script together, then replay positive and
+negative cases and remove the superseded local rule. CI runs `scripts/check_deps.sh`
+to reject divergent model pins.
 
 | Dependency | Revision | Role |
 |---|---|---|
 | Lean 4 | `leanprover/lean4:v4.36.0` (`lean-toolchain`) | prover and kernel; install with [elan](https://github.com/leanprover/elan) |
-| [lialan/lean-rj-isa](https://github.com/lialan/lean-rj-isa) | `e9aa4820db64` | gfx1250 decoder, machine model and its asynchronous mode, memory lifting, the generic per-lane lifting in `RjIsa/Logic/Cdna5/Lift/`, and (frozen) the ELF loader |
+| [lialan/lean-rj-isa](https://github.com/lialan/lean-rj-isa) | `c70fb21861c9` | gfx1250 decoder, machine model and its asynchronous mode, memory lifting, the generic per-lane lifting in `RjIsa/Logic/Cdna5/Lift/`, and (frozen) the ELF loader |
 | [lialan/lean-rj-arith](https://github.com/lialan/lean-rj-arith) | `afb4a5be4ae5` | arithmetic library, through lean-rj-isa (one copy) |
 | lean-nano-llvm | `67c0badcc046`, branch `vendor/lean-nano-llvm-fork` of this repository | LLVM IR parser and semantics; port of [arco-compilers/lean-nano-llvm](https://github.com/arco-compilers/lean-nano-llvm) `ae86a936` from Lean v4.28 to v4.36, plus the work-item intrinsics, the prefetch intrinsics and the AMDGPU raw buffer intrinsics (`docs/port.md`) |
 | rocjitsu | `e74d2436` | reference semantics that lean-rj-isa follows; not a build dependency |

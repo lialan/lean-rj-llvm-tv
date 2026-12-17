@@ -10,7 +10,7 @@ every result"). PR 06 (§7) adds a concrete asynchronous wave machine over the d
 proves that the checker's verdict makes every run of it safe and every complete run end in the
 synchronous final state, and gives the checked-async statement `EWCheckedAsync` for `fill_i32`,
 `add3_i32` (`-O3`) and `add3_i32` (`-O0`). §7.5 adds lean-rj-isa's asynchronous memory mode
-(`RjIsa.Machine.AsyncMode`, lean-rj-isa `e9aa4820db64`): every run of that mode on the body
+(`RjIsa.Machine.AsyncMode`, lean-rj-isa `c70fb21861c9`): every run of that mode on the body
 projects onto a run of `WStep`, so A-ASYNC, A-WAIT0 and A-END are theorems about the lean-rj-isa
 model; A-CAPTURE, A-STORE-VIS and A-PREFETCH stay assumptions (§2, §7.5).
 
@@ -32,7 +32,7 @@ Modules:
 | `RjLLVMTest/Async.lean` | PR 06: a request stays outstanding; the idle run never halts; a rejected text has no async check |
 | `scripts/test_timing.sh` | builds the mutants (`scripts/mutate.py`), reads their text (`scripts/text_words.py`), runs the checker, checks the rule that fires |
 
-## 1. What lean-rj-isa models (pin `e9aa4820db64`)
+## 1. What lean-rj-isa models (pin `c70fb21861c9`)
 
 Paths are in `.lake/packages/lean-rj-isa`. The bullets below describe the synchronous machine
 (unchanged since `f82c3897cc0e`). The asynchronous mode that `e9aa4820db64` adds is the last
@@ -117,7 +117,7 @@ body (§7.5; `isaCovered`, `isaAssumptions`, `isa_assumptions_split`, `EWChecked
 
 ## 3. The per-opcode timing table (C1.1)
 
-`tableVersion = "timing-table-7 (lean-rj-isa e9aa4820db64, rocjitsu e74d2436, LLVM dad0d102e174)"`.
+`tableVersion = "timing-table-7 (lean-rj-isa c70fb21861c9, rocjitsu e74d2436, LLVM dad0d102e174)"`.
 Version 7 adds the rows of the vector classes and changes the rows 1539 and 1545:
 
 * 1535 `global_load_u8`, 1537 `global_load_u16` (`gloadRow`): VGLOBAL in SADDR mode, with or
@@ -232,7 +232,7 @@ level-1 steps (`RjLLVM/Gen/Target/BLoad.lean`) are proved on the synchronous mac
 
 ### Evidence per cell
 
-`rj` = lean-rj-isa at `e9aa4820db64` (the cited lines are unchanged since `f82c3897cc0e`); `rocjitsu` = the `Upstream:` location lean-rj-isa cites
+`rj` = lean-rj-isa at `c70fb21861c9` (the cited lines are unchanged since `f82c3897cc0e`); `rocjitsu` = the `Upstream:` location lean-rj-isa cites
 (`e74d2436`); `LLVM` = the fixtures' compiler (`dad0d102e174`); bold = a named assumption (§2).
 
 **187 `s_setreg_imm32_b32`**: encoding: rj `RjIsa/Exec/Families/Cdna5/Sctrl.lean:139-140`. registers: rj `RjIsa/Exec/Families/Cdna5/Sctrl.lean:34-46`. capture: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. counter: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. writeback: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. memory: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. order: rj `RjIsa/Machine/Cdna5/Isa.lean:44-48`; rj `RjIsa/Mem/Cdna5/Gen/Meta.lean:389-`; rj `RjIsa/Logic/Cdna5/Wave.lean:183-186`. wait: rj `RjIsa/Glue/Cdna5/ScalarCtrl.lean:276-301`. end: rj `RjIsa/Exec/Families/Cdna5/Sctrl.lean:117`; rj `RjIsa/Exec/Event.lean:101-104`.
@@ -685,7 +685,10 @@ Axioms of all PR 06 results: `propext, Classical.choice, Quot.sound`.
 
 lean-rj-isa `e9aa4820db64` (branch `async-model`) adds `RjIsa.Machine.AsyncMode` (§1, last
 bullet) and the gfx1250 operations `RjIsa.Logic.Cdna5.AsyncOps` (`sloadOp`, `lloadOp`,
-`lstoreOp`, `aluOp`, `xwaitOp`, `endOp`). The synchronous machine is unchanged. Its rules and
+`lstoreOp`, `aluOp`, `xwaitOp`, `endOp`). The current pin also requires
+`SameXGroup` at issue and `XReady` at capture. The projection into `WStep` forgets these
+extra restrictions, so the safety argument still covers every ISA schedule. The synchronous
+machine is unchanged. Its rules and
 their basis (`AsyncMode.rules`):
 
 | Rule | Basis |

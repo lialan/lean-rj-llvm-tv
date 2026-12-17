@@ -396,7 +396,7 @@ theorem isa_step {A : WProg} (hA : A.Ok) (hok : isaOkB A = true) {st st' : Async
       have := WStep.alu (A := A) (s := s) (M := M) (out := out.map (toWP A)) ht he hkd hen
       simpa [toW, hf] using this
     · simp [endOp] at ho'
-  | @issue k s M out g r adv ho hg =>
+  | @issue k s M out g r adv ho hg _ =>
     rcases isaProg_get ho with ⟨hk, ho'⟩ | ⟨-, ho'⟩
     · obtain ⟨t, e, ht, he⟩ := hA.body k hk
       rw [opAt_eq ht he] at ho'
@@ -427,7 +427,7 @@ theorem isa_step {A : WProg} (hA : A.Ok) (hok : isaOkB A = true) {st st' : Async
     · obtain ⟨e, he, -⟩ := hA.endE
       obtain ⟨hend, hen⟩ := enabled_end hA he ((out.map (toWP A)).map (WPend.toPend A.k0))
       exact WStep.endp he hend hen
-  | @capture k s M ended l₁ l₂ p hp =>
+  | @capture k s M ended l₁ l₂ p hp _ =>
     refine ⟨fun q hq => ?_, ?_⟩
     · simp only [List.mem_append, List.mem_cons] at hq
       rcases hq with hq | rfl | hq

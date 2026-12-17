@@ -269,7 +269,7 @@ class SliceTests(unittest.TestCase):
         ), patch.object(
             verifier,
             "prepare_model",
-            return_value=ROOT / ".lake/packages/lean-rj-arith",
+            return_value=ROOT,
         ):
             self.assertEqual(
                 verifier.verify(Path(tmp), proofs),
@@ -377,7 +377,7 @@ define amdgpu_kernel void @f(ptr addrspace(1) %out, i32 %x, i32 %w) {{
                 self.assertIsNone(next(verifier.cases(old, bad))[3])
         with (
             tempfile.TemporaryDirectory() as tmp,
-            patch.object(verifier, "prepare_model", return_value=ROOT / ".lake/packages/lean-rj-arith"),
+            patch.object(verifier, "prepare_model", return_value=ROOT),
         ):
             self.assertEqual(
                 verifier.verify(Path(tmp), proofs),
@@ -477,7 +477,7 @@ ret <4 x bfloat> %r
         ), patch.object(
             verifier,
             "prepare_model",
-            return_value=ROOT / ".lake/packages/lean-rj-arith",
+            return_value=ROOT,
         ):
             self.assertEqual(
                 verifier.verify(Path(tmp), proofs),
@@ -772,7 +772,7 @@ f:
             patch.object(
                 verifier,
                 "prepare_model",
-                return_value=ROOT / ".lake/packages/lean-rj-arith",
+                return_value=ROOT,
             ),
         ):
             self.assertEqual(
@@ -838,7 +838,7 @@ ret i8 %r
         with tempfile.TemporaryDirectory() as tmp, patch.object(
             verifier,
             "prepare_model",
-            return_value=ROOT / ".lake/packages/lean-rj-arith",
+            return_value=ROOT,
         ):
             self.assertEqual(
                 verifier.verify(Path(tmp), {bad: "case1", fixed: "case2"}),
@@ -951,7 +951,7 @@ ret <2 x i8> %r
         with tempfile.TemporaryDirectory() as tmp, patch.object(
             verifier,
             "prepare_model",
-            return_value=ROOT / ".lake/packages/lean-rj-arith",
+            return_value=ROOT,
         ):
             self.assertEqual(
                 verifier.verify(Path(tmp), proofs),
@@ -1043,7 +1043,7 @@ ret <2 x i8> %r
             verifier.mode_paths(mixed, changed[:2] + [real.replace("$vgpr0", "$vgpr1")] + changed[3:])
         witness = verifier.mode_paths(mixed, changed)
         with tempfile.TemporaryDirectory() as tmp, patch.object(
-            verifier, "prepare_model", return_value=ROOT / ".lake/packages/lean-rj-arith"
+            verifier, "prepare_model", return_value=ROOT
         ):
             self.assertEqual(verifier.verify(Path(tmp), {witness: "case1"}), {"case1": "MISMATCH"})
         self.check_proofs(
@@ -1382,7 +1382,7 @@ body: |
             patch.object(
                 verifier,
                 "prepare_model",
-                return_value=ROOT / ".lake/packages/lean-rj-arith",
+                return_value=ROOT,
             ),
         ):
             self.assertEqual(
@@ -1435,7 +1435,7 @@ body: |
             )
             self.assertEqual(
                 verifier.check(
-                    ROOT / ".lake/packages/lean-rj-arith", path, Path(tmp) / "log"
+                    ROOT, path, Path(tmp) / "log"
                 ),
                 {"case1": "PROVED"},
             )
@@ -3413,7 +3413,7 @@ can reassign: %43 from $vgpr1 to $vgpr2
             patch.object(
                 verifier,
                 "prepare_model",
-                return_value=ROOT / ".lake/packages/lean-rj-arith",
+                return_value=ROOT,
             ),
         ):
             self.assertEqual(
@@ -3695,7 +3695,7 @@ body: |
             patch.object(
                 verifier,
                 "prepare_model",
-                return_value=ROOT / ".lake/packages/lean-rj-arith",
+                return_value=ROOT,
             ),
         ):
             self.assertEqual(
@@ -3751,7 +3751,7 @@ body: |
         with tempfile.TemporaryDirectory() as tmp, patch.object(
             verifier,
             "prepare_model",
-            return_value=ROOT / ".lake/packages/lean-rj-arith",
+            return_value=ROOT,
         ):
             self.assertEqual(
                 verifier.verify(Path(tmp), proofs),
@@ -4165,7 +4165,7 @@ attributes #0 = { "uniform-work-group-size" }
         ), patch.object(
             verifier,
             "prepare_model",
-            return_value=ROOT / ".lake/packages/lean-rj-arith",
+            return_value=ROOT,
         ):
             self.assertEqual(
                 verifier.verify(Path(tmp), proofs),
