@@ -657,6 +657,52 @@ define i32 @f(i32 %g, <2 x i32> %v) {
              check(splat.replace("30, 1", "29, 1"))[-1]],
         )
 
+    def test_scalar_bit_select(self):
+        text = """; RUN: llc -mtriple=amdgpu11.00-amd-amdhsa < %s | FileCheck %s
+define amdgpu_kernel void @f(ptr addrspace(1) %out, i32 %g, <2 x i32> %v) {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_clause 0x2
+; CHECK-NEXT: s_load_b32 s6, s[4:5], 0x8
+; CHECK-NEXT: s_load_b64 s[0:1], s[4:5], 0x10
+; CHECK-NEXT: s_load_b64 s[2:3], s[4:5], 0x0
+; CHECK-NEXT: s_waitcnt lgkmcnt(0)
+; CHECK-NEXT: s_bfe_i32 s4, s6, 0x10001
+; CHECK-NEXT: s_bfe_i32 s5, s6, 0x10000
+; CHECK-NEXT: s_and_b32 s1, s4, s1
+; CHECK-NEXT: s_and_b32 s0, s5, s0
+; CHECK-NEXT: s_xor_b32 s0, s0, s1
+; CHECK-NEXT: v_dual_mov_b32 v0, 0 :: v_dual_mov_b32 v1, s0
+; CHECK-NEXT: global_store_b32 v0, v1, s[2:3]
+; CHECK-NEXT: s_endpgm
+  %ins = insertelement <2 x i32> poison, i32 %g, i64 0
+  %splat = shufflevector <2 x i32> %ins, <2 x i32> poison, <2 x i32> zeroinitializer
+  %and = and <2 x i32> %splat, <i32 1, i32 2>
+  %cmp = icmp eq <2 x i32> %and, zeroinitializer
+  %sel = select <2 x i1> %cmp, <2 x i32> zeroinitializer, <2 x i32> %v
+  %e0 = extractelement <2 x i32> %sel, i64 0
+  %e1 = extractelement <2 x i32> %sel, i64 1
+  %xor = xor i32 %e0, %e1
+  store i32 %xor, ptr addrspace(1) %out
+  ret void
+}
+"""
+        def check(src):
+            row, = verifier.cases("", src)
+            self.assertEqual(row[2], "scalar_bit_select")
+            return row[3]
+
+        for old, new in (
+            ("0x8", "0xc"), ("lgkmcnt(0)", "lgkmcnt(1)"),
+            ("v1, s0", "v1, s1"), ("v1, s[2:3]", "v1, s[6:7]"),
+            ("s4, s6", "s2, s6"), ("store i32 %xor", "store i32 %e1"),
+        ):
+            self.assertIsNone(check(text.replace(old, new)))
+        self.check_proofs(
+            [check(text)[-1]],
+            [check(text.replace("0x10001", "0x20001"))[-1]],
+        )
+
     def select_loop_fixture(self):
         return """; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
 define amdgpu_kernel void @f(i1 %c, <4 x i32> %a, <4 x i32> %b) {

@@ -601,6 +601,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   elements. For defined VGPR arguments it compares both returned words or
   their XOR to the IR select. With `--llc-output` it checks the full head
   assembly. Scheduling and poison semantics are excluded.
+* `scalar_bit_select` checks the uniform kernel form on both targets,
+  including the HSA argument loads, the signed scalar extracts and the
+  XOR word sent to the store. It assumes defined inputs and valid memory
+  and excludes scheduling. Saved head assembly is checked when supplied.
 * `select_vector` compares a GFX1250 IR vector select with the four scalar
   words passed to inline assembly for an arbitrary loop index. It assumes
   defined inputs and the kernel argument mapping. With `--llc-output` the

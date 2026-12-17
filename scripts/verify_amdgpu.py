@@ -502,29 +502,6 @@ private theorem eightUnsigned (x : BitVec 32) :
   simp
   grind
 
-private theorem selectBit (x y : BitVec 32) (i : Nat) (hi : i < 32) :
-    (if x &&& BitVec.twoPow 32 i = 0 then 0 else y) =
-    bitfieldLane .extractSigned x (BitVec.ofNat 32 i) 1 &&& y := by
-  have offset : BitVec.ofNat 32 i &&& 31 = BitVec.ofNat 32 i := by
-    apply BitVec.eq_of_toNat_eq
-    rw [BitVec.toNat_and, show (31 : BitVec 32).toNat = 2^5 - 1 by rfl, Nat.and_two_pow_sub_one_eq_mod]
-    simp
-    omega
-  have sign : x >>> 31 = (BitVec.ofBool (x.getLsbD 31)).setWidth 32 := by
-    ext j hj
-    by_cases h : j = 0
-    · simp [h]
-    · simp [h, BitVec.getElem_ushiftRight, BitVec.getLsbD_of_ge _ _ (show 32 ≤ 31 + j by omega)]
-  have nz : BitVec.twoPow 32 i ≠ 0#32 := by
-    intro h
-    simpa [hi] using congrArg (fun z => BitVec.getLsbD z i) h
-  simp only [BitVec.and_twoPow, bitfieldLane, offset, sign]
-  have ones : (4294967295#32)[i] = true := BitVec.getElem_allOnes i hi
-  cases x.getLsbD 31 <;> simp [BitVec.and_one_eq_setWidth_ofBool_getLsbD, BitVec.getLsbD_ushiftRight,
-    Nat.mod_eq_of_lt (show i < 2^32 by omega), hi, nz, ones]
-  all_goals cases x[i] <;> simp
-  all_goals exact BitVec.allOnes_and.symm
-
 private theorem oneSigned (x : BitVec 32) :
     bitfieldLane .extractSigned x 0 1 = (x.setWidth 1).signExtend 32 := by
   simp [bitfieldLane,BitVec.xor_assoc]
@@ -3320,13 +3297,53 @@ def lds_shift(module, fn, ir, ops):
     return "lds_shift", int(match[1], 16), int(match[2]), int(match[3] or 0)
 
 
-def bit_select(ir, fn, ops):
+def scalar_bit_result(ops, arch):
+    # HSA kernargs: pointer at 0, scalar test word at 8, vector at 16.
+    if arch == "9.42":
+        loads = [
+            "s_load_dword s6, s[4:5], 0x8",
+            "s_load_dwordx2 s[0:1], s[4:5], 0x10",
+            "s_load_dwordx2 s[2:3], s[4:5], 0x0",
+            "v_mov_b32_e32 v0, 0",
+        ]
+        store = ["v_mov_b32_e32 v1, s0", "global_store_dword v0, v1, s[2:3]"]
+    else:
+        loads = [
+            "s_clause 0x2",
+            "s_load_b32 s6, s[4:5], 0x8",
+            "s_load_b64 s[0:1], s[4:5], 0x10",
+            "s_load_b64 s[2:3], s[4:5], 0x0",
+        ]
+        store = [
+            "v_dual_mov_b32 v0, 0 :: v_dual_mov_b32 v1, s0",
+            "global_store_b32 v0, v1, s[2:3]",
+        ]
+    require(
+        ops[:5] == loads + ["s_waitcnt lgkmcnt(0)"]
+        and ops[-3:] == store + ["s_endpgm"],
+        "unsupported kernel argument loads or result store",
+    )
+    # Preserve the address in s[2:3] and the zero offset in v0.
+    body = ops[5:-3]
+    require(
+        all(re.match(r"s_(?:bfe_i32|and_b32|xor_b32) s[01456], ", op) for op in body),
+        "unsupported scalar bit test operations",
+    )
+    return execute(body).get("s0", "s0")
+
+
+def bit_select(ir, fn, ops, arch):
     vector = ir[0] == f"define <2 x i32> @{fn}(<2 x i32> %g, <2 x i32> %v) {{"
+    kernel = ir[0].startswith("define amdgpu_kernel ")
     start = 1 if vector else 3
     if not vector:
+        header = (
+            f"define amdgpu_kernel void @{fn}(ptr addrspace(1) %out, i32 %g, <2 x i32> %v) {{"
+            if kernel else f"define i32 @{fn}(i32 %g, <2 x i32> %v) {{"
+        )
         require(
             ir[:3] == [
-                f"define i32 @{fn}(i32 %g, <2 x i32> %v) {{",
+                header,
                 "%ins = insertelement <2 x i32> poison, i32 %g, i64 0",
                 "%splat = shufflevector <2 x i32> %ins, <2 x i32> poison, <2 x i32> zeroinitializer",
             ],
@@ -3351,6 +3368,8 @@ def bit_select(ir, fn, ops):
         "%xor = xor i32 %e0, %e1",
         "ret i32 %xor", "}",
     ]
+    if kernel:
+        tail[-2:] = ["store i32 %xor, ptr addrspace(1) %out", "ret void", "}"]
     require(ir[start + 3 :] == tail, "unsupported bit test result")
     lanes = []
     for i, token in enumerate(masks.groups()):
@@ -3358,7 +3377,11 @@ def bit_select(ir, fn, ops):
         require(mask.bit_count() == 1, "expected single-bit mask")
         bit = mask.bit_length() - 1
         x, y = (f"v{i}", f"v{i+2}") if vector else ("v0", f"v{i+1}")
+        if kernel:
+            x, y = "s6", f"s{i}"
         lanes.append(f"(if {x} &&& BitVec.twoPow 32 {bit} = 0 then 0 else {y})")
+    if kernel:
+        return 32, " ^^^ ".join(lanes), scalar_bit_result(ops, arch), "scalar_bit_select"
     require(
         ops[:1] == ["s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)"]
         and all(op.startswith(("v_bfe_i32 ", "v_and_b32_e32 ", "v_xor_b32_e32 ")) for op in ops[1:-1]),
@@ -6187,6 +6210,56 @@ WAIT_CHECKS = {
 # A binary32 value is non-signaling if its magnitude is at most infinity
 # or the quiet bit is set. Bound the final encoding without expanding the
 # dot product alignment and rounding computations.
+BIT_SELECT_LEMMAS = """
+private theorem selectBit (x y : BitVec 32) (i : Nat) (hi : i < 32) :
+    (if x &&& BitVec.twoPow 32 i = 0 then 0 else y) =
+    bitfieldLane .extractSigned x (BitVec.ofNat 32 i) 1 &&& y := by
+  have offset : BitVec.ofNat 32 i &&& 31 = BitVec.ofNat 32 i := by
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_and, show (31 : BitVec 32).toNat = 2^5 - 1 by rfl, Nat.and_two_pow_sub_one_eq_mod]
+    simp
+    omega
+  have sign : x >>> 31 = (BitVec.ofBool (x.getLsbD 31)).setWidth 32 := by
+    ext j hj
+    by_cases h : j = 0
+    · simp [h]
+    · simp [h, BitVec.getElem_ushiftRight, BitVec.getLsbD_of_ge _ _ (show 32 ≤ 31 + j by omega)]
+  have nz : BitVec.twoPow 32 i ≠ 0#32 := by
+    intro h
+    simpa [hi] using congrArg (fun z => BitVec.getLsbD z i) h
+  simp only [BitVec.and_twoPow, bitfieldLane, offset, sign]
+  have ones : (4294967295#32)[i] = true := BitVec.getElem_allOnes i hi
+  cases x.getLsbD 31 <;> simp [BitVec.and_one_eq_setWidth_ofBool_getLsbD, BitVec.getLsbD_ushiftRight,
+    Nat.mod_eq_of_lt (show i < 2^32 by omega), hi, nz, ones]
+  all_goals cases x[i] <;> simp
+  all_goals exact BitVec.allOnes_and.symm
+
+private theorem selectScalarBit (x y : BitVec 32) (i : Nat) (hi : i < 32) :
+    (if x &&& BitVec.twoPow 32 i = 0 then 0 else y) =
+    (bfeI x (BitVec.ofNat 32 (65536 + i))).1 &&& y := by
+  have offset : BitVec.ofNat 32 (65536 + i) &&& 31#32 = BitVec.ofNat 32 i := by
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_and, show (31#32).toNat = 2^5 - 1 by rfl, Nat.and_two_pow_sub_one_eq_mod]
+    simp
+    omega
+  have width : BitVec.ofNat 32 (65536 + i) >>> 16 = 1 := by
+    apply BitVec.eq_of_toNat_eq
+    simp [Nat.shiftRight_eq_div_pow]
+    omega
+  have room : (32#32 - BitVec.ofNat 32 i).ult 1#32 = false := by
+    simp [BitVec.ult, BitVec.toNat_sub]
+    omega
+  have nz : BitVec.twoPow 32 i ≠ 0#32 := by
+    intro h
+    simpa [hi] using congrArg (fun z => BitVec.getLsbD z i) h
+  simp [BitVec.and_twoPow, bfeI, RjArith.Scalar.extract, withScc, width, offset, room,
+    BitVec.and_one_eq_setWidth_ofBool_getLsbD, BitVec.getLsbD_ushiftRight,
+    Nat.mod_eq_of_lt (show i < 2^32 by omega), hi, nz]
+  cases x[i] <;> simp
+  exact BitVec.allOnes_and.symm
+"""
+
+
 DOT_LEMMAS = """
 open RjArith.Amdgpu.Dot
 
@@ -6891,6 +6964,8 @@ theorem {name} :
     ty = width if isinstance(width, str) else f"BitVec {width}"
     goals = [f"({a} : {ty}) = {b}" for a, b in zip(lhs, rhs)]
     proofs = [word_proof(width, a, b, assumptions == ["mir"]) for a, b in zip(lhs, rhs)]
+    if assumptions == ["scalar_bit_select"]:
+        proofs = ["  simp (disch := decide) only [selectScalarBit] <;> rfl"]
     if assumptions == ["bit_select"]:
         proofs = ["  simp (disch := decide) only [selectBit] <;> rfl"] * len(goals)
     if assumptions in (["group_size"], ["uniform"], ["partial"]):
@@ -7211,6 +7286,8 @@ def verify(out, proofs):
     goals = {name: pair for pair, name in proofs.items()}
 
     prelude = IMPORTS + LEMMAS
+    if any(pair[-1] in ("bit_select", "scalar_bit_select") for pair in goals.values()):
+        prelude += BIT_SELECT_LEMMAS
     if any(pair[0] == "fdot2" for pair in goals.values()):
         prelude += DOT_LEMMAS
 
@@ -9151,22 +9228,24 @@ def cases(before, after, output=None):
                     result = barrier_call(a, b)
                 elif (
                     "select <2 x i1>" in body
-                    and any(op.startswith("v_bfe_i32 ") for op in b)
+                    and any(op.startswith(("v_bfe_i32 ", "s_bfe_i32 ")) for op in b)
                 ):
-                    kind = "bit_select"
+                    kernel = ir[0].startswith("define amdgpu_kernel ")
+                    kind = "scalar_bit_select" if kernel else "bit_select"
                     run = re.fullmatch(
                         r"; RUN: llc -mtriple=amdgpu(9\.42|11\.00)-amd-amdhsa < %s",
                         runs[line][0].strip(),
                     )
                     require(run and not target_override, "unsupported bit test target")
-                    ops = contiguous_checks(body, new, fn, "s_setpc_b64 s[30:31]")
+                    end = "s_endpgm" if kernel else "s_setpc_b64 s[30:31]"
+                    ops = contiguous_checks(body, new, fn, end)
                     if output:
                         target = f"amdgpu{run[1]}-amd-amdhsa-unknown-gfx{run[1].replace('.', '')}"
                         require(
                             function_output(output(line, head_only=True)[-1], fn, target, full=True) == ops,
                             "emitted bit test disagrees with checks",
                         )
-                    result = ir, ops, "selected result words", bit_select(ir, fn, b)
+                    result = ir, ops, "selected result words", bit_select(ir, fn, b, run[1])
                 elif inline_select and kind == "added":
                     kind = "select_vector"
                     require(
@@ -12892,6 +12971,10 @@ def render_comment(template, base, head, totals, revision):
         "mqsad": (
             "MQSAD operand copies",
             "We compared load addresses, inline asm register uses, MQSAD inputs and store operands for an active lane. This assumes shared load and MQSAD results and excludes timing and IR constraints.",
+        ),
+        "scalar_bit_select": (
+            "uniform single-bit selects",
+            "We checked the stored XOR of both selected words assuming defined HSA kernel arguments. This excludes memory validity, scheduling and poison behavior.",
         ),
         "bit_select": (
             "single-bit vector selects",
