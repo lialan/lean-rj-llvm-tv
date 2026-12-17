@@ -8594,13 +8594,13 @@ def ordered_paths(name, body, emitted=None):
             "unsupported loop",
         )
         # Erase any number of iterations only when the body consists of
-        # VALUs with no DS conflicts. These can only add pending events.
+        # VALUs with no exit memory conflicts. These can only add pending events.
         touched = set()
         for op in blocks[2][:-1]:
             _, _, reads, writes = valu_event(op)
             touched.update(reads | writes)
         for op in blocks[3]:
-            if "DS_" in op:
+            if "DS_" in op or " = GLOBAL_LOAD_DWORD " in op:
                 require(
                     touched.isdisjoint(map(int, re.findall(r"vgpr(\d+)", op))),
                     "loop interference",

@@ -3611,6 +3611,51 @@ body: |
         loop[4] = mov
         self.assertIsNone(check(loop))
 
+    def test_ordered_loop_exit_load(self):
+        # The final core move orders the entry move, but not the loop's EXP.
+        live = "liveins: $vgpr30, $vgpr31, $vgpr95"
+        dst = [
+            "bb.0:",
+            "successors: %bb.1(0x80000000)",
+            "liveins: $vgpr31, $vgpr95",
+            "S_SETREG_IMM32_B32 2, 2074, implicit-def $mode, implicit $mode",
+            "S_WAIT_LOADCNT_DSCNT .Loadcnt_0_Dscnt_0",
+            "S_WAIT_KMCNT 0",
+            "$vgpr30 = V_MOV_B32_e32 $vgpr95, implicit $exec",
+            "S_BRANCH %bb.1",
+            "bb.1:",
+            "successors: %bb.3(0x40000000), %bb.2(0x40000000)",
+            live,
+            "S_CBRANCH_SCC0 %bb.3, implicit undef $scc",
+            "bb.2:",
+            "successors: %bb.1(0x80000000)",
+            live,
+            "$vgpr31 = V_EXP_F32_e32 $vgpr95, implicit $mode, implicit $exec",
+            "S_BRANCH %bb.1",
+            "bb.3:",
+            live,
+            "$vgpr33 = V_MOV_B32_e32 $vgpr95, implicit $exec",
+            "S_WAITCNT_DEPCTR .VaVdst_1",
+            "$vgpr64 = GLOBAL_LOAD_DWORD $vgpr30_vgpr31, 0, 0, implicit $exec",
+            "S_ENDPGM 0",
+        ]
+        src = [s for s in dst if not s.startswith(("successors:", "S_SETREG", "S_WAIT"))]
+        body = "\n".join(
+            [
+                "name: k",
+                "body: |",
+                "; CHECK-LABEL: name: k",
+                "; CHECK: bb.0:",
+                *("; CHECK-NEXT: " + s for s in dst[1:]),
+                *src,
+            ]
+        )
+        with self.assertRaisesRegex(ValueError, "loop interference"):
+            verifier.ordered_paths("k", body)
+        independent = body.replace("$vgpr31 = ", "$vgpr34 = ")
+        row = next(verifier.ordered_cases({"k": independent}, 2))
+        self.assertEqual(row[3][-1], ("ordered", ((1, (True,)),)))
+
     def test_vmem_wait(self):
         copy = (
             "GLOBAL_LOAD_ASYNC_TO_LDS_B32 $vgpr2, $vgpr0_vgpr1, 0, 0, "
