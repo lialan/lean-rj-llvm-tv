@@ -509,7 +509,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   use shared functions. Implicit uses, readiness and memory effects are excluded.
 * `mir_field` compares generic bitfield results with MIR checks. It requires
   a nonempty field within the source width. Dynamic offsets carry an explicit
-  bound. Target intrinsic count masks do not apply to generic MIR.
+  bound. For out-of-range constant inputs, Lean checks the violated
+  precondition, the expected offset modulo the source size and whether
+  the resulting field fits. These diagnostics stay `UNKNOWN` for equivalence.
+  Target intrinsic count masks do not apply to generic MIR.
 * `offset` compares byte offsets for a common descriptor and selected lane on the listed
   path. The IR arithmetic wraps at 32 bits. The final instruction immediate is added
   without wrapping. Any required IR `nuw` hypotheses appear in the theorem. The check

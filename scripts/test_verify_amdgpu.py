@@ -1361,6 +1361,35 @@ body: |
         with self.assertRaises(ValueError):
             verifier.packed_bfloat(ir, [ops[0].replace("v1", "s0")] + ops[1:])
 
+    def test_mir_field_domain(self):
+        def field(offset, width=8):
+            return [
+                "%0:_(i64) = COPY $vgpr0_vgpr1",
+                f"%1:_(i32) = G_CONSTANT i32 {offset}",
+                f"%2:_(i32) = G_CONSTANT i32 {width}",
+                "%3:_(i64) = G_SBFX %0, %1(i32), %2",
+                "$vgpr0_vgpr1 = COPY %3(i64)",
+            ]
+
+        with self.assertRaisesRegex(ValueError, "changed field"):
+            verifier.mir_field(field(72), field(8, 7), diagnose=True)
+        proofs = {
+            verifier.mir_field(field(src), field(dst), diagnose=True): f"case{i}"
+            for i, (src, dst) in enumerate([(72, 8), (63, 63), (72, 9), (56, 56)], 1)
+        }
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(
+                verifier,
+                "prepare_model",
+                return_value=ROOT / ".lake/packages/lean-rj-arith",
+            ),
+        ):
+            self.assertEqual(
+                verifier.verify(Path(tmp), proofs),
+                {"case1": "UNKNOWN", "case2": "UNKNOWN"},
+            )
+
     def test_mir_field(self):
         ops = [
             "%0:_(i32) = COPY $vgpr0",

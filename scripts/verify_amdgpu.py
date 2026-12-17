@@ -5327,6 +5327,16 @@ theorem {name} (other : BitVec {width}) :
   decide +kernel
 #print axioms {name}
 """
+    if pair[0] == "field_domain":
+        _, bits, offset, width, folded = pair
+        relation = "≤" if folded + width <= bits else ">"
+        return f"""
+theorem {name} :
+    ¬ (0 < {width} ∧ {offset} + {width} ≤ {bits}) ∧
+    {offset} % {bits} = {folded} ∧
+    {folded} + {width} {relation} {bits} := by decide
+#print axioms {name}
+"""
     if pair[0] == "scale_order":
         # The second decrement need not be ordered in the weaker model.
         return f"""
@@ -5728,8 +5738,8 @@ def verify(out, proofs):
             single.write_text(IMPORTS + LEMMAS + theorem(name, pair))
             passed.update(check(model, single, out / f"{name}.log") or {})
     for pair, name in proofs.items():
-        if pair[0] == "scale_order" and passed.get(name) == "PROVED":
-            # A conditional bound cannot establish hardware ordering.
+        if pair[0] in ("scale_order", "field_domain") and passed.get(name) == "PROVED":
+            # A diagnostic theorem does not prove the original property.
             passed[name] = "UNKNOWN"
         mismatch = pair[0] in ("bfe_width", "mixed_ovfl") or (
             pair[0] in ("infinity", "bf8_constant") and pair[3] != pair[-1]
@@ -7501,7 +7511,7 @@ def mir_operations(lines):
     ]
 
 
-def mir_field(src, dst):
+def mir_field(src, dst, *, diagnose=False):
     # Generic BFX has a nonempty in-bounds field, with no modulo reduction.
     ret = re.fullmatch(
         r"(\$[vs]gpr\d+(?:_[vs]gpr\d+)?) = COPY (%\d+)\(i(32|64)\)", src[-1]
@@ -7550,6 +7560,16 @@ def mir_field(src, dst):
                         )
                         dynamic_width = n
                         k = "v1.toNat"
+                    elif diagnose:
+                        require(
+                            x == "v0"
+                            and op == ops[-2]
+                            and m[1] == end[1]
+                            and 0 <= k < 2**32
+                            and 0 < n <= bits,
+                            "unsupported field diagnostic",
+                        )
+                        return field[1], k, n
                     else:
                         require(
                             0 <= k < k + n <= bits,
@@ -7567,10 +7587,16 @@ def mir_field(src, dst):
                     else "unsupported field operation"
                 )
             regs[m[1]] = value
+        require(not diagnose, "expected a constant field")
         x = regs.get(end[1])
         require(isinstance(x, str), "unknown field output")
         return x, dynamic_width
 
+    if diagnose:
+        op, offset, width = output(src)
+        new_op, folded, new_width = output(dst)
+        require(op == new_op and width == new_width, "changed field operation")
+        return "field_domain", bits, offset, width, folded
     lhs, bound = output(src)
     rhs, target_bound = output(dst)
     require(bound == target_bound, "changed dynamic field domain")
@@ -9093,7 +9119,8 @@ def mir_cases(before, after, output=None):
         )
         try:
             errors = list(mir_range_errors("", body + "..."))
-            require(not errors, "; ".join(errors))
+            if errors:
+                require(kind == "mir_field" and len(errors) == 1, "; ".join(errors))
             parts = re.split(r"^body:[ \t]*\|[ \t]*$", body, flags=re.M)
             require(len(parts) == 2, "unsupported MIR body")
             raw = [
@@ -9177,6 +9204,13 @@ def mir_cases(before, after, output=None):
                     and any("G_UBFX " in x or "G_SBFX " in x for x in src),
                     "unsupported MIR property",
                 )
+                if errors:
+                    pair = mir_field(src, dst, diagnose=True)
+                    _, bits, _, width, folded = pair
+                    domain = "in range" if folded + width <= bits else "still out of range"
+                    reason = f"{errors[0]}. Folded offset={folded} {domain}"
+                    yield name, 0, kind, (raw, expected, "field bounds", pair), reason
+                    continue
                 pair = mir_field(src, dst)
         except ValueError as e:
             yield name, 0, kind, None, str(e)
