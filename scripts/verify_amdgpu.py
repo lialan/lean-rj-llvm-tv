@@ -6301,6 +6301,7 @@ def cases(before, after, output=None):
                         or "-mtriple=amdgpu12.50 " in runs[line][0]
                         and "<32 x i8>" in ir[0]
                         and any(x.startswith("v_perm_b32 ") for x in b)
+                        and any(x.startswith("v_mov_b16_e32 ") for x in b)
                     )
                 ):
                     kind = "scheduled"

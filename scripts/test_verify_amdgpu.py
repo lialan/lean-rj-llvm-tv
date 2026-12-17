@@ -412,6 +412,21 @@ define amdgpu_kernel void @f(i1 %c, <4 x i32> %a, <4 x i32> %b) {
             self.assertIsNone(pair(bad))
         self.check_proofs([pair(new)[-1]], [pair(new.replace("s0, s1", "s1, s0"))[-1]])
 
+    def test_full_word_byte_permutations(self):
+        old = """; RUN: llc -mtriple=amdgpu12.50 -mattr=-real-true16 < %s | FileCheck %s
+define amdgpu_kernel void @f(<32 x i8> %a) {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_add_co_i32 s6, s2, s2
+; CHECK-NEXT: v_perm_b32 v1, s6, s3, v0
+; CHECK-NEXT: global_store_b32 v2, v1, s[0:1]
+; CHECK-NEXT: s_endpgm
+  ret void
+}"""
+        (row,) = verifier.cases(old, old.replace("s6", "s8"))
+        self.assertEqual(row[2], "arithmetic_flow")
+        self.assertIsNotNone(row[3])
+
     def test_scheduled_bytes(self):
         addr = "v_mov_b64_e32 v[4:5], 0"
         mask = "v_mov_b32_e32 v2, 0x6050400"
