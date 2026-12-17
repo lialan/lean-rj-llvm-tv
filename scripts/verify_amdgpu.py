@@ -2834,8 +2834,7 @@ def av_load(a, b, xcnt):
 
 
 def buffer_loop_inputs(ops):
-    # Follow the first visit through the backedge test. The two kernarg loads
-    # have fixed addresses. Reserve s100..s103 and s104 for their results.
+    # Reserve s100..s103 and s104 for the two fixed-address kernarg loads.
     require(
         ops[:4]
         == [
@@ -2876,9 +2875,15 @@ def buffer_loop_inputs(ops):
         return regs[r]
 
     for i, op in enumerate(setup[1:], 1):
+        if label:
+            require(
+                op.startswith(("s_wait_", "buffer_load_")),
+                "buffer setup repeated on backedge",
+            )
         if op == "s_wait_xcnt 0x0":
             events.append(".wait 0")
         elif op == "s_wait_loadcnt 0x0" and load:
+            events.append(".complete .load")
             break
         elif m := re.fullmatch(r"s_mov_b32 (s[014567]), (0|4|0x3ff)", op):
             require(m[1] not in pending, "pending buffer argument")
@@ -2916,7 +2921,8 @@ def buffer_loop_inputs(ops):
             if m[4] != "null":
                 addr.append(int(m[4][1:]))
             events.append(f".issue .load {addr}")
-            inputs.extend(read(r) for r in [*register_words(m[3]), m[2], m[4]])
+            address = [*register_words(m[3]), m[2], m[4]]
+            inputs.extend(read(r) for r in address)
         else:
             raise ValueError("unsupported buffer setup")
     else:
@@ -2950,6 +2956,7 @@ def buffer_loop_inputs(ops):
         "invalid buffer loop exit",
     )
     mask = update[1]
+    written = {mask, *register_words(load)}
     require(tail, "missing buffer comparison")
     if tail[0].startswith("v_readfirstlane"):
         pack = re.fullmatch(
@@ -2965,6 +2972,7 @@ def buffer_loop_inputs(ops):
             "clobbered buffer temporary",
         )
         events.append(f".write {[int(r[1:]) for r in pack.groups()]}")
+        written.update(pack.groups())
         shape.append("scalar pack")
     else:
         # The compared word must come from this load, not stale vector state.
@@ -2998,11 +3006,21 @@ def buffer_loop_inputs(ops):
             tail[-1] == compare and (load == "v[2:3]" or len(tail) == 1),
             "unsupported buffer comparison",
         )
+        if result:
+            written.add(result)
         shape.extend(tail)
     if source == "s1":
         events.append(".write [1]")
+    else:
+        # The next visit reuses the same descriptor, offset and index.
+        # A wait permits overwriting a captured address, but does not save it.
+        require(written.isdisjoint(address), "clobbered buffer loop address")
     events.append(f".write [{mask[1:]}]")
-    inputs.extend([read("v0"), read(mask), f"(v100 &&& ~~~({vcc} ||| {read(mask)}))"])
+    inputs.extend([read("v0"), read(mask)])
+    # Check the entry step and a step with an arbitrary shared prior mask.
+    for prior in (read(mask), "v102"):
+        updated = f"({vcc} ||| {prior})"
+        inputs.extend([updated, f"(v100 &&& ~~~{updated})"])
     return shape, tuple(inputs), events
 
 
@@ -7963,7 +7981,7 @@ def cases(before, after, output=None):
                     right, dst, new_events = buffer_loop_inputs(b)
                     require(left == right, "different buffer loop operations")
                     proof = xcnt_proof((32, src, dst), old_events, new_events)
-                    result = a, b, "buffer inputs and first EXEC update", proof
+                    result = a, b, "buffer inputs and loop mask updates", proof
                 elif (
                     kind == "changed"
                     and "-mtriple=amdgpu13.10 " in runs[line][0]
@@ -11254,7 +11272,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "buffer_loop": (
             "GFX1250 buffer load loops",
-            "We checked descriptor, index, offset and first EXEC update with shared load and compare results. This excludes later iterations, memory ordering and hardware timing.",
+            "We checked that buffer addresses stay invariant and that the accumulated mask and EXEC agree at entry and at an arbitrary step given shared load and comparison results. This excludes termination, memory ordering and hardware timing.",
         ),
         "image_rename": (
             "indexed image register moves",

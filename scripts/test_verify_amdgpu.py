@@ -2453,6 +2453,37 @@ body: |
         changed = kernel("s6", [wait, pending, ready, "s_mov_b32 s6, 0"])
         self.assertIsNone(compare(changed))
 
+        # Both offsets start at four. Packing into s5 destroys only the
+        # next iteration's address, after the current load has completed.
+        def packed(text, offset):
+            return (
+                text.replace(".LBB0_1:", f"s_mov_b32 {offset}, 4\n; CHECK-NEXT: .LBB0_1:")
+                .replace("s_wait_loadcnt", f"{wait}\n; CHECK-NEXT: s_wait_loadcnt")
+                .replace("b32 v2, v1, s[0:3], null", f"b64 v[2:3], v1, s[0:3], {offset}")
+                .replace(
+                    "v_cmp_ne_u32_e32 vcc_lo, v2",
+                    "v_readfirstlane_b32 s4, v2\n; CHECK-NEXT: v_readfirstlane_b32 s5, v3\n"
+                    "; CHECK-NEXT: s_pack_ll_b32_b16 s4, s4, s5\n"
+                    "; CHECK-NEXT: v_cmp_ne_u32_e32 vcc_lo, s4",
+                )
+            )
+
+        good = packed(after, "s7")
+        (valid,) = verifier.cases(packed(early, "s7"), good)
+        self.assertIsNotNone(valid[3])
+        bad = packed(after, "s5")
+        for left, right in ((good, bad), (bad, good)):
+            (row,) = verifier.cases(left, right)
+            self.assertEqual(row[2], "buffer_loop")
+            self.assertIsNone(row[3])
+            self.assertEqual(row[4], "clobbered buffer loop address")
+
+        for changed in (
+            after.replace("b32 v2, v1", "b32 v1, v1").replace("vcc_lo, v2", "vcc_lo, v1"),
+            after.replace(".LBB0_1:", ".LBB0_1:\n; CHECK-NEXT: s_mov_b32 s6, 0"),
+        ):
+            self.assertIsNone(compare(changed))
+
     def test_sad_rename(self):
         def kernel(reg, mask, cmp):
             return [
