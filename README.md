@@ -384,6 +384,12 @@ function and ALU delays. The proofs do not evaluate delay timing.
 * `atomic_flow`, `cfs_flow`, `buffer_loop`, `av_load`, `prefetch`,
   `barrier_call` and `cluster_flow`
 * `sgpr_rename`, `image_rename` and `shader_words`
+* `async_flow`, `async_loop`, `bit_stores`, `branch_index`, `mqsad` and `select_loop`
+
+These comparisons also preserve standalone annotations such as async stage
+markers, inline assembly register constraints and lane spills at their positions
+in the instruction stream. They ignore trailing instruction comments, including
+printed encodings, and the function and entry block descriptions.
 
 For assembly checks that track XCNT, Lean checks both instruction streams
 independently with `safeXWait`. An early zero wait is allowed. A wait for

@@ -639,6 +639,16 @@ define amdgpu_kernel void @f(i1 %c, <4 x i32> %a, <4 x i32> %b) {
         )
         for i in range(4, 8):
             new = new.replace(f" s{i},", f" s{i + 4},")
+        left, right = checked_assembly(old), checked_assembly(new)
+
+        def emitted(a, b):
+            (row,) = verifier.cases(old, new, lambda line: (a, b))
+            self.assertEqual(row[2], "select_loop")
+            return row[3]
+
+        self.assertIsNotNone(emitted(left, right))
+        self.assertIsNone(emitted(left.replace("; use s[4:7]", "; use s[8:11]"), right))
+        self.assertIsNone(emitted(left, right.replace(";;#ASMEND", "")))
         for bad in [
             old.replace("s[4:7]", "s[8:11]"),
             old.replace("; CHECK-NEXT: s_wait_xcnt 0x0\n", ""),
@@ -3563,6 +3573,16 @@ define amdgpu_kernel void @f() {
             ((_, _, kind, result, error),) = verifier.cases(old, text)
             self.assertEqual(kind, "async_loop")
             return result[-1] if result else error
+
+        left, right = checked_assembly(old), checked_assembly(new)
+        mark = "; asyncmark(stages=GLOBAL_LOAD_ASYNC_TO_LDS)"
+        for asm in (
+            right,
+            right.replace(mark, "; asyncmark(stages=TENSOR)"),
+            right.replace(mark, "").replace("s_endpgm", mark + "\ns_endpgm"),
+        ):
+            (row,) = verifier.cases(old, new, lambda line: (left, asm))
+            self.assertEqual(row[3] is not None, asm == right)
 
         self.check_proofs(
             [compare(new)],

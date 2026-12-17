@@ -645,7 +645,16 @@ def parse(text, *, dag_checks=None):
     return runs, blocks
 
 
-def checks(block, prefixes, *, keep_delays=False):
+def assembly_item(line, full):
+    # Standalone comments can encode operands, stage transitions or spill
+    # markers. Ignore the function header and the initial block description.
+    line = line.strip()
+    if full and line.startswith(";") and not line.startswith(("; @", "; %bb.0:")):
+        return " ".join(line.split())
+    return line.partition(";")[0].strip()
+
+
+def checks(block, prefixes, *, full=False):
     result = []
     for line in block.splitlines():
         m = re.fullmatch(r"\s*;\s*([\w-]+):\s*(.*)", line)
@@ -656,8 +665,8 @@ def checks(block, prefixes, *, keep_delays=False):
             continue
         if key.removesuffix("-NEXT") not in prefixes:
             continue
-        value = value.split(";")[0].strip()
-        if value and (keep_delays or not value.startswith("s_delay_alu ")):
+        value = assembly_item(value, full)
+        if value and (full or not value.startswith("s_delay_alu ")):
             result.append(value)
     return result
 
@@ -6724,7 +6733,7 @@ def kernel_cases(before, after):
             yield fn, line, kind, (ir, output, axis, pair), ""
 
 
-def function_output(text, fn, target):
+def function_output(text, fn, target, *, full=False):
     directives = ["amdgcn_target"] if "-amdhsa-" in target else ["amd_amdgpu_isa"]
     if "-amdpal-" in target:
         directives = ["amdgcn_target", "amd_amdgpu_isa"]
@@ -6739,17 +6748,18 @@ def function_output(text, fn, target):
     )
     require(len(blocks) == 1, "missing or ambiguous kernel output")
     return [
-        s for line in blocks[0].splitlines() if (s := line.partition(";")[0].strip())
+        s for line in blocks[0].splitlines() if (s := assembly_item(line, full))
     ]
 
 
 # These checks consume complete functions at both revisions. Include delays
 # even when the proof only uses the surrounding dataflow.
 PAIRED_ASSEMBLY = {
-    "arithmetic_flow", "atomic_flow", "av_load", "barrier_call", "bf16_insert",
-    "buffer_loop", "cfs_flow", "cluster_flow", "division_flow", "image_rename",
-    "lds_fma", "lds_pointer", "minmax_flow", "packed_scalar", "prefetch",
-    "scheduled", "sgpr_rename", "shader_words",
+    "arithmetic_flow", "async_flow", "async_loop", "atomic_flow", "av_load",
+    "barrier_call", "bf16_insert", "bit_stores", "branch_index", "buffer_loop",
+    "cfs_flow", "cluster_flow", "division_flow", "image_rename", "lds_fma",
+    "lds_pointer", "minmax_flow", "mqsad", "packed_scalar", "prefetch",
+    "scheduled", "select_loop", "sgpr_rename", "shader_words",
 }
 
 ASSEMBLY_TARGETS = {
@@ -6773,7 +6783,7 @@ def match_assembly(pair, cmd, fn, before, base, after, new):
     left, right = pair
     for text, block, prefixes in ((left, before, base), (right, after, new)):
         require(
-            function_output(text, fn, target) == checks(block, prefixes, keep_delays=True),
+            function_output(text, fn, target, full=True) == checks(block, prefixes, full=True),
             "emitted assembly disagrees with checks",
         )
 
