@@ -535,6 +535,8 @@ define amdgpu_kernel void @f(ptr addrspace(1) %out, i32 %x, i32 %w) {{
         live = ["bb.0:", "liveins: $vgpr0, $vgpr1"]
         vector = verifier.mir_vote(live, src, dst)
         with self.assertRaises(ValueError):
+            verifier.mir_vote(live, src, [*dst[:2], dst[2].replace(", %1", ", %0"), dst[3]])
+        with self.assertRaises(ValueError):
             verifier.mir_vote(live, src, [*dst[:-1], dst[-1].replace("%2(s1)", "%1(s1)")])
         dst[2] = dst[2].replace("(ne)", "(eq)")
         with self.assertRaises(ValueError):

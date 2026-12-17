@@ -6027,7 +6027,7 @@ private def scanSum (value : Nat → BitVec 32) (xs : List Nat) :=
   (xs.map value).sum
 """
 
-VOTE_LEMMAS = """
+VOTE_COMPARE = """
 private def irEqual {w : Nat} (a b : RjArith.Vgpr w) : BitVec w :=
   RjArith.laneMask fun i : Fin w => a[i] == b[i]
 
@@ -6047,7 +6047,9 @@ private theorem voteCmp_eq {w : Nat} (ne : Bool) (active : BitVec w) (a b : RjAr
     · exact congrArg (BitVec.setWidth 64)
   cases ne <;> simp [voteCmp, RjArith.integerCompareResult, laneCompare, laneValue,
     laneOperand, widen, irEqual]
+"""
 
+VOTE_LEMMAS = """
 -- Avoid reducing the recursive laneMask at concrete wave widths during unification.
 @[irreducible] private def vote {w : Nat} (a : BitVec w) : BitVec w :=
   RjArith.laneMask fun i : Fin w => quadAny a i.val
@@ -7213,11 +7215,15 @@ private theorem dotPack (units grid : Int) (neg : Bool) :
 def theorem(name, pair):
     if pair[0] == "vote_vcc":
         return f"""
-theorem {name} (active pred : BitVec 64) (i : Nat) (hi : i < 64) :
-    activeMask active pred = active &&& pred ∧
-    (packedVote (activeMask active pred)).getLsbD i = quadAny (active &&& pred) i := by
-  rw [activeMask_eq, voteLane (by decide) _ i hi]
-  exact ⟨rfl, rfl⟩
+theorem {name} (active : BitVec 64) (a b : RjArith.Vgpr 64) (i : Nat) (hi : i < 64) :
+    let src := active &&& ~~~(irEqual a b)
+    let dst := activeMask active (voteCmp true active a b)
+    dst = src ∧ (packedVote dst).getLsbD i = quadAny src i := by
+  have mask : activeMask active (voteCmp true active a b) = active &&& ~~~(irEqual a b) := by
+    rw [activeMask_eq, voteCmp_eq]
+    rw [BitVec.and_comm _ active, ← BitVec.and_assoc, BitVec.and_self]
+    rfl
+  exact ⟨mask, by simp only [mask, voteLane (by decide) _ i hi]⟩
 #print axioms {name}
 """
     if pair[0] == "vote_sgpr":
@@ -8433,6 +8439,8 @@ def verify(out, proofs):
         prelude += VOTE_LANES
     if kinds & {"wqm_constant", "wqm_scan"}:
         prelude += ATOMIC_LEMMAS
+    if asm_votes or "vote_vcc" in kinds:
+        prelude += VOTE_COMPARE
     if asm_votes:
         prelude += VOTE_LEMMAS
     if any(pair[-1] in ("bit_select", "scalar_bit_select") for pair in goals.values()):
