@@ -754,9 +754,13 @@ define amdgpu_kernel void @f(<32 x i8> %a) {
         test = ["s_cmp_eq_u32 s4, 0", "s_cselect_b32 s6, ttmp9, s4"]
         verifier.scheduled_kernel(new, prefix + test + new[len(prefix):], True)
         unsafe = prefix + [address, move, wait] + tail
+        early = new[:4] + ["s_mov_b32 s65, s4"] + new[4:]
         self.check_proofs(
             [verifier.scheduled_kernel(old, new, True)[-1]],
-            [verifier.scheduled_kernel(old, unsafe, True)[-1]],
+            [
+                verifier.scheduled_kernel(old, unsafe, True)[-1],
+                verifier.scheduled_kernel(old, early, True)[-1],
+            ],
         )
         for bad in [
             prefix + [wait, move.replace("v0, 8, v0", "v0, 8, v1")] + tail,
@@ -2768,6 +2772,7 @@ define amdgpu_kernel void @f(i64 %a, i64 %b) {{
                 compare(store, ["s_wait_storecnt 0x0"]),
                 compare(prefetch, zero),
                 compare(prefetch, [load, *km]),
+                compare(prefetch, ["global_store_b32 v0, v1, s[2:3]", "s_wait_xcnt 0x1"]),
             ],
             [
                 compare(load, []),
@@ -2775,13 +2780,13 @@ define amdgpu_kernel void @f(i64 %a, i64 %b) {{
                 compare(load, ["s_wait_xcnt 0x1"]),
                 compare("global_load_b32 v2, v1, s[4:5]", km),
                 compare(store, ["s_wait_loadcnt 0x0"]),
+                compare(prefetch, []),
+                compare(prefetch, ["s_wait_xcnt 0x1"]),
+                compare(prefetch, ["s_wait_loadcnt 0x0"]),
+                compare(prefetch, ["s_wait_storecnt 0x0"]),
                 compare("s_buffer_load_b64 s[0:1], s[8:11], s5 offset:0x0 nv", [], 11, shader=True),
             ],
         )
-
-        for wait in ([], ["s_wait_xcnt 0x1"], ["s_wait_loadcnt 0x0"]):
-            with self.assertRaisesRegex(ValueError, "overwritten prefetch address"):
-                compare(prefetch, wait)
 
     def test_constant_load_rename(self):
         def kernel(first, src):
@@ -3630,17 +3635,21 @@ define amdgpu_kernel void @f() {
 
         store = "global_store_b32 v0, v1, s[6:7]"
         buf = "buffer_store_b32 v0, off, s[4:7], null"
+        prefetch = "global_prefetch_b8 v0, s[6:7] scope:SCOPE_SE"
         load = "buffer_load_b32 v0, off, s[4:7], null"
         self.check_proofs(
             [
                 trace(store, "s_wait_storecnt 0x0"),
                 trace(buf, "s_wait_xcnt 0x0"),
+                trace(prefetch, "s_wait_xcnt 0x0"),
                 trace(load, "s_wait_loadcnt 0x0"),
                 trace(load.replace("null", "s8"), "s_wait_loadcnt_dscnt 0x0"),
             ],
             [
                 trace(store, "s_wait_loadcnt 0x0"),
                 trace(buf, "s_wait_kmcnt 0x0"),
+                trace(prefetch, "s_wait_loadcnt 0x0"),
+                trace(prefetch, "s_wait_asynccnt 0x0"),
                 trace(load, "s_wait_storecnt 0x0"),
             ],
         )

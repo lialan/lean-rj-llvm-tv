@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 ROOT = "llvm/test/CodeGen/AMDGPU/"
-ISA = "8217a096c5a9500d728a78be30fe52ba485cc312"
+ISA = "9225b5d3ddf111726dfabdb48618a75a27081506"
 MODEL = "afb4a5be4ae515041daaa4c82c920bd57910aabb"
 REG = r"(?:s|v|ttmp)[0-9]+"
 IMPORTS = """import RjIsa.Machine.Dependencies
@@ -3198,6 +3198,7 @@ def scheduled_words(ops, xcnt):
             ],
             "unexpected prefetch",
         )
+        events.append(".issue .xcntOnly [64, 65]")
         ops = ops[4:]
     for i, line in enumerate(ops[:-1]):
         if line == "s_wait_kmcnt 0x0":
@@ -3437,6 +3438,8 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
             events.append(f".issue .load {regs}")
         elif kernarg_xcnt and op.startswith(("global_store_", "buffer_store_")):
             events.append(f".issue .store {regs}")
+        elif kernarg_xcnt and op == "global_prefetch_b8":
+            events.append(f".issue .xcntOnly {regs}")
         if loop is not None:
             if re.fullmatch(r"\.LBB\d+_\d+:", line):
                 require(not loop, "multiple loop headers")
@@ -4205,7 +4208,6 @@ def scalar_trace(ops, *, shader=False):
     # Keep vector destinations, operands and instruction order fixed. Record
     # each scalar read before installing the new words of a load or lane read.
     shape, steps, events = [], [], []
-    prefetch = set()
     pending = set()
     pending_vector = set()
     if not shader:
@@ -4331,8 +4333,6 @@ def scalar_trace(ops, *, shader=False):
         # XCNT protects address inputs from immediate scalar definitions.
         # Load writeback is asynchronous and is not an immediate definition.
         if load or op == "s_buffer_load_b64":
-            # Switching to the scalar group drains vector address reads.
-            prefetch.clear()
             events.append(f".issue .km {words[count:]}")
         elif count:
             events.append(f".write {words[:count]}")
@@ -4341,21 +4341,15 @@ def scalar_trace(ops, *, shader=False):
         elif op.startswith(("global_store_", "buffer_store_", "scratch_store_")):
             events.append(f".issue .store {words}")
         elif op == "global_prefetch_b8":
-            # A prefetch counts against XCNT alone. Conservatively keep
-            # its sources across partial waits and LOADCNT(0).
-            prefetch.update(words)
+            events.append(f".issue .xcntOnly {words}")
         elif op == "s_wait_xcnt":
-            threshold = int(line.split()[1], 16)
-            if threshold == 0:
-                prefetch.clear()
-            events.append(f".wait {threshold}")
+            events.append(f".wait {int(line.split()[1], 16)}")
         elif line == "s_wait_kmcnt 0x0":
             events.append(".complete .km")
         elif line in ("s_wait_loadcnt 0x0", "s_wait_loadcnt_dscnt 0x0"):
             events.append(".complete .load")
         elif line == "s_wait_storecnt 0x0":
             events.append(".complete .store")
-        require(prefetch.isdisjoint(words[:count]), "overwritten prefetch address")
         if op == "s_bfe_i64":
             # bfeI64LowBit proves that neither result nor SCC uses the high word.
             words.pop()
