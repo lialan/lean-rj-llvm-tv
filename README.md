@@ -631,9 +631,11 @@ The `kind` column identifies the property proved. Each check has a limited scope
   MIR for a shared predicate. It requires matching compare operands and removal
   of only the EXEC save before the final CMPX. Both revisions must identify
   GFX1030 and attach the Wave64 attribute to each function.
-* `lds_output` requires GFX950 assembly from both revisions and compares
-  ordered LDS read addresses computed from a shared input `v0`. It excludes
-  read values, timing and memory validity.
+* With `--llc-output`, the GFX950 SelectionDAG and GlobalISel transpose
+  read checks require both assemblies and trace addresses from a shared
+  input `v0`, including byte offsets omitted from the base computation.
+  `lds_output` compares reads in order. Reordered reads use `lds` and compare
+  address multisets. Both exclude read values, timing and memory validity.
 * For GFX950 and GFX1250 pixel shader tests with explicit `-global-isel=0`
   or `-global-isel=1`, `--llc-output` checks the target and full instruction
   sequence including delays. Added functions use the head output. Changed

@@ -2289,6 +2289,38 @@ body: |
             [compare(right)[-1]], [compare(right.replace("0x10000", "0x10001"))[-1]]
         )
 
+    def test_lds_filtered_addresses(self):
+        target = "amdgpu9.50-unknown-unknown-unknown-gfx950"
+        add = "v_add_u32_e32 v4, 0x10000, v0"
+        read = "ds_read_b64_tr_b16 v[0:1], v4"
+        second = "ds_read_b64_tr_b16 v[2:3], v4 offset:256"
+
+        def source(selector, ops):
+            return fixture("\n; CHECK-NEXT: ".join(ops)).replace(
+                "llc -mtriple=amdgcn", f"llc -global-isel={selector} -mtriple=amdgpu9.50"
+            )
+
+        for selector in (0, 1):
+            before = source(selector, [add, read, second])
+            after = source(selector, [add, second, read])
+            left, right = [checked_assembly(t, target) for t in (before, after)]
+
+            def compare(text):
+                row, = verifier.cases(before, after, lambda _: (left, text))
+                return row
+
+            self.assertIsNone(compare("")[3])
+            self.assertIsNone(compare(right.replace("offset:256", "offset:4"))[3])
+            row = compare(right)
+            self.assertEqual(row[2], "lds")
+            proof = row[3][-1]
+            self.assertEqual(proof[1], proof[2])
+            self.assertNotEqual(proof[1][0], proof[1][1])
+            hidden = right.replace(add, "v_and_b32_e32 v0, 63, v0\n" + add)
+            changed = compare(hidden)
+            self.assertEqual(changed[2], "lds_output")
+            self.assertIn("0x3f", str(changed[3][-1][2]))
+
     def test_exec_output(self):
         run = "# RUN: llc -mtriple=amdgpu10.30 -mattr=+wavefrontsize64 -run-pass=si-optimize-exec-masking %s -o - | FileCheck --check-prefixes=GCN,GFX1030 %s"
         block = "name: f\nbody: |\n  bb.0:\n    liveins: $vgpr0, $vgpr1, $sgpr2\n"

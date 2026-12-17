@@ -2462,10 +2462,14 @@ def lds_output(text, fn, expected):
     regs = {"v0": "v0"}
     reads = []
     for op in ops[: last + 1]:
-        read = re.fullmatch(r"ds_read_b64_tr_b16 (v\[\d+:\d+\]), (v\d+)", op)
+        read = re.fullmatch(
+            r"ds_read_b64_tr_b16 (v\[\d+:\d+\]), (v\d+)(?: offset:(\d+))?", op
+        )
         if read:
             require(read[2] in regs, "unresolved LDS read address")
-            reads.append(regs[read[2]])
+            extra = int(read[3] or 0)
+            require(extra < 65536, "invalid LDS read offset")
+            reads.append(f"({regs[read[2]]} + {extra})")
             for reg in words(read[1]):
                 regs.pop(reg, None)
         else:
@@ -8874,26 +8878,25 @@ def cases(before, after, output=None):
                 elif (
                     output
                     and any(x.startswith("ds_read_b64_tr_b16 ") for x in b)
-                    and runs[line][0].strip()
-                    == "; RUN: llc -global-isel=0 -mtriple=amdgpu9.50 < %s"
+                    and re.fullmatch(
+                        r"; RUN: llc -global-isel=[01] -mtriple=amdgpu9\.50 < %s",
+                        runs[line][0].strip(),
+                    )
                 ):
-                    try:
-                        kind, result = compare_slices(a, b)
-                    except ValueError:
-                        kind = "lds_output"
-                        require(runs == prev, "changed LDS runs")
-                        left, right = output(line)
-                        src, lhs = lds_output(left, fn, a)
-                        dst, rhs = lds_output(right, fn, b)
-                        require(
-                            lhs and len(lhs) == len(rhs), "different LDS read counts"
-                        )
-                        result = (
-                            src,
-                            dst,
-                            "read addresses from shared v0",
-                            (32, lhs, rhs),
-                        )
+                    kind = "lds_output"
+                    require(runs == prev, "changed LDS runs")
+                    left, right = output(line)
+                    src, lhs = lds_output(left, fn, a)
+                    dst, rhs = lds_output(right, fn, b)
+                    require(len(lhs) == len(rhs), "different LDS read counts")
+                    label = "ordered read addresses from shared v0"
+                    # A permutation proves only a multiset equality. Retain
+                    # duplicates and never report it as an ordered comparison.
+                    if lhs != rhs and sorted(lhs) == sorted(rhs):
+                        kind = "lds"
+                        label = "read address multiset from shared v0"
+                        lhs, rhs = tuple(sorted(lhs)), tuple(sorted(rhs))
+                    result = src, dst, label, (32, lhs, rhs)
                 elif (
                     kind == "changed"
                     and ir[0].startswith("define amdgpu_kernel ")
@@ -12075,6 +12078,10 @@ def render_comment(template, base, head, totals, revision):
         "clamp": (
             "clamp selects",
             "We checked selection and reuse given a common clamp and addition. This assumes the same clamp behavior for NaNs, signed zero and denormals.",
+        ),
+        "lds_output": (
+            "ordered LDS read addresses",
+            "We compared emitted LDS read addresses in order from a shared v0. Read values and timing are outside the proof.",
         ),
         "lds": (
             "LDS read addresses",
