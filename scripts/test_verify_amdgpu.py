@@ -4270,6 +4270,36 @@ can reassign: %43 from $vgpr1 to $vgpr2
             with self.assertRaises(ValueError):
                 scales(text, mode)
 
+    def test_wmma_ds_waits(self):
+        asm = """.amd_amdgpu_isa "amdgpu12.50-unknown-unknown-unknown-gfx1250"
+f:
+ ds_load_tr8_b64 v[40:41], v2
+ ds_load_tr8_b64 v[42:43], v3
+ s_wait_dscnt 0x1
+ v_wmma_scale_f32_16x16x128_f8f6f4 v[0:7], v[8:23], v[24:39], 0, v40, 0
+ ds_swizzle_b32 v13, v5
+ s_wait_dscnt 0x1
+ v_dual_mov_b32 v5, v42 :: v_dual_mov_b32 v43, 0
+ s_wait_dscnt 0x0
+ v_wmma_scale_f32_16x16x128_f8f6f4 v[0:7], v[8:23], v[24:39], 0, v42, 0
+ s_endpgm
+.Lfunc_end0:
+; ScratchSize: 0
+; Occupancy: 1
+"""
+        self.assertEqual(len(verifier.wmma_scales(asm, "f", None)[1]), 2)
+        for bad in (
+            asm.replace("dscnt 0x1", "dscnt 0x2", 1),
+            asm.replace("0, v40, 0", "0, v42, 0"),
+            asm.replace("ds_swizzle_b32 v13", "ds_swizzle_b32 v43"),
+            asm.replace("v13, v5", "v13, v42"),
+            asm.replace(" s_wait_dscnt 0x1\n v_dual", " v_dual"),
+            asm.replace(" v_wmma", " v_dual_mov_b32 v5, v40 :: v_dual_mov_b32 v43, 0\n v_wmma", 1),
+            asm.replace("s_wait_dscnt 0x0", "s_wait_xcnt 0x0"),
+        ):
+            with self.assertRaisesRegex(ValueError, "pending DS result"):
+                verifier.wmma_scales(bad, "f", None)
+
     def test_mir_lo256(self):
         def group(start):
             return "$" + "_".join(f"vgpr{i}" for i in range(start, start + 32))

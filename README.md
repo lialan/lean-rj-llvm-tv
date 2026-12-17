@@ -530,10 +530,12 @@ The `kind` column identifies the property proved. Each check has a limited scope
   compares the multiset of scale operand pairs against the IR, distinguishing
   immediate zero, the literal 0x7f7f7f7f and the low word of a TR8 load.
   The extractor tracks explicit VGPR writes, including dual instructions
-  and register copies in the final rewrite dump. This allows scheduling
-  changes and does not identify individual calls or verify LDS addresses
-  or contents. The extractor checks that the 8 output words and the 16 words of
-  each matrix input occupy contiguous register groups. Lean checks that the
+  and register copies in the final rewrite dump. In ordinary assembly it
+  rejects accesses to pending TR8 and DS swizzle results, assuming ordered
+  DS completion. The allocation logs precede wait insertion. The checks
+  allow scheduling changes and do not identify individual calls or verify
+  LDS addresses or contents. The extractor checks that the 8 output words
+  and 16 words of each matrix input occupy contiguous groups. Lean checks that the
   groups fit within 512 VGPRs and the early-clobber destination overlaps
   neither matrix nor scale inputs.
   The extractor checks the reported zero scratch size and occupancy of one

@@ -7310,7 +7310,20 @@ def wmma_scales(text, fn, mode):
         return reg, sources[reg]
 
     lines, allocations, sources = [], [], {}
+    pending = []
     for line in ops:
+        # Only final assembly has waits. Assuming ordered DS completion,
+        # a partial wait leaves at most the newest n results outstanding.
+        if wait := re.fullmatch(r"s_wait_dscnt 0x([0-9a-f]+)", line):
+            pending = pending[:int(wait[1], 16)]
+            continue
+        if pending:
+            for lo, hi in re.findall(r"\bv(?:\[)?(\d+)(?::(\d+)\])?", line):
+                for regs in pending:
+                    require(
+                        all(not int(lo) <= r <= int(hi or lo) for r in regs),
+                        "pending DS result",
+                    )
         if "wmma" in line.lower():
             match = re.fullmatch(pattern, line)
             require(match, "unexpected WMMA scale operands")
@@ -7322,6 +7335,8 @@ def wmma_scales(text, fn, mode):
             update = wmma_writes(op, mode is None, sources)
             require(writes.keys().isdisjoint(update), "overlapping WMMA dual writes")
             writes.update(update)
+        if line.startswith(("ds_load_tr8_b64 ", "ds_swizzle_b32 ")):
+            pending.insert(0, tuple(writes))
         sources.update(writes)
     require(any(x is not None for op in allocations for x in op[3:]), "no physical WMMA scales")
     return lines, tuple(allocations)
