@@ -9189,17 +9189,32 @@ def allocation_cases(after, documents, output):
         triple = cmd.split()[1].removeprefix("-mtriple=")
         if output:
             text = output(line)[-1]
+            # llc writes -mcpu and -mattr into the IR attribute group of
+            # each function. The amdgcn triple alone does not imply gfx1250.
+            attr = {
+                "mir_add_co": '"target-features"="+wavefrontsize64"',
+                "mir_lo256": '"target-cpu"="gfx1250"',
+                "mir_xcnt": "",
+            }[kind]
             require(
                 re.findall(r'^  target triple = "(.+)"$', text, re.M) == [triple]
-                and (
-                    not fold
-                    or not re.search(
-                        r'"target-(cpu|features)"',
-                        text.replace('"target-features"="+wavefrontsize64"', ""),
-                    )
-                ),
+                and not re.search(r'"target-(cpu|features)"', text.replace(attr, "")),
                 "wrong MIR output target",
             )
+            if attr:
+                groups = re.findall(r"^  attributes (#\d+) = \{ (.*) \}$", text, re.M)
+                for name in blocks:
+                    refs = re.findall(
+                        rf"^  define .* @{re.escape(name)}\(\) (#\d+) \{{$", text, re.M
+                    )
+                    require(
+                        len(refs) == 1
+                        and [
+                            attrs.count(attr) for ref, attrs in groups if ref == refs[0]
+                        ]
+                        == [1],
+                        "missing MIR function target",
+                    )
             actual = documents(text)
             require(blocks.keys() == actual.keys(), "different MIR functions")
         for name, doc in blocks.items():

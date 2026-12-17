@@ -3334,6 +3334,7 @@ entry:
             source = run + "\n" + header + checks + "\n" + "\n".join(ops) + "\n...\n"
             output = (
                 '  target triple = "amdgpu10.30"\n'
+                '  define void @f() #0 {\n    ret void\n  }\n'
                 f'  attributes #0 = {{ "target-features"="{feature}" }}\n'
                 + header
                 + "\n".join(dst)
@@ -3375,6 +3376,36 @@ entry:
         with self.assertRaises(ValueError):
             verifier.mir_add_co(src, src + narrow, 10)
 
+    def test_mir_allocation_targets(self):
+        lo = "llc -mtriple=amdgcn -mcpu=gfx1250 -run-pass=greedy,virt-reg-rewriter -verify-machineinstrs -o - %s | FileCheck %s"
+        anti = "llc -mtriple=amdgpu12.50-amd-amdhsa -passes=amdgpu-pre-ra-optimizations,greedy,virt-reg-rewriter,post-RA-hazard-rec,si-insert-waitcnts -amdgpu-anti-hints-rules=none %s -o - | FileCheck %s --check-prefix=NOAH"
+        body = "---\nname: f\nbody: |\n  bb.0:\n    S_ENDPGM 0\n...\n"
+        for cmd, attr in [
+            (lo, '"target-cpu"="gfx1100"'),
+            (lo, '"target-cpu"="gfx1250" "target-features"="-xnack"'),
+            (lo, ""),
+            (anti, '"target-cpu"="gfx1100"'),
+            (anti, '"target-features"="-xnack"'),
+        ]:
+            triple = cmd.split()[1].split("=")[1]
+            source = f"# RUN: {cmd}\n" + body
+            output = (
+                f'  target triple = "{triple}"\n'
+                "  define void @f() #0 {\n    ret void\n  }\n"
+                f"  attributes #0 = {{ {attr} }}\n"
+                + (
+                    '  attributes #1 = { "target-cpu"="gfx1250" }\n'
+                    if cmd == lo
+                    else ""
+                )
+                + body
+            )
+            with (
+                self.subTest(cmd=cmd, attr=attr),
+                self.assertRaisesRegex(ValueError, "target"),
+            ):
+                list(verifier.mir_cases("", source, lambda line: [output]))
+
     def test_mir_add_co_output(self):
         run = "# RUN: llc -mtriple=amdgpu10.30 -mattr=+wavefrontsize64 -run-pass=si-fold-operands -o - %s | FileCheck %s"
         ops = [
@@ -3389,14 +3420,20 @@ entry:
         )
         body = "".join("    " + op + "\n" for op in ops) + "...\n"
         source = run + "\n" + header + checks + "\n" + body
-        output = '  target triple = "amdgpu10.30"\n' + header + body
+        output = (
+            '  target triple = "amdgpu10.30"\n'
+            "  define void @f() #0 {\n    ret void\n  }\n"
+            '  attributes #0 = { "target-features"="+wavefrontsize64" }\n'
+            + header
+            + body
+        )
 
         def extract(text):
             (row,) = verifier.mir_cases("", source, lambda line: [text])
             return row
 
         self.assertEqual(extract(output)[3][-1], ("add_co", 10, 64))
-        self.assertIsNone(extract(output.replace("e64", "e32"))[3])
+        self.assertIsNone(extract(output.replace("_e64", "_e32"))[3])
         with self.assertRaisesRegex(ValueError, "target"):
             extract(output.replace("10.30", "11.00"))
 
