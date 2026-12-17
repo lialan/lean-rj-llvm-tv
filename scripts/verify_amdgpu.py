@@ -7228,8 +7228,6 @@ def wmma_writes(line, assembly, sources):
         load = op.startswith("DS_LOAD_TR8_B64 ")
     else:
         code, _, args = line.partition(" ")
-        if code == "s_mov_b32" and args.startswith("exec_lo, "):
-            return dict.fromkeys(sources)
         if code.startswith(("s_load_", "s_wait_", "v_cmp_o_", "buffer_store_")) or code in {
             "s_mov_b32", "s_mov_b64", "s_setreg_imm32_b32", "s_clause", "s_sendmsg", "s_endpgm",
             "v_nop", "global_prefetch_b8", "global_load_async_to_lds_b32", "ds_or_b32",
@@ -7311,7 +7309,34 @@ def wmma_scales(text, fn, mode):
 
     lines, allocations, sources = [], [], {}
     pending = []
-    for line in ops:
+    saved_exec = restore = None
+    for i, line in enumerate(ops):
+        # The LDS flush temporarily enables six lanes. Keep definitions
+        # across the flush except for the VGPR written under the short mask.
+        if mode is None:
+            if i == restore:
+                sources.pop(0, None)
+                saved_exec = restore = None
+                continue
+            if save := re.fullmatch(r"s_mov_b32 (s\d+), exec_lo", line):
+                saved_exec = save[1]
+            elif line == "s_mov_b32 exec_lo, 63":
+                require(
+                    saved_exec
+                    and ops[i + 1 : i + 4] == [
+                        "v_mov_b32_e32 v0, 0",
+                        "ds_or_b32 v0, v0",
+                        f"s_mov_b32 exec_lo, {saved_exec}",
+                    ],
+                    "unexpected WMMA EXEC mask",
+                )
+                restore = i + 3
+            elif "exec" in line or line.startswith("v_cmpx"):
+                raise ValueError("unexpected WMMA EXEC write")
+            elif saved_exec and restore is None and not line.startswith(("v_mov_", "s_wait_")):
+                mov = re.fullmatch(r"s_mov_b32 (s\d+), 0", line)
+                if not mov or mov[1] == saved_exec:
+                    saved_exec = None
         # Only final assembly has waits. Assuming ordered DS completion,
         # a partial wait leaves at most the newest n results outstanding.
         if wait := re.fullmatch(r"s_wait_dscnt 0x([0-9a-f]+)", line):

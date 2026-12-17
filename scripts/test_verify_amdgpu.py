@@ -4270,6 +4270,33 @@ can reassign: %43 from $vgpr1 to $vgpr2
             with self.assertRaises(ValueError):
                 scales(text, mode)
 
+    def test_wmma_masked_flush(self):
+        asm = """.amd_amdgpu_isa "amdgpu12.50-unknown-unknown-unknown-gfx1250"
+f:
+ s_mov_b32 s7, exec_lo
+ s_mov_b32 s8, 0
+ v_mov_b32_e32 v40, 0x7f7f7f7f
+ s_mov_b32 exec_lo, 63
+ v_mov_b32_e32 v0, 0
+ ds_or_b32 v0, v0
+ s_mov_b32 exec_lo, s7
+ v_wmma_scale_f32_16x16x128_f8f6f4 v[8:15], v[16:31], v[16:31], 0, v40, 0
+ s_endpgm
+.Lfunc_end0:
+; ScratchSize: 0
+; Occupancy: 1
+"""
+        self.assertEqual(len(verifier.wmma_scales(asm, "f", None)[1]), 1)
+        for bad in (
+            asm.replace("s8, 0", "s7, 0"),
+            asm.replace("exec_lo, s7", "exec_lo, s8"),
+            asm.replace("exec_lo, 63", "exec_lo, 31"),
+            asm.replace("s_mov_b32 exec_lo, 63", "s_mov_b64 exec, 63"),
+            asm.replace("v40", "v0"),
+        ):
+            with self.assertRaises(ValueError):
+                verifier.wmma_scales(bad, "f", None)
+
     def test_wmma_ds_waits(self):
         asm = """.amd_amdgpu_isa "amdgpu12.50-unknown-unknown-unknown-gfx1250"
 f:
