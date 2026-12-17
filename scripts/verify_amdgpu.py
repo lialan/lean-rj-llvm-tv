@@ -2623,7 +2623,7 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
         require(not re.search(r"[<>{]|\[\[", line), "unresolved kernel operand")
         form = re.sub(r"\bs(?:\d+\b|\[\d+:\d+\])", record, line)
         require(all(r < 106 for r in regs), "special scalar register")
-        if re.fullmatch(r"s_clause 0x[12]", line):
+        if re.fullmatch(r"s_clause 0x[126]", line):
             continue
         if line == "s_wait_kmcnt 0x0":
             pending.clear()
@@ -2697,6 +2697,12 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
             form,
         ):
             count = len(groups[0])
+        elif form == "s_add_co_ci_u32 s<1>, s<1>, 0":
+            require(
+                shape and shape[-1] == "s_add_co_u32 s<1>, s<1>, s<1>",
+                "missing low address carry",
+            )
+            count = 1
         elif re.fullmatch(
             r"v_mad_co_u64_u32 v\[0:1\], null, s<1>, v0, s<2>", form
         ) and ops[i + 1 :] == [
@@ -2714,6 +2720,8 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
                     r"|s_cmp_lg_u32 s<1>, 0|v_nop|global_prefetch_b8 v0, s<2> scope:SCOPE_SE"
                     r"|global_load_b(?:32|64|128) v.+, v\d+, s<2>(?: scale_offset| offset:16)?"
                     r"|s_wait_loadcnt 0x1|s_cmp_eq_u32 s<1>, [0-3]"
+                    r"|ds_load_b64 v\[\d+:\d+\], v\d+"
+                    r"|global_store_d16_hi_b16 (?:v\d+, v\d+, s<2>|v\[\d+:\d+\], v\d+, off)"
                     r"|v_bfi_b32 v\d+, (?:0xffff|s<1>), s<1>, v\d+"
                     r"|v_(?:msad_u8|ashr_pk_u8_i32|med3_i32|max_num_f32_e64|perm_pk16_b4_u4) v.+"
                     r"|flat_(?:load_b128|store_b(?:64|128)) v.+|s_wait_loadcnt_dscnt 0x0"
@@ -5692,7 +5700,7 @@ def cases(before, after, output=None):
                     and re.search(r"-mtriple=amdgpu(?:12\.5[01]|13\.10) ", runs[line][0])
                     and any(
                         re.match(
-                            r"s_(?:mul_u64|lshl_b64|add_co_i32) "
+                            r"s_(?:mul_u64|lshl_b64|add_co_i32|add_co_ci_u32) |global_store_d16_hi_b16 "
                             r"|v_(?:msad_u8|ashr_pk_u8_i32|med3_i32|perm_pk16_b4_u4|pk_\w+) ",
                             x,
                         )

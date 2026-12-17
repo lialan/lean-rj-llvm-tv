@@ -1687,6 +1687,27 @@ define amdgpu_kernel void @f() {{
         )
         self.check_proofs([pair], [bad[-1]])
 
+    def test_store_address_carry(self):
+        def ops(lo, hi):
+            return [
+                "ds_load_b64 v[0:1], v4",
+                "s_wait_dscnt 0x0",
+                f"v_readfirstlane_b32 s{lo}, v0",
+                f"v_readfirstlane_b32 s{lo + 1}, v1",
+                f"s_add_co_u32 s0, s{lo}, s6",
+                f"s_add_co_ci_u32 s1, s{hi}, 0",
+                "global_store_d16_hi_b16 v4, v2, s[0:1]",
+                "s_endpgm",
+            ]
+
+        old, new = ops(4, 5), ops(7, 8)
+        good = verifier.arithmetic_dataflow(old, new, True)
+        bad = verifier.kernel_dataflow(old, ops(7, 5))
+        self.check_proofs([good[-1]], [bad[-1]])
+        new.insert(5, "s_and_b32 s9, s2, s3")
+        with self.assertRaisesRegex(ValueError, "missing low address carry"):
+            verifier.kernel_dataflow(old, new)
+
     def test_prefetch_address(self):
         def body(dst, use, wait="", high=1):
             return f"""; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
