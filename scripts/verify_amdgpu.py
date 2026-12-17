@@ -14,10 +14,10 @@ from pathlib import Path
 from urllib.parse import quote
 
 ROOT = "llvm/test/CodeGen/AMDGPU/"
-ISA = "c70fb21861c98fec891ec19a96ade460669a5276"
+ISA = "c28da16afd5c5ac5befbfd16271a709c12c591c3"
 MODEL = "afb4a5be4ae515041daaa4c82c920bd57910aabb"
 REG = r"(?:s|v|ttmp)[0-9]+"
-IMPORTS = """import RjIsa.Machine.AsyncMode
+IMPORTS = """import RjIsa.Machine.Dependencies
 import RjArith.Int.Mul
 import RjArith.Int.Mad64
 import RjArith.Int.MinMax
@@ -30,7 +30,7 @@ import RjArith.Scalar.Field
 import RjArith.Int.Bitfield
 import RjArith.Int.Shift
 import RjArith.Int.Bitop3
-open RjArith.Int RjArith.Scalar RjArith.Float
+open RjArith.Int RjArith.Scalar RjArith.Float RjIsa.Machine.Dependencies
 set_option linter.unusedSimpArgs false
 set_option maxHeartbeats 2000000
 """
@@ -5107,6 +5107,12 @@ def added(body, b):
     )
 
 
+def lean_events(events):
+    return "[" + ", ".join(
+        f"⟨.{op}, {list(reads)}, {list(writes)}⟩" for op, reads, writes in events
+    ) + "]"
+
+
 def theorem(name, pair):
     if pair[0] == "abi_roundtrip":
         _, value, payload = pair
@@ -5223,19 +5229,12 @@ theorem {name} (initial : Nat → BitVec 32) :
 """
     if pair[0] == "xcnt":
         steps = ",\n       ".join(
-            f"({list(reads)}, {list(writes)}, {str(wait).lower()})"
+            f"⟨{list(reads)}, {list(writes)}, {str(wait).lower()}⟩"
             for reads, writes, wait in pair[1]
         )
         return f"""
 theorem {name} :
-    (let ops : List (List Nat × List Nat × Bool) :=
-       [{steps}]
-     let step := fun (state : List Nat × Bool) (op : List Nat × List Nat × Bool) =>
-       let (pending, ok) := state
-       let (reads, writes, wait) := op
-       let conflict := writes.any (pending.contains ·)
-       (reads ++ (if wait then [] else pending), ok && (wait == conflict))
-     (ops.foldl step ([], true)).2 = true) := by decide
+    exactXWait [{steps}] = true := by decide
 #print axioms {name}
 """
     if pair[0] == "add_co":
@@ -5345,64 +5344,38 @@ theorem {name} :
         return f"""
 theorem {name} :
     {mov} ∉ ({list(defs)} : List Nat) ∧
-    ({mov} ∈ ({list(reads)} : List Nat) ↔ {str(war).lower()} = true) ∧
-    ({mov} ∈ ({list(consumers)} : List Nat) ↔ {str(raw).lower()} = true) := by decide
+    hazard {list(reads)} {list(defs)} [] [{mov}] = {str(war).lower()} ∧
+    hazard [] [{mov}] {list(consumers)} [] = {str(raw).lower()} := by decide
 #print axioms {name}
 """
     if pair[0] == "explicit_wait":
-        _, before, after, issued, writes, uses = pair
+        _, before, after, events, uses = pair
         return f"""
 theorem {name} :
     ({before} : Nat × Nat) = {after} ∧
-    {before[1]} < {issued} ∧
-    (∀ r ∈ ({list(uses)} : List Nat), r ∉ ({list(writes)} : List Nat)) := by decide
+    explicitWait {lean_events(events)} {after[1]} {list(uses)} = true := by decide
 #print axioms {name}
 """
     if pair[0] in ("ordered", "scale_order"):
-        # Each variable is an outstanding count at a wait. A pending
-        # dependency forces every ordered successor to remain pending.
-        goals = []
-        for threshold, later in pair[1]:
-            names = [f"p{i}" for i in range(len(later))]
-            order = "".join(
-                f"d ≤ {p} → "
-                for p, ordered in zip(names, later)
-                if ordered is not False
-            )
-            count = " + ".join(["d", *names, "other"])
-            args = " ".join(["d", *names, "other"])
-            goals.append(f"(∀ {args} : Nat, {order}{count} ≤ {threshold} → d = 0)")
-            if None in later:
-                # In the weaker model let every guaranteed ordered successor
-                # have d pending events and all unordered ones have zero.
-                n = later.count(True)
-                goals.append(
-                    f"(∃ d second other : Nat, second < d ∧ "
-                    f"d + {n} * d + second + other ≤ {threshold} ∧ d ≠ 0)"
-                )
-        tactic = "intros; omega"
+        windows = ",\n      ".join(
+            f"⟨{lean_events(events)}, {end}, {threshold}, {list(uses)}, {list(defs)}⟩"
+            for events, end, threshold, uses, defs in pair[1]
+        )
+        result = "xs.all (·.safe false) = true"
         if pair[0] == "scale_order":
-            tactic = "first | exact ⟨1, 0, 0, by decide⟩ | (intros; omega)"
-        statement = " ∧\n    ".join(goals)
+            result = "xs.all (·.safe false) = false ∧ xs.all (·.safe true) = true"
         return f"""
 theorem {name} :
-    {statement} := by
-  repeat' apply And.intro
-  all_goals {tactic}
+    let xs : List Access := [{windows}]
+    {result} := by decide
 #print axioms {name}
 """
     if pair[0] == "wait":
         _, expert, reads, writes, use, define, observed = pair
         return f"""
 theorem {name} :
-    (let reads : List Nat := {list(reads)}
-     let writes : List Nat := {list(writes)}
-     let uses : List Nat := {list(use)}
-     let defs : List Nat := {list(define)}
-     let raw := writes.any (uses.contains ·)
-     let war := reads.any (defs.contains ·)
-     let waw := writes.any (defs.contains ·)
-     ({str(expert).lower()} && (raw || war || waw)) = {str(observed).lower()}) := by decide
+    ({str(expert).lower()} && hazard {list(reads)} {list(writes)} {list(use)} {list(define)}) =
+    {str(observed).lower()} := by decide
 #print axioms {name}
 """
     if pair[0] == "clause":
@@ -5757,6 +5730,15 @@ def verify(out, proofs):
             single = out / f"{name}.lean"
             single.write_text(IMPORTS + LEMMAS + theorem(name, pair))
             passed.update(check(model, single, out / f"{name}.log") or {})
+            if pair[0] == "ordered" and name not in passed:
+                # A separate diagnostic can never certify the actual wait.
+                diagnostic = out / f"{name}_conditional.lean"
+                diagnostic.write_text(
+                    IMPORTS + LEMMAS + theorem(name, ("scale_order", pair[1]))
+                )
+                result = check(model, diagnostic, out / f"{name}_conditional.log")
+                if result and result.get(name) == "PROVED":
+                    passed[name] = "UNKNOWN"
     for pair, name in proofs.items():
         if pair[0] in ("scale_order", "field_domain") and passed.get(name) == "PROVED":
             # A diagnostic theorem does not prove the original property.
@@ -8318,26 +8300,25 @@ def mir_wait(src, dst, arch, expert):
     return "wait", expert, reads, writes, use, define, observed
 
 
-# GFX1250 VA_VDST events. Check tuple widths before using destination size
-# to classify ordered XDLs. The F32-input WMMA uses the core pipeline.
-VALU_PIPES = {
-    "V_WMMA_F32_16X16X64_FP8_FP8_w32_twoaddr": ("xdl", 8),
-    "V_WMMA_SCALE_F32_16X16X128_F8F6F4_f8_f8_w32_threeaddr": ("scale", 8),
-    "V_WMMA_SCALE_F32_16X16X128_F8F6F4_f8_f8_w32_twoaddr": ("scale", 8),
-    "V_MOV_B32_e32": ("core", 1),
-    "V_ADD_F32_e32": ("core", 1),
-    "V_DOT4_I32_IU8": ("core", 1),
-    "V_ADD_F64_pseudo_e64": ("dp", 2),
-    "V_EXP_F32_e32": ("trans", 1),
-    "V_SQRT_F32_e32": ("trans", 1),
-    "V_DOT2C_F32_F16_e32": ("xdl", 1),
-    "V_WMMA_F32_16X16X4_F32_w32_twoaddr": ("core", 8),
-    "V_WMMA_F16_16X16X64_FP8_FP8_w32_twoaddr": ("xdl", 4),
-    "V_WMMA_BF16F32_16X16X32_BF16_w32_twoaddr": ("xdl", 4),
-    "V_WMMA_F32_16X16X32_BF16_w32_twoaddr": ("xdl", 8),
-    "V_SWMMAC_I32_16X16X128_IU8_w32_twoaddr": ("xdl", 8),
-    "V_SWMMAC_BF16F32_16X16X64_BF16_w32_twoaddr": ("xdl", 8),
-    "V_WMMA_F32_32X16X128_F4_w32_twoaddr": ("xdl", 16),
+# LLVM opcode spellings only. RjIsa checks tuple sizes and completion order.
+VALU_OPS = {
+    "V_WMMA_F32_16X16X64_FP8_FP8_w32_twoaddr": "wmmaFp8",
+    "V_WMMA_SCALE_F32_16X16X128_F8F6F4_f8_f8_w32_threeaddr": "wmmaScale",
+    "V_WMMA_SCALE_F32_16X16X128_F8F6F4_f8_f8_w32_twoaddr": "wmmaScale",
+    "V_MOV_B32_e32": "mov32",
+    "V_ADD_F32_e32": "add32",
+    "V_DOT4_I32_IU8": "dot4",
+    "V_ADD_F64_pseudo_e64": "add64",
+    "V_EXP_F32_e32": "exp32",
+    "V_SQRT_F32_e32": "sqrt32",
+    "V_DOT2C_F32_F16_e32": "dot2c",
+    "V_WMMA_F32_16X16X4_F32_w32_twoaddr": "wmmaF32",
+    "V_WMMA_F16_16X16X64_FP8_FP8_w32_twoaddr": "wmmaF16",
+    "V_WMMA_BF16F32_16X16X32_BF16_w32_twoaddr": "wmmaBf16F32",
+    "V_WMMA_F32_16X16X32_BF16_w32_twoaddr": "wmmaBf16",
+    "V_SWMMAC_I32_16X16X128_IU8_w32_twoaddr": "swmmacI32",
+    "V_SWMMAC_BF16F32_16X16X64_BF16_w32_twoaddr": "swmmacBf16F32",
+    "V_WMMA_F32_32X16X128_F4_w32_twoaddr": "wmmaF4",
 }
 
 
@@ -8347,16 +8328,11 @@ def valu_event(op):
         rf"({vgpr}) = (\w+) ((?:(?:{vgpr}|[018]), )+)(?:implicit \$mode, )?implicit \$exec",
         op,
     )
-    require(m and m[2] in VALU_PIPES, "unsupported VA_VDST event")
-    pipe, width = VALU_PIPES[m[2]]
-    dst = list(map(int, re.findall(r"vgpr(\d+)", m[1])))
-    require(dst == list(range(dst[0], dst[0] + width)), "bad VALU tuple")
-    # The tied F32 accumulator spans eight VGPRs, but the BF16 result
-    # writes only four and cannot order unrelated pipes.
-    if m[2] == "V_SWMMAC_BF16F32_16X16X64_BF16_w32_twoaddr":
-        width = 4
-    reads = set(map(int, re.findall(r"vgpr(\d+)", m[3])))
-    return pipe, pipe in ("xdl", "scale") and width >= 8, reads, set(dst)
+    require(m and m[2] in VALU_OPS, "unsupported VA_VDST event")
+    dst = tuple(map(int, re.findall(r"vgpr(\d+)", m[1])))
+    require(dst == tuple(range(dst[0], dst[0] + len(dst))), "bad VALU tuple")
+    reads = tuple(map(int, re.findall(r"vgpr(\d+)", m[3])))
+    return VALU_OPS[m[2]], reads, dst
 
 
 def vmem_operands(op):
@@ -8434,7 +8410,6 @@ def ordered_wait(path):
             r"\$vgpr(\d+) = DS_READ_B32_gfx9 \$vgpr(\d+), 0, 0, implicit \$exec", op
         )
         if wait:
-            require(int(wait[1]) < 15, "invalid VA_VDST threshold")
             waited = len(events), int(wait[1])
         elif op == "S_WAIT_LOADCNT 0":
             require(pending_load, "unexpected load wait")
@@ -8448,26 +8423,14 @@ def ordered_wait(path):
                 require(not pending_load, "unwaited previous load")
                 uses, defs = map(set, vmem_operands(op))
                 pending_load = True
-            for i, (pipe, _, reads, writes) in enumerate(events):
-                if not (writes & (uses | defs) or reads & defs):
-                    continue
-                require(
-                    pipe != "scale" or not reads & defs,
-                    "unsupported matrix-scale dependency",
-                )
-                require(waited and waited[0] > i, "unwaited VALU dependency")
-                end, threshold = waited
-                later = tuple(
-                    p == ("xdl" if pipe == "scale" else pipe) or fence
-                    for p, fence, *_ in events[i + 1 : end]
-                )
-                # A wide scale successor supplies one ordered decrement.
-                # Only use its second increment in a conditional bound.
-                if threshold == later.count(True) + 1 and sum(
-                    p == "scale" for p, *_ in events[i + 1 : end]
-                ) == 1:
-                    later += (None,)
-                goals.append((threshold, later))
+            # Slice on shared register words. Send all producers to Lean,
+            # including those after the wait and on unrelated pipelines.
+            if any(
+                not (uses | defs).isdisjoint(writes) or not defs.isdisjoint(reads)
+                for _, reads, writes in events
+            ):
+                require(waited, "unwaited VALU dependency")
+                goals.append((tuple(events), *waited, tuple(sorted(uses)), tuple(sorted(defs))))
         elif op != "S_NOP 0":
             require(not pending_load, "VALU after pending load")
             events.append(valu_event(op))
@@ -8598,7 +8561,7 @@ def ordered_paths(name, body, emitted=None):
         operands = set(map(int, re.findall(r"vgpr(\d+)", middle[-2])))
         for op in middle[1:-2]:
             if not op.startswith("S_WAITCNT_DEPCTR "):
-                require(operands.isdisjoint(valu_event(op)[3]), "loop interference")
+                require(operands.isdisjoint(valu_event(op)[2]), "loop interference")
         return src, dst, [first[1:] + middle[1:-1]]
     require(len(blocks) == 4, "unsupported block count")
     if loop:
@@ -8612,8 +8575,8 @@ def ordered_paths(name, body, emitted=None):
         # VALUs with no exit memory conflicts. These can only add pending events.
         touched = set()
         for op in blocks[2][:-1]:
-            _, _, reads, writes = valu_event(op)
-            touched.update(reads | writes)
+            _, reads, writes = valu_event(op)
+            touched.update(reads + writes)
         for op in blocks[3]:
             if "DS_" in op or " = GLOBAL_LOAD_DWORD " in op:
                 require(
@@ -8645,11 +8608,9 @@ def explicit_wait(src, path):
         return len(ops) - 2, int(wait[1])
 
     before, after = position(src[:-1]), position(path)
-    events = [valu_event(op) for op in path[:-2]]
-    issued = sum(2 if pipe == "scale" else 1 for pipe, *_ in events)
-    writes = tuple(sorted(set().union(*(e[3] for e in events))))
+    events = tuple(valu_event(op) for op in path[:-2])
     uses = tuple(map(int, re.findall(r"vgpr(\d+)", path[-1])))
-    return "explicit_wait", before, after, issued, writes, uses
+    return "explicit_wait", before, after, events, uses
 
 
 def ordered_cases(blocks, line, actual=None):
@@ -8673,7 +8634,6 @@ def ordered_cases(blocks, line, actual=None):
                 )
                 continue
             goals = tuple(g for path in paths for g in ordered_wait(path))
-            reason = ""
             if not goals:
                 require(
                     len(paths) == 1 and src == paths[0] + ["S_ENDPGM 0"],
@@ -8681,17 +8641,13 @@ def ordered_cases(blocks, line, actual=None):
                 )
                 pair = explicit_wait(src, paths[0])
                 label = "explicit VA_VDST preservation"
-            elif any(None in later for _, later in goals):
-                pair = "scale_order", goals
-                label = "conditional VA_VDST bound"
-                reason = "ordering of second matrix-scale increment unknown"
             else:
                 pair = "ordered", goals
                 label = "VA_VDST safety"
         except ValueError as e:
             yield name, line, "mir_ordered", None, str(e)
         else:
-            yield name, line, "mir_ordered", (src, dst, label, pair), reason
+            yield name, line, "mir_ordered", (src, dst, label, pair), ""
 
 
 def wait_cases(after, blocks):
@@ -10202,6 +10158,8 @@ def main():
             status = passed.get(lemma, "UNKNOWN")
             if status == "NATIVE":
                 reason = "bv_decide uses native evaluation"
+            if passed.get(lemma) == "UNKNOWN" and by_name[lemma][0] == "ordered":
+                reason = "ordering of second matrix-scale increment unknown"
             if lemma and lemma not in passed:
                 reason = "Lean did not prove the goal, see proofs.log"
             if status == "MISMATCH" and kind == "bf8_constant":

@@ -3379,15 +3379,13 @@ can reassign: %43 from $vgpr1 to $vgpr2
             with patch.object(verifier, "ordered_paths", return_value=([], [], [path])):
                 row = next(verifier.ordered_cases({"kernel": ""}, 1))
             proofs[row[3][-1]] = f"case{threshold}"
-            self.assertEqual(bool(row[4]), threshold == 2)
+            self.assertEqual(row[4], "")
         consume = store.replace("vgpr30", "vgpr0")
         other = "$" + "_".join(f"vgpr{i}" for i in range(8, 16))
-        self.assertEqual(
-            verifier.ordered_wait(
-                [scale, scale.replace(regs, other), wait[:-1] + "1", consume]
-            ),
-            [(1, (True,))],
+        pair = verifier.ordered_wait(
+            [scale, scale.replace(regs, other), wait[:-1] + "1", consume]
         )
+        proofs["ordered", tuple(pair)] = "case6"
         # A second ordered successor raises both bounds by one. The
         # final store also needs an unconditional wait on the last WMMA.
         wide = scale.replace(
@@ -3398,16 +3396,13 @@ can reassign: %43 from $vgpr1 to $vgpr2
         path = [mov, scale, wide, wait[:-1] + "3", store, wait[:-1] + "0", last]
         with patch.object(verifier, "ordered_paths", return_value=([], [], [path])):
             row = next(verifier.ordered_cases({"kernel": ""}, 1))
-        self.assertIn("second matrix-scale increment", row[4])
         proofs[row[3][-1]] = "case4"
         path[-2] = wait
         with patch.object(verifier, "ordered_paths", return_value=([], [], [path])):
             row = next(verifier.ordered_cases({"kernel": ""}, 1))
         proofs[row[3][-1]] = "case5"
-        with self.assertRaisesRegex(ValueError, "matrix-scale dependency"):
-            verifier.ordered_wait(
-                [scale, wait, "$vgpr0 = DS_READ_B32_gfx9 $vgpr24, 0, 0, implicit $exec"]
-            )
+        read = "$vgpr0 = DS_READ_B32_gfx9 $vgpr24, 0, 0, implicit $exec"
+        proofs["ordered", tuple(verifier.ordered_wait([scale, wait[:-1] + "0", read]))] = "case7"
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.object(
@@ -3418,7 +3413,7 @@ can reassign: %43 from $vgpr1 to $vgpr2
         ):
             self.assertEqual(
                 verifier.verify(Path(tmp), proofs),
-                {"case1": "PROVED", "case2": "UNKNOWN", "case4": "UNKNOWN"},
+                {"case1": "PROVED", "case2": "UNKNOWN", "case4": "UNKNOWN", "case6": "PROVED"},
             )
 
     def test_ordered_pipes(self):
@@ -3429,17 +3424,22 @@ can reassign: %43 from $vgpr1 to $vgpr2
         dp = "$vgpr40_vgpr41 = V_ADD_F64_pseudo_e64 0, $vgpr90_vgpr91, 0, $vgpr92_vgpr93, 0, 0, implicit $mode, implicit $exec"
         store = "DS_WRITE_B32_gfx9 $vgpr31, $vgpr30, 0, 0, implicit $exec"
         wait = "S_WAITCNT_DEPCTR .VaVdst_1"
-        self.assertEqual(
-            verifier.ordered_wait([mov, exp, dp, dot, sqrt, wait, store]),
-            [(1, (False, False, True, False)), (1, (False, False, True))],
-        )
-        self.assertEqual(verifier.valu_event(dp)[:2], ("dp", False))
+
+        def proof(*ops):
+            return "ordered", tuple(verifier.ordered_wait(ops))
+
+        self.assertEqual(verifier.valu_event(dp), ("add64", (90, 91, 92, 93), (40, 41)))
         with self.assertRaisesRegex(ValueError, "bad VALU tuple"):
             verifier.valu_event(dp.replace("vgpr41", "vgpr42"))
         regs = "$" + "_".join(f"vgpr{i}" for i in range(48, 56))
         bf16 = f"{regs} = V_SWMMAC_BF16F32_16X16X64_BF16_w32_twoaddr 8, {regs}, 0, implicit $exec"
-        self.assertEqual(
-            verifier.ordered_wait([mov, bf16, wait, store]), [(1, (False,))]
+        self.check_proofs(
+            [proof(mov, exp, dp, dot, sqrt, wait, store)],
+            [
+                proof(mov, bf16, wait, store),
+                proof(mov, exp, dp, dot, wait, store),
+                proof(mov, exp, dp.replace("_vgpr41", ""), dot, sqrt, wait, store),
+            ],
         )
 
     def test_ordered_no_liveins(self):
@@ -3460,7 +3460,7 @@ body: |
     S_ENDPGM 0"""
         self.assertEqual(
             next(verifier.ordered_cases({"k": body}, 2))[3][-1],
-            ("ordered", ((0, ()),)),
+            ("ordered", (((("mov32", (95,), (30,)),), 1, 0, (30, 96), ()),)),
         )
         for bad in (
             body.replace("CHECK-NEXT: DS", "CHECK: DS"),
@@ -3495,7 +3495,7 @@ body: |
         def check(text):
             return next(verifier.mir_cases(source, source, lambda line: [text]))
 
-        self.assertEqual(check(output)[3][-1], ("ordered", ((0, ()),)))
+        self.check_proofs([check(output)[3][-1]], [])
         for bad in (
             output.replace(wait, ""),
             output.replace("VaVdst_0", "VaVdst_1"),
@@ -3534,9 +3534,8 @@ body: |
             )
             return next(verifier.ordered_cases({"k": body}, 2))[3]
 
-        self.assertEqual(
-            check(src)[-1], ("explicit_wait", (2, 1), (2, 1), 2, (30, 31), (96, 97))
-        )
+        independent = check(src)[-1]
+        self.assertEqual(independent[0], "explicit_wait")
         self.assertIsNone(check([mov, exp, *src[3:]]))
         self.assertIsNone(check([mov, wait, exp, *src[3:]]))
         self.assertIsNone(check([mov, exp, wait[:-1] + "0", *src[3:]]))
@@ -3546,7 +3545,7 @@ body: |
         dependent = store.replace("vgpr97", "vgpr30")
         src = [mov, exp, wait, "S_NOP 0", dependent, "S_ENDPGM 0"]
         emitted = [*src[:4], wait[:-1] + "0", *src[4:]]
-        self.assertEqual(check(emitted)[-1], ("ordered", ((0, (False,)),)))
+        self.check_proofs([independent, check(emitted)[-1]], [check(src)[-1]])
         self.assertIsNone(check([mov, exp, *emitted[3:]]))
         self.assertIsNone(check([mov, exp, "S_NOP 0", wait, *emitted[4:]]))
         self.assertIsNone(check([mov, exp, wait[:-1] + "2", *emitted[3:]]))
@@ -3593,9 +3592,8 @@ body: |
             "bb.2:",
             store,
         ]
-        self.assertEqual(
-            check(join)[-1], ("ordered", ((1, (True,)), (1, (True, True))))
-        )
+        join_proof = check(join)[-1]
+        self.assertEqual([end for _, end, *_ in join_proof[1]], [2, 3])
         self.assertIsNone(check([*join[:3], branch.replace("bb.2", "bb.1"), *join[4:]]))
         loop = [
             "successors: %bb.1",
@@ -3607,7 +3605,7 @@ body: |
             branch.replace("bb.2", "bb.1"),
             "bb.2:",
         ]
-        self.assertEqual(check(loop)[-1], ("ordered", ((1, (True,)),)))
+        self.check_proofs([join_proof, check(loop)[-1]], [])
         loop[4] = mov
         self.assertIsNone(check(loop))
 
@@ -3654,7 +3652,7 @@ body: |
             verifier.ordered_paths("k", body)
         independent = body.replace("$vgpr31 = ", "$vgpr34 = ")
         row = next(verifier.ordered_cases({"k": independent}, 2))
-        self.assertEqual(row[3][-1], ("ordered", ((1, (True,)),)))
+        self.check_proofs([row[3][-1]], [])
 
     def test_vmem_wait(self):
         copy = (
@@ -3722,7 +3720,9 @@ body: |
             wait[:-1] + "0",
             load.replace("vgpr8_vgpr9", "vgpr16_vgpr17"),
         ]
-        self.assertEqual(verifier.ordered_wait(path), [(1, (True,)), (0, ())])
+        windows = verifier.ordered_wait(path)
+        self.assertEqual([w[2] for w in windows], [1, 0])
+        self.check_proofs([("ordered", tuple(windows))], [])
         with self.assertRaisesRegex(ValueError, "previous load"):
             verifier.ordered_wait(path[:4] + path[5:])
         with self.assertRaisesRegex(ValueError, "unwaited"):
@@ -3745,6 +3745,8 @@ body: |
             [mov, trans, add, wait.replace("_1", "_2"), store],
             [add, mov, wait, load],
             [add, wait, mov, load],
+            [mov, wait, add, load],
+            [mov, wait.replace("_1", "_15"), store],
         ]:
             pair = "ordered", tuple(verifier.ordered_wait(ops))
             proofs[pair] = f"case{len(proofs)+1}"

@@ -5,7 +5,7 @@ defaultTargets = ["RjLLVM", "RjLLVMTest", "tvlint"]
 [[require]]
 name = "lean-rj-isa"
 git = "git@github.com:lialan/lean-rj-isa.git"
-rev = "c70fb21861c98fec891ec19a96ade460669a5276"
+rev = "c28da16afd5c5ac5befbfd16271a709c12c591c3"
 
 [[require]]
 name = "lean-nano-llvm"

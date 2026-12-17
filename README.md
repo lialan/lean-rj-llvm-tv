@@ -459,7 +459,8 @@ The `kind` column identifies the property proved. Each check has a limited scope
   of scalar loads or a buffer store, it tracks pending address, descriptor and
   offset words across writes and a single successor. It requires `S_WAIT_XCNT 0`
   immediately before each conflicting definition and rejects redundant waits
-  in this model. It excludes mixed pipelines, other counters and hardware timing.
+  in the ISA model. A zero wait entails source capture in AsyncMode. The check
+  excludes mixed pipelines, other counters and hardware timing.
 * `mir_add_co` checks the availability of the selected `V_ADD_CO_U32` encoding
   after operand folding. The model permits e32 on GFX9 and e64 on GFX9–13.
   It excludes operand constraints, carry arithmetic and relocation handling.
@@ -481,9 +482,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   around VMEM accesses it checks XCNT and VM_VSRC waits before overwriting
   address or data operands and VA_VDST before consuming the move result.
   These checks cover MIR expectations, excluding hardware timing, memory
-  ordering and general CFGs. When a bound needs the second decrement of
-  a single wide matrix-scale successor, Lean proves sufficiency under that
-  ordering assumption and exhibits a pending dependency without it.
+  ordering and general CFGs. Lean derives pipeline order and tuple widths
+  from the opcodes in each access window. When a bound needs a second
+  matrix-scale decrement, it checks that the stronger ordering assumption
+  suffices and that the ordinary bound is insufficient.
   This includes `VA_VDST(2)` with that successor alone and `VA_VDST(3)`
   with another ordered successor. These rows stay `UNKNOWN` because the
   counter model cannot establish hardware ordering.
@@ -606,7 +608,7 @@ to reject divergent model pins.
 | Dependency | Revision | Role |
 |---|---|---|
 | Lean 4 | `leanprover/lean4:v4.36.0` (`lean-toolchain`) | prover and kernel; install with [elan](https://github.com/leanprover/elan) |
-| [lialan/lean-rj-isa](https://github.com/lialan/lean-rj-isa) | `c70fb21861c9` | gfx1250 decoder, machine model and its asynchronous mode, memory lifting, the generic per-lane lifting in `RjIsa/Logic/Cdna5/Lift/`, and (frozen) the ELF loader |
+| [lialan/lean-rj-isa](https://github.com/lialan/lean-rj-isa) | `c28da16afd5c` | gfx1250 decoder, machine model and its asynchronous mode, memory lifting, the generic per-lane lifting in `RjIsa/Logic/Cdna5/Lift/`, and (frozen) the ELF loader |
 | [lialan/lean-rj-arith](https://github.com/lialan/lean-rj-arith) | `afb4a5be4ae5` | arithmetic library, through lean-rj-isa (one copy) |
 | lean-nano-llvm | `67c0badcc046`, branch `vendor/lean-nano-llvm-fork` of this repository | LLVM IR parser and semantics; port of [arco-compilers/lean-nano-llvm](https://github.com/arco-compilers/lean-nano-llvm) `ae86a936` from Lean v4.28 to v4.36, plus the work-item intrinsics, the prefetch intrinsics and the AMDGPU raw buffer intrinsics (`docs/port.md`) |
 | rocjitsu | `e74d2436` | reference semantics that lean-rj-isa follows; not a build dependency |

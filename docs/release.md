@@ -45,7 +45,7 @@ files for that run are available at that revision.
 | CI run | [49450922170](https://github.com/lialan/lean-rj-llvm-tv/actions/runs/49450922170), job `full`, self-hosted runner `nod-rjtv`, result: success |
 | Lean | v4.36.0 |
 | lean-nano-llvm | `67c0badcc046` (branch `vendor/lean-nano-llvm-fork`: port `ba95e59`, prefetch `4950c7c`, buffer `67c0bad`) |
-| lean-rj-isa | `c70fb21861c9` |
+| lean-rj-isa | `c28da16afd5c` |
 | lean-rj-arith | `afb4a5be4ae5` |
 | Semantic reference | rocjitsu `e74d2436`, LLVM `dad0d102e174` |
 | Timing table | `timing-table-5` (`docs/timing.md`) |
