@@ -6743,6 +6743,41 @@ def function_output(text, fn, target):
     ]
 
 
+# These checks consume complete functions at both revisions. Include delays
+# even when the proof only uses the surrounding dataflow.
+PAIRED_ASSEMBLY = {
+    "arithmetic_flow", "atomic_flow", "av_load", "barrier_call", "bf16_insert",
+    "buffer_loop", "cfs_flow", "cluster_flow", "division_flow", "image_rename",
+    "lds_fma", "lds_pointer", "minmax_flow", "packed_scalar", "prefetch",
+    "scheduled", "sgpr_rename", "shader_words",
+}
+
+ASSEMBLY_TARGETS = {
+    "amdgpu12.5": "amdgpu12.5-unknown-unknown-unknown-gfx12-5-generic",
+    "amdgpu12.50": "amdgpu12.50-unknown-unknown-unknown-gfx1250",
+    "amdgpu12.50--amdhsa": "amdgpu12.50-unknown-amdhsa-unknown-gfx1250",
+    "amdgpu12.50-amd-amdhsa": "amdgpu12.50-amd-amdhsa-unknown-gfx1250",
+    "amdgpu12.50--amdpal": "amdgpu12.50-unknown-amdpal-unknown-gfx1250",
+    "amdgpu12.50-amd-amdpal": "amdgpu12.50-amd-amdpal-unknown-gfx1250",
+    "amdgpu12.50s--amdpal": "amdgpu12.50s-unknown-amdpal-unknown-gfx1250-strict",
+    "amdgpu12.51": "amdgpu12.51-unknown-unknown-unknown-gfx1251",
+    "amdgpu13.10": "amdgpu13.10-unknown-unknown-unknown-gfx1310",
+    "amdgpu13.10-amd-amdpal": "amdgpu13.10-amd-amdpal-unknown-gfx1310",
+}
+
+
+def match_assembly(pair, cmd, fn, before, base, after, new):
+    triples = re.findall(r"-mtriple=(\S+)", cmd)
+    require(len(triples) == 1 and triples[0] in ASSEMBLY_TARGETS, "unsupported assembly target")
+    target = ASSEMBLY_TARGETS[triples[0]]
+    left, right = pair
+    for text, block, prefixes in ((left, before, base), (right, after, new)):
+        require(
+            function_output(text, fn, target) == checks(block, prefixes, keep_delays=True),
+            "emitted assembly disagrees with checks",
+        )
+
+
 def kernel_output(text, fn, target):
     ops = function_output(text, fn, target)
     require(ops[-1:] == ["s_endpgm"], "missing kernel exit")
@@ -8003,26 +8038,10 @@ def cases(before, after, output=None):
                         result = arithmetic_dataflow(a, b, xcnt)
                 else:
                     kind, result = compare_slices(a, b)
-                if kind == "sgpr_rename" and output:
-                    # Match each full instruction stream, including delays that
-                    # do not contribute to the scalar word proof.
-                    cmd = runs[line][0]
-                    targets = {
-                        "amdgpu12.5": "amdgpu12.5-unknown-unknown-unknown-gfx12-5-generic",
-                        "amdgpu12.50": "amdgpu12.50-unknown-unknown-unknown-gfx1250",
-                        "amdgpu12.50-amd-amdhsa": "amdgpu12.50-amd-amdhsa-unknown-gfx1250",
-                        "amdgpu13.10": "amdgpu13.10-unknown-unknown-unknown-gfx1310",
-                    }
-                    triples = re.findall(r"-mtriple=(\S+)", cmd)
-                    require(len(triples) == 1 and triples[0] in targets, "unsupported rename target")
-                    target = targets[triples[0]]
+                if output and kind in PAIRED_ASSEMBLY:
                     base_line = base_lines[line]
-                    left, right = output(line) if line == base_line else output(line, base_line=base_line)
-                    require(
-                        function_output(left, fn, target) == checks(old[fn], base, keep_delays=True)
-                        and function_output(right, fn, target) == checks(body, new, keep_delays=True),
-                        "scalar rename output disagrees with checks",
-                    )
+                    pair = output(line) if line == base_line else output(line, base_line=base_line)
+                    match_assembly(pair, runs[line][0], fn, old[fn], base, body, new)
             except ValueError as e:
                 yield fn, line, kind, None, str(e)
             else:

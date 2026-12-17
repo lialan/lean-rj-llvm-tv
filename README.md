@@ -375,6 +375,16 @@ GFX9 checks, the remaining instructions and operands must match the source.
 Without this option the checks
 use FileCheck expectations alone.
 
+With `--llc-output`, the following checks match both revisions' target
+directives and complete instruction sequences, including labels inside the
+function and ALU delays. The proofs do not evaluate delay timing.
+
+* `arithmetic_flow`, `division_flow`, `packed_scalar`, `lds_fma`, `bf16_insert`,
+  `minmax_flow`, `scheduled` and `lds_pointer`
+* `atomic_flow`, `cfs_flow`, `buffer_loop`, `av_load`, `prefetch`,
+  `barrier_call` and `cluster_flow`
+* `sgpr_rename`, `image_rename` and `shader_words`
+
 For assembly checks that track XCNT, Lean checks both instruction streams
 independently with `safeXWait`. An early zero wait is allowed. A wait for
 one remaining vector request still protects the newest address. Scalar
@@ -479,9 +489,7 @@ The `kind` column identifies the property proved. Each check has a limited scope
   On XCNT-enabled GFX1250 runs, Lean checks immediate scalar writes against
   pending load and store addresses. The extractor protects prefetch addresses
   until XCNT(0) or a switch to scalar memory. This excludes asynchronous
-  writeback timing and allocation legality. With `--llc-output`,
-  both revisions must match the target and the complete instruction sequence,
-  including ALU delays. The proof does not evaluate delay timing.
+  writeback timing and allocation legality.
 * `mir_xcnt` checks GFX1250 scalar address waits with XNACK. For a sequence
   of scalar loads or a buffer store, it tracks pending address, descriptor and
   offset words across writes and a single successor. It requires `S_WAIT_XCNT 0`

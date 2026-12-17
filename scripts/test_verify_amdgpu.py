@@ -27,6 +27,11 @@ define i32 @f(i32 %x) {{
 """
 
 
+def checked_assembly(text, target="amdgpu12.50-unknown-unknown-unknown-gfx1250"):
+    ops = [line.split(": ", 1)[1] for line in text.splitlines() if line.startswith("; CHECK-NEXT:")]
+    return "\n".join([f'.amd_amdgpu_isa "{target}"', "f:", *ops, ".Lfunc_end0:"])
+
+
 class SliceTests(unittest.TestCase):
     def test_abi_roundtrip(self):
         text = """// RUN: llvm-mc -triple=amdgpu9.00-amd-amdhsa -filetype=asm %s | FileCheck --check-prefix=ASM %s
@@ -653,9 +658,19 @@ define amdgpu_kernel void @f(<32 x i8> %a) {
 ; CHECK-NEXT: s_endpgm
   ret void
 }"""
-        (row,) = verifier.cases(old, old.replace("s6", "s8"))
-        self.assertEqual(row[2], "arithmetic_flow")
-        self.assertIsNotNone(row[3])
+        new = old.replace("s6", "s8")
+        left, right = checked_assembly(old), checked_assembly(new)
+
+        def emitted(a, b):
+            (row,) = verifier.cases(old, new, lambda line: (a, b))
+            self.assertEqual(row[2], "arithmetic_flow")
+            return row[3]
+
+        self.assertIsNotNone(emitted(left, right))
+        self.assertIsNone(emitted(right, right))
+        self.assertIsNone(emitted(left, right.replace("gfx1250", "gfx1251")))
+        delayed = right.replace("s_endpgm", "s_delay_alu instid0(VALU_DEP_1)\ns_endpgm")
+        self.assertIsNone(emitted(left, delayed))
 
     def test_scheduled_bytes(self):
         addr = "v_mov_b64_e32 v[4:5], 0"
@@ -2444,6 +2459,13 @@ define amdgpu_kernel void @f() {{
             self.assertEqual(row[2], "atomic_flow")
             return row[3][-1]
 
+        before, after = kernel(7, 7, 31, 6), kernel(8, 8, 31, 6)
+        target = "amdgpu13.10-unknown-unknown-unknown-gfx1310"
+        left, right = checked_assembly(before, target), checked_assembly(after, target)
+        for asm in (right, right.replace(".LBB0_2:", ".LBB0_3:"), right.replace("v1, 31", "v1, 15")):
+            (row,) = verifier.cases(before, after, lambda line: (left, asm))
+            self.assertEqual(row[3] is not None, asm == right)
+
         self.check_proofs(
             [compare()],
             [compare(restore=7), compare(lane=15), compare(arg=8)],
@@ -3853,17 +3875,13 @@ entry:
 
         after = kernel("s[6:7]", "s6", "s7")
 
-        def assembly(text):
-            ops = [line.split(": ", 1)[1] for line in text.splitlines() if "CHECK-NEXT:" in line]
-            target = '.amd_amdgpu_isa "amdgpu13.10-unknown-unknown-unknown-gfx1310"'
-            return "\n".join([target, "f:", *ops, ".Lfunc_end0:"])
-
         def emitted(left, right):
             (row,) = verifier.cases(before, after, lambda line: (left, right))
             self.assertEqual(row[2], "sgpr_rename")
             return row[3]
 
-        left, right = assembly(before), assembly(after)
+        target = "amdgpu13.10-unknown-unknown-unknown-gfx1310"
+        left, right = checked_assembly(before, target), checked_assembly(after, target)
         self.assertIsNotNone(emitted(left, right))
 
         def shifted(line, *, base_line):
