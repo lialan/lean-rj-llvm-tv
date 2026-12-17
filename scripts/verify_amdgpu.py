@@ -2674,6 +2674,21 @@ def order_minima(ops):
             i -= 1
 
 
+def async_events(block, prefixes, fn):
+    marks = set(
+        re.findall(r"; (?:wait_asyncmark\([01], |asyncmark\()stages=[\w|]+\)", block)
+    )
+    lines = contiguous_checks(block, prefixes, fn, comments=marks)
+    return [
+        line.split()[0] if line not in marks else line
+        for line in lines
+        if line in marks
+        or line.startswith(
+            ("tensor_", "global_", "cluster_", "ds_", "s_wait_tensor", "s_wait_async")
+        )
+    ]
+
+
 def kernel_trace(ops, slots, *, kernarg_xcnt=False):
     # Compare the fallthrough path, including one visit to any retry loop.
     # Preserve the order of vector operations, EXEC updates and memory effects.
@@ -2698,7 +2713,16 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
     # Two adjacent broadcasts under the same EXEC commute at distinct VGPRs.
     ops = list(ops)
     order_minima(ops)
+    setup = "s_mov_b32 exec_lo, 63" in ops and any(
+        x.startswith(("global_load_async_to_lds_", "tensor_load_to_lds ")) for x in ops
+    )
     for i in range(len(ops) - 1):
+        # In async setup a second AND kills both SCC results.
+        if setup and i + 2 < len(ops) and ops[i + 2].startswith("s_and_b32 "):
+            mask = re.fullmatch(r"s_and_b32 (s\d+), (s\d+), 0xffff", ops[i])
+            add = re.fullmatch(r"s_add_co_[iu]32 (s\d+), (s\d+), 4", ops[i + 1])
+            if mask and add and mask[1] not in add.groups() and add[1] != mask[2]:
+                ops[i], ops[i + 1] = ops[i + 1], ops[i]
         # S_MUL_I32 leaves SCC unchanged. Move it across an independent
         # workgroup field extract only if it cannot read or clobber the field.
         field = re.fullmatch(r"s_bfe_u32 (s\d+), ttmp6, 0x400[\da-f]{2}", ops[i])
@@ -2723,6 +2747,31 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
         require(not re.search(r"[<>{]|\[\[", line), "unresolved kernel operand")
         form = re.sub(r"\bs(?:\d+\b|\[\d+:\d+\])", record, line)
         require(all(r < 106 for r in regs), "special scalar register")
+        if setup:
+            # Before the first EXEC write only broadcasts can set v1:v3.
+            # Capture each source at issue, including both halves of VOPD.
+            if line == "s_mov_b32 exec_lo, 63":
+                step([129, 130, 131])
+                setup = False
+            elif form == "s_mov_b32 s<1>, exec_lo":
+                step([], regs, fresh("initial EXEC", 1))
+                continue
+            elif form == "v_dual_mov_b32 v1, 0 :: v_dual_mov_b32 v2, s<1>":
+                step([], [129, 130], fresh("0", 1) + regs)
+                continue
+            elif m := re.fullmatch(r"v_mov_b32_e32 v([123]), (?:0|s<1>)", form):
+                step([], [128 + int(m[1])], regs or fresh("0", 1))
+                continue
+            else:
+                require(
+                    (
+                        line.startswith("s_")
+                        and "exec" not in line
+                        and not re.search(r"\bv(?:\d|\[)", line)
+                    )
+                    or form in ("v_nop", "global_prefetch_b8 v0, s<2> scope:SCOPE_SE"),
+                    "unsupported async setup",
+                )
         if re.fullmatch(r"s_clause 0x[1236]", line):
             continue
         if line == "s_wait_kmcnt 0x0":
@@ -2736,7 +2785,7 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
             continue
         if line == "s_wait_loadcnt 0x0":
             addresses.clear()
-        if op.startswith("global_load_") or (
+        if op.startswith(("global_load_", "global_store_async_", "cluster_load_async_")) or (
             op.startswith("buffer_atomic_") and op.endswith("_f64")
         ):
             addresses.update(regs)
@@ -2791,7 +2840,7 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
             r"|s_(?:mul_u64|add_nc_u64) s<2>, s<2>, (?:s<2>|0x[\da-f]+)"
             r"|s_lshl_b64 s<2>, s<2>, s<1>|s_add_co_i32 s<1>, s<1>, s<1>"
             r"|s_bfe_u32 s<1>, (?:s<1>|ttmp[67]), 0x[\da-f]+"
-            r"|s_getreg_b32 s<1>, hwreg\(HW_REG_IB_STS2, 6, 4\)"
+            r"|s_getreg_b32 s<1>, hwreg\(HW_REG_IB_STS2, (?:6|21), 4\)"
             r"|s_load_(?:b32|[iu]8|[iu]16) s<1>, s<2>, 0x[024](?: nv)?"
             r"|s_load_b128 s<4>, s<2>, 0x0|s_load_b64 s<2>, s<2>, 0x0 nv"
             r"|s_load_b96 s<3>, s<2>, 0x8 nv"
@@ -2826,7 +2875,11 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
                     r"|s_setreg_imm32_b32 hwreg\(HW_REG_WAVE_MODE, 25, 1\), 1"
                     r"|s_cmp_lg_u32 s<1>, 0|v_nop|global_prefetch_b8 v0, s<2> scope:SCOPE_SE"
                     r"|global_load_b(?:32|64|128) v.+, v\d+, s<2>(?: scale_offset| offset:16)?"
-                    r"|s_wait_loadcnt 0x[1-3]|s_cmp_eq_u32 s<1>, [0-3]"
+                    r"|s_wait_loadcnt 0x[1-3]|s_cmp_eq_u32 s<1>, (?:[0-3]|15|0xffff)"
+                    r"|s_cselect_b32 m0, s<1>, s<1>|ds_or_b32 v\d+, v\d+"
+                    r"|ds_load_b32 v\d+, v\d+(?: offset:4)?"
+                    r"|tensor_load_to_lds s<4>, s<8>|s_wait_(?:tensor|async)cnt 0x[01a]"
+                    r"|(?:(?:global|cluster)_load_async_to|global_store_async_from)_lds_b32 v\d+, v\d+, s<2> offset:4"
                     r"|ds_load_b64 v\[\d+:\d+\], v\d+"
                     r"|global_store_d16_hi_b16 (?:v\d+, v\d+, s<2>|v\[\d+:\d+\], v\d+, off)"
                     r"|v_bfi_b32 v\d+, (?:0xffff|s<1>), s<1>, v\d+|v_ldexp_f32 v\d+, s<1>, s<1>"
@@ -5503,6 +5556,26 @@ def cases(before, after, output=None):
                     result = dag_mulhi(ir, body, new)
                 elif (
                     kind == "changed"
+                    and ir[0].startswith(("define amdgpu_kernel ", "define amdgpu_ps "))
+                    and "-mtriple=amdgpu12.50 " in runs[line][0]
+                    and any(
+                        x.startswith(
+                            ("global_load_async_to_lds_", "tensor_load_to_lds ")
+                        )
+                        for x in b
+                    )
+                    and "; asyncmark(" in body
+                    and "s_mov_b32 exec_lo, 63" in b
+                    and not any(x.startswith("s_cbranch_") for x in b)
+                ):
+                    kind = "async_flow"
+                    require(
+                        async_events(old[fn], base, fn) == async_events(body, new, fn),
+                        "changed async stages",
+                    )
+                    result = kernel_dataflow(a, b, kernarg_xcnt=True)
+                elif (
+                    kind == "changed"
                     and ir[0].startswith("define amdgpu_kernel ")
                     and "-mtriple=amdgpu13.10 " in runs[line][0]
                     and (
@@ -7680,6 +7753,10 @@ def render_comment(template, base, head, totals, revision):
         "prefetch": (
             "prefetch address words",
             "We compared pointer words and shader load results, checking XCNT before GFX1250 address reuse. This assumes shared load and first-lane results and excludes cache behavior and hardware timing.",
+        ),
+        "async_flow": (
+            "asynchronous transfer operands",
+            "We compared stage markers, descriptor and address inputs, saved EXEC and waits with shared instruction results. This excludes memory effects and hardware counter timing.",
         ),
         "mqsad": (
             "MQSAD operand copies",

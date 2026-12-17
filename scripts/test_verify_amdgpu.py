@@ -1789,6 +1789,54 @@ define amdgpu_kernel void @f() {{
 
         self.check_proofs([compare("s2")], [compare("s30")])
 
+    def test_async_setup(self):
+        def body(ops):
+            return (
+                """; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
+define amdgpu_kernel void @f() {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_load_b128 s[0:3], s[4:5], 0x24 nv
+; CHECK-NEXT: s_wait_xcnt 0x0
+; CHECK-NEXT: s_wait_kmcnt 0x0
+; CHECK-NEXT: """
+                + "\n; CHECK-NEXT: ".join(ops)
+                + """
+; CHECK-NEXT: s_mov_b32 exec_lo, 63
+; CHECK-NEXT: s_mov_b32 exec_lo, s4
+; CHECK-NEXT: global_load_async_to_lds_b32 v2, v1, s[0:1] offset:4
+; CHECK-NEXT: ; asyncmark(stages=GLOBAL_LOAD_ASYNC_TO_LDS)
+; CHECK-NEXT: s_wait_asynccnt 0x0
+; CHECK-NEXT: s_endpgm
+  ret void
+}"""
+            )
+
+        save = "s_mov_b32 s4, exec_lo"
+        old = body(["v_mov_b32_e32 v1, 0", "v_mov_b32_e32 v2, s2", save])
+        new = body([save, "v_dual_mov_b32 v1, 0 :: v_dual_mov_b32 v2, s2"])
+
+        def compare(text):
+            ((_, _, kind, result, error),) = verifier.cases(old, text)
+            self.assertEqual(kind, "async_flow")
+            return result[-1] if result else error
+
+        self.check_proofs(
+            [compare(new)],
+            [
+                compare(new.replace("v2, s2", "v2, s3")),
+                compare(new.replace("exec_lo, s4", "exec_lo, s5")),
+            ],
+        )
+        self.assertEqual(
+            compare(new.replace("stages=GLOBAL_LOAD_ASYNC_TO_LDS", "stages=TENSOR")),
+            "changed async stages",
+        )
+        self.assertEqual(
+            compare(new.replace("s_wait_asynccnt 0x0", "s_wait_asynccnt 0x1")),
+            "different kernel operations",
+        )
+
     def test_mqsad_copies(self):
         old = """; CHECK-LABEL: f:
 ; CHECK: ; %bb.0:
