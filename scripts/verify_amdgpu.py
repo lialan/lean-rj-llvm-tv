@@ -1416,6 +1416,44 @@ def fp8_call(ir, b):
     return ir, b, "FP8 +/-Inf call argument", ("infinity", 32, "fp8", code, nan, 0x7E)
 
 
+def fp8_multiply(ir, b):
+    # Check the three conversions locally. The product is a fresh input
+    # to the last conversion, with no assumption about finite rounding.
+    options = r', metadata !"Float8E4M3FN", metadata !"round\.tonearest", i1 true\)'
+    require(
+        re.fullmatch(
+            r'define <2 x i8> @\w+\(<2 x float> (%\w+), float (%\w+)\) \{ '
+            r'(%[\w.]+) = call <2 x i8> @llvm\.convert\.to\.arbitrary\.fp\.v2i8\.v2f32\(<2 x float> \1'
+            + options
+            + r' (%\w+) = bitcast <2 x i8> \3 to i16 (%\w+) = uitofp i16 \4 to float '
+            r'(%\w+) = fmul float \2, \5 '
+            r'(%[\w.]+) = call i8 @llvm\.convert\.to\.arbitrary\.fp\.i8\.f32\(float \6'
+            + options
+            + r' (%\w+) = insertelement <2 x i8> \3, i8 \7, i64 1 ret <2 x i8> \8 \}',
+            " ".join(ir),
+        ),
+        "unsupported FP8 multiply chain",
+    )
+    ops = clean_return(b)
+    pack = "v_bitop3_b16 v0.l, v0.l, v1.l, 0xff bitop3:0xec"
+    require(ops.count(pack) == 1, "missing FP8 pair")
+    i = ops.index(pack)
+    require(
+        ops[i + 1:i + 4] == [
+            "v_cvt_u32_u16_e32 v1, v0.l",
+            "v_cvt_f32_u32_e32 v1, v1",
+            "v_mul_f32_e32 v1, v2, v1",
+        ]
+        and not any(re.search(r"\bv2\b", x) for x in ops[:i])
+        and not any(re.search(r"\bv0\b", x) for x in ops[i + 4:]),
+        "changed FP8 multiply inputs or live low byte",
+    )
+    first = fp8_selection(ops[:i], ["v0", "v1"], False)
+    last = fp8_selection(ops[i + 4:], ["v1"], False)
+    require(first == last, "different FP8 selections around multiply")
+    return ir, b, "FP8 +/-Inf at each conversion", ("infinity", 32, "fp8", *first, 0x7E)
+
+
 def fp8_infinity(ir, b):
     # Trace only the two infinity paths. An opaque result kills the old
     # destination. It can feed the unselected arm of the class test.
@@ -1435,7 +1473,7 @@ def fp8_selection(ops, inputs, half):
     n = len(inputs)
     width = 16 if half else 32
     regs = {reg: ("input", i) for i, reg in enumerate(inputs)}
-    if n == 2:
+    if n == 2 and half:
         require(
             ops[-2:]
             == [
@@ -1455,6 +1493,8 @@ def fp8_selection(ops, inputs, half):
             re.fullmatch(r"(?:[vs]\d+|vcc_lo|v\d+\.[lh])", dst),
             "invalid FP8 destination",
         )
+        if n == 2 and not half and inst == "v_lshlrev_b16 v1.l, 8, v1.l":
+            return {"v1": ("shifted", regs.get("v1"))}
         if n == 4:
             # Follow the low byte of each returned VGPR. The middle two
             # bytes are routed through the low and high halves of v1.
@@ -1594,7 +1634,12 @@ def fp8_selection(ops, inputs, half):
         require(lo and lo[0] == "first", "missing first pair")
         lo = lo[1]
     require(lo and lo[:2] == ("result", 0), "unresolved infinity selection")
-    if n == 2:
+    if n == 2 and not half:
+        require(
+            regs.get("v1") == ("shifted", ("result", 1, *lo[2:])),
+            "unresolved packed FP8 high byte",
+        )
+    if n == 2 and half:
         hi = regs.get("v0.h")
         require(
             hi == ("result", 1, *lo[2:]) and regs.get("v1.l") == ("shifted", hi),
@@ -7214,10 +7259,7 @@ def cases(before, after, output=None):
                     "@llvm.convert.to.arbitrary.fp." in body
                     and "Float8" in body
                     and (
-                        (
-                            runs[line][0].strip() == "; RUN: llc -mtriple=amdgpu12.50 < %s"
-                            and (len(ir) == 4 or ir[0].startswith("define void "))
-                        )
+                        runs[line][0].strip() == "; RUN: llc -mtriple=amdgpu12.50 < %s"
                         or (
                             len(ir) == 4 and ir[0].endswith(" strictfp {")
                             and runs[line][0].strip() == "; RUN: llc -mtriple=amdgpu13.10 < %s"
@@ -7241,6 +7283,8 @@ def cases(before, after, output=None):
                         b = [x for x in ops if not x.startswith("s_delay_alu ")]
                     if ir[0].startswith("define void "):
                         result = fp8_call(ir, b)
+                    elif any(" = fmul " in x for x in ir):
+                        result = fp8_multiply(ir, b)
                     else:
                         result = fp8_infinity(ir, b)
                 elif "@llvm.convert.to.arbitrary.fp." in body and "Float8" in body:

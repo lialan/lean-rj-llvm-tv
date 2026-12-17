@@ -936,6 +936,47 @@ ret <2 x i8> %r
             [trace([real, off, ret]), trace([on, real, ret])],
         )
 
+    def test_software_fp8_multiply(self):
+        ir = """define <2 x i8> @f(<2 x float> %a, float %b) {
+%x = call <2 x i8> @llvm.convert.to.arbitrary.fp.v2i8.v2f32(<2 x float> %a, metadata !"Float8E4M3FN", metadata !"round.tonearest", i1 true)
+%bits = bitcast <2 x i8> %x to i16
+%f = uitofp i16 %bits to float
+%m = fmul float %b, %f
+%y = call i8 @llvm.convert.to.arbitrary.fp.i8.f32(float %m, metadata !"Float8E4M3FN", metadata !"round.tonearest", i1 true)
+%r = insertelement <2 x i8> %x, i8 %y, i64 1
+ret <2 x i8> %r
+}"""
+        single = """v_lshrrev_b32_e32 v4, 24, v1
+v_and_b32_e32 v4, 0x80, v4
+v_or_b32_e32 v7, 0x7e, v4
+v_cmp_class_f32_e64 vcc_lo, v1, 0x204
+v_cndmask_b32_e32 v3, v3, v7, vcc_lo
+v_cmp_o_f32_e32 vcc_lo, v1, v1
+v_cndmask_b32_e32 v1, 0x7f, v3, vcc_lo
+"""
+        asm = single.replace("v1", "v0") + single + """v_lshlrev_b16 v1.l, 8, v1.l
+v_bitop3_b16 v0.l, v0.l, v1.l, 0xff bitop3:0xec
+v_cvt_u32_u16_e32 v1, v0.l
+v_cvt_f32_u32_e32 v1, v1
+v_mul_f32_e32 v1, v2, v1
+""" + single + "s_set_pc_i64 s[30:31]"
+
+        def extract(text):
+            return verifier.fp8_multiply(ir.splitlines(), text.splitlines())[-1]
+
+        self.check_proofs([extract(asm)], [])
+        for a, b in [
+            ("v1.l, 8", "v1.l, 7"),
+            ("v2, v1", "v3, v1"),
+            ("0x7e", "0x7d"),
+            ("s_set_pc", "v_and_b32_e32 v0, 0, v0\ns_set_pc"),
+            ("24, v1", "24, v0"),
+        ]:
+            with self.assertRaises(ValueError):
+                extract(asm.replace(a, b, 1))
+        with self.assertRaises(ValueError):
+            verifier.fp8_multiply(ir.replace("i64 1", "i64 0").splitlines(), asm.splitlines())
+
     def test_software_fp8_call(self):
         ir = """define void @f(float %x) {
 %r = call i8 @llvm.convert.to.arbitrary.fp.i8.f32(float %x, metadata !"Float8E4M3FN", metadata !"round.tonearest", i1 true)

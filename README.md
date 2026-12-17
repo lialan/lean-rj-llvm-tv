@@ -511,7 +511,9 @@ The `kind` column identifies the property proved. Each check has a limited scope
 * `fp8_inf` checks both infinity selections in GFX1250 software FP8 and
   BF8 conversions and GFX1310 strict software expansion against saturated
   OCP conversion. For the GFX1250 call it checks the zero-extended argument
-  at the call site, assuming GOT resolution. Callee behavior and strict FP
+  at the call site, assuming GOT resolution. Around a multiply it checks
+  each conversion separately, treating the product as a fresh input.
+  Callee behavior, multiplication semantics and strict FP
   exceptions are outside the proof. `bf8_constant` checks
   GFX900 return bytes for positive infinity or a packed positive/negative
   pair with the IR saturation flag. Neither checks finite rounding or NaNs.
