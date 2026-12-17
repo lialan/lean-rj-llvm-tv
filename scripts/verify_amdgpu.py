@@ -21,6 +21,7 @@ IMPORTS = """import RjIsa.Machine.Compare
 import RjIsa.Machine.Dependencies
 import RjIsa.Machine.Mode
 import RjIsa.Machine.Routing
+import RjIsa.State.Types
 import RjIsa.Encoding
 import RjArith.Amdgpu.Dot.Fp
 import RjArith.Amdgpu.Fp.Binary
@@ -4326,6 +4327,41 @@ def monitor_scope(before, after, ir, a, b):
     return "monitor_scope", actual, tuple(dest), int(wait[1], 16)
 
 
+def bvh_removal(cmd, fn, old, base, body, new):
+    # Do not infer BVH availability from image support. Accept only the
+    # default GFX1310 subtarget and known unrelated selector options.
+    flags = {
+        "<", "%s", "-o", "-", "-O0", "-global-isel", "-global-isel=0", "-global-isel=1",
+        "-amdgpu-load-store-vectorizer=0", "-amdgpu-enable-delay-alu=0",
+        "-mattr=+real-true16", "-mattr=-real-true16", "-mattr=+cumode", "-mattr=-flat-for-global",
+    }
+    args = cmd.split()
+    targets = [arg for arg in args if arg.startswith("-mtriple=")]
+    require(
+        re.match(r";\s*RUN:\s+llc ", cmd)
+        and len(targets) == 1
+        and re.fullmatch(r"-mtriple=amdgpu13\.10(?:-amd-(?:amdpal|amdhsa))?", targets[0])
+        and set(args[args.index("llc") + 1 :]) <= flags | set(targets),
+        "unsupported BVH target or options",
+    )
+    require(
+        [x for x in old.splitlines() if not x.lstrip().startswith(";")]
+        == [x for x in body.splitlines() if not x.lstrip().startswith(";")],
+        "changed BVH input",
+    )
+    a, b = checks(old, base, full=True), checks(body, new, full=True)
+    wait = "s_wait_bvhcnt 0x0"
+    require(
+        b and b[-1] in ("s_endpgm", "s_set_pc_i64 s[30:31]")
+        and a.count(wait) == 1 and [op for op in a if op != wait] == b
+        and not any(re.search(r"bvh|\{\{|\[\[", op, re.I) for op in b),
+        "expected only a zero BVH wait removal",
+    )
+    for block, prefixes in ((old, base), (body, new)):
+        contiguous_checks(block, prefixes, fn, b[-1], loop=True, atomic=True)
+    return a, b, "BVH wait readiness", ("bvh_wait",)
+
+
 def cfs_metadata(line):
     inst, sep, metadata = line.partition(", !amdgpu.cfs ")
     field = re.fullmatch(r"!\{i32 ([123])\}", metadata)
@@ -6244,6 +6280,15 @@ theorem {name} :
     ({load_size}, {store_size}) = ((256 : Nat) >>> {read}, (256 : Nat) >>> {write}) := by decide
 #print axioms {name}
 """
+    if pair[0] == "bvh_wait":
+        return f"""
+theorem {name} (c : RjIsa.WaitCounters) (h : c.Valid) (hz : c.bvhcnt = 0) :
+    RjIsa.WaitTarget.satisfied {{ bvhcnt := 0 }} c = true := by
+  simp only [RjIsa.WaitTarget.satisfied, Bool.and_eq_true, decide_eq_true_eq]
+  obtain ⟨a, b, d, e, f, g, i, j, k, _⟩ := h
+  exact ⟨⟨⟨⟨⟨⟨⟨⟨⟨a, b⟩, d⟩, e⟩, f⟩, g⟩, i⟩, j⟩, k⟩, by simp [hz]⟩
+#print axioms {name}
+"""
     if pair[0] == "cfs_policy":
         _, field, scope, hint, actual = pair
         return f"""
@@ -7702,7 +7747,7 @@ def function_output(text, fn, target, *, full=False):
 # even when the proof only uses the surrounding dataflow.
 PAIRED_ASSEMBLY = {
     "arithmetic_flow", "async_flow", "async_loop", "atomic_flow", "av_load",
-    "barrier_call", "bf16_insert", "bit_stores", "branch_index", "buffer_loop",
+    "barrier_call", "bf16_insert", "bit_stores", "branch_index", "buffer_loop", "bvh_wait",
     "cfs_flow", "cluster_flow", "division_flow", "image_rename", "lds_fma",
     "lds_pointer", "minmax_flow", "mqsad", "packed_scalar", "prefetch",
     "scheduled", "select_loop", "sgpr_rename", "shader_words",
@@ -7727,6 +7772,7 @@ ASSEMBLY_TARGETS = {
     "amdgpu12.50s--amdpal": "amdgpu12.50s-unknown-amdpal-unknown-gfx1250-strict",
     "amdgpu12.51": "amdgpu12.51-unknown-unknown-unknown-gfx1251",
     "amdgpu13.10": "amdgpu13.10-unknown-unknown-unknown-gfx1310",
+    "amdgpu13.10-amd-amdhsa": "amdgpu13.10-amd-amdhsa-unknown-gfx1310",
     "amdgpu13.10-amd-amdpal": "amdgpu13.10-amd-amdpal-unknown-gfx1310",
 }
 
@@ -8534,6 +8580,7 @@ def cases(before, after, output=None):
             )
     else:
         require(not remaining, "RUN configurations changed")
+    target_override = re.search(r'"target-(?:cpu|features)"', before + after)
     for fn in sorted(old.keys() - blocks.keys()):
         yield fn, 0, "removed", None, "removed test"
     for fn, body in blocks.items():
@@ -8633,7 +8680,11 @@ def cases(before, after, output=None):
                         == checks(body, new, full=True),
                         "emitted shader disagrees with checks",
                     )
-                if "-debug-only=legalizedag " in runs[line][0]:
+                if kind == "changed" and "s_wait_bvhcnt 0x0" in a and "s_wait_bvhcnt 0x0" not in b:
+                    kind = "bvh_wait"
+                    require(not target_override, "function overrides BVH subtarget")
+                    result = bvh_removal(runs[line][0], fn, old[fn], base, body, new)
+                elif "-debug-only=legalizedag " in runs[line][0]:
                     kind = "dag_mulhi"
                     result = dag_mulhi(ir, body, new)
                 elif (
@@ -12384,6 +12435,10 @@ def render_comment(template, base, head, totals, revision):
         "loop_align": (
             "GFX950 loop alignment",
             "We checked the padding policy for an eight-byte loop header at every word offset, assuming standard .p2align semantics. This excludes final object layout and loop arithmetic.",
+        ),
+        "bvh_wait": (
+            "GFX1310 BVH wait removal",
+            "We checked that only a zero BVH wait was removed. Lean proves it is already satisfied for valid counters with no outstanding BVH operations. This assumes GFX1310 has no BVH producers and excludes instruction legality.",
         ),
         "cfs_rmw": (
             "atomic cache policy",

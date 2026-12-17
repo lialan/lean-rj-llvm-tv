@@ -556,6 +556,11 @@ The `kind` column identifies the property proved. Each check has a limited scope
   completion before the store reads the result tuple. Supplied assembly
   must match both revisions. This excludes address calculation, hardware
   cache behavior and memory ordering.
+* `bvh_wait` requires deletion of exactly one zero BVHCNT wait on
+  GFX1310 with all other checked instructions unchanged, including delays.
+  Lean proves the wait is satisfied for any valid counter state with
+  BVHCNT zero. This assumes no outstanding BVH work on this target.
+  It does not establish instruction legality or hardware timing.
 * `cfs_rmw` checks GFX1310 monotonic global integer adds, flat floating
   adds and agent-scope seq_cst buffer floating adds. Lean checks fill size,
   scope bits and the return hint on the atomic instruction. For expanded

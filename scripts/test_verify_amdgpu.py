@@ -3223,6 +3223,38 @@ entry:
             (row,) = verifier.cases(old, new, lambda line: [checked_assembly(asm)] * 2)
             self.assertIsNone(row[3])
 
+    def test_bvh_wait(self):
+        old = """; RUN: llc -mtriple=amdgpu13.10 < %s | FileCheck %s
+define i32 @f(i32 %x) {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_wait_samplecnt 0x0
+; CHECK-NEXT: s_wait_bvhcnt 0x0
+; CHECK-NEXT: s_wait_kmcnt 0x0
+; CHECK-NEXT: s_delay_alu instid0(VALU_DEP_1)
+; CHECK-NEXT: s_set_pc_i64 s[30:31]
+  ret i32 %x
+}"""
+        new = old.replace("; CHECK-NEXT: s_wait_bvhcnt 0x0\n", "")
+        target = verifier.ASSEMBLY_TARGETS["amdgpu13.10"]
+        pair = [checked_assembly(text, target) for text in (old, new)]
+        (row,) = verifier.cases(old, new, lambda line: pair)
+        self.assertEqual(row[2], "bvh_wait")
+        self.check_proofs([row[3][-1]], [])
+        for bad in (
+            new.replace("; CHECK-NEXT: s_wait_samplecnt 0x0\n", ""),
+            new.replace("kmcnt", "bvhcnt"),
+            new.replace("VALU_DEP_1", "VALU_DEP_2"),
+            new.replace("ret i32 %x", "ret i32 0"),
+            new.replace("CHECK-NEXT: s_wait", "CHECK: s_wait"),
+        ):
+            self.assertIsNone(next(verifier.cases(old, bad))[3])
+        for triple in ("amdgpu12.00", "amdgpu13.10 -mattr=+bvh-ray-tracing-insts"):
+            inputs = [x.replace("amdgpu13.10", triple) for x in (old, new)]
+            self.assertIsNone(next(verifier.cases(*inputs))[3])
+        for asm in (pair[:1] * 2, pair[1:] * 2, [pair[0], pair[1].replace("gfx1310", "gfx1200")]):
+            self.assertIsNone(next(verifier.cases(old, new, lambda line: asm))[3])
+
     def test_cfs_rmw(self):
         text = """; RUN: llc -mtriple=amdgpu13.10 < %s | FileCheck %s
 define float @f(ptr addrspace(7) inreg %ptr, float %val) {
