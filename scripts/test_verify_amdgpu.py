@@ -1808,6 +1808,30 @@ define amdgpu_kernel void @f() {{
 
         self.check_proofs([compare("s2")], [compare("s30")])
 
+    def test_odd_width_load_address(self):
+        def ops(dst, data):
+            return [
+                "v_add_nc_u32_e32 v4, 6, v0",
+                "v_readfirstlane_b32 s0, v4",
+                "s_load_u8 s3, s[0:1], 0x0 nv",
+                "s_wait_xcnt 0x0",
+                "v_readfirstlane_b32 s0, v0",
+                f"s_load_b32 {dst}, s[0:1], 0x0 nv",
+                "s_wait_kmcnt 0x0",
+                f"v_mov_b32_e32 v0, {data}",
+                "global_store_b32 v[2:3], v0, off",
+                "s_set_pc_i64 s[30:31]",
+            ]
+
+        def compare(dst, data):
+            return verifier.scalar_rename(ops("s0", "s0"), ops(dst, data), shader=True)[-1]
+
+        self.check_proofs([compare("s4", "s4")], [compare("s4", "s0"), compare("s30", "s30")])
+        changed = ops("s4", "s4")
+        changed[0] = "v_add_nc_u32_e32 v4, 4, v0"
+        with self.assertRaisesRegex(ValueError, "not a scalar rename"):
+            verifier.scalar_rename(ops("s0", "s0"), changed, shader=True)
+
     def test_async_setup(self):
         def body(ops):
             return (

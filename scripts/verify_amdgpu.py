@@ -3007,6 +3007,10 @@ def scalar_trace(ops, *, shader=False):
             pattern = rf"{op} s<{count}>, s<2>, 0x[0-9a-f]+ nv"
             if shader and op in ("s_load_b32", "s_load_u16", "s_load_u8"):
                 pattern += rf"|{op} s<1>, s<2>, s<1> offset:0x[0-9a-f]+(?: scale_offset)? nv"
+        elif shader and op == "v_add_nc_u32_e32":
+            pattern = r"v_add_nc_u32_e32 v\d+, (?:4|6), v\d+"
+        elif shader and op in ("global_store_b8", "global_store_b16", "global_store_b32") and ", off" in line:
+            pattern = rf"{op} v\[\d+:\d+\], v\d+, off(?: offset:[46])?"
         elif shader and op == "s_buffer_load_b64":
             count = 2
             pattern = r"s_buffer_load_b64 s<2>, s<4>, s<1> offset:0x0 nv"
@@ -5720,8 +5724,12 @@ def cases(before, after, output=None):
                     kind == "changed"
                     and (
                         "-mtriple=amdgpu12.50-amd-amdhsa " in runs[line][0]
-                        and ir[0].startswith("define float ")
-                        and any(x.startswith("s_cvt_f32_f16 ") for x in b)
+                        and (
+                            ir[0].startswith("define float ")
+                            and any(x.startswith("s_cvt_f32_f16 ") for x in b)
+                            or ir[0].startswith("define void ")
+                            and any(" = load i56, ptr addrspace(6)" in x for x in ir)
+                        )
                         or "-mtriple=amdgpu12.50 " in runs[line][0]
                         and ir[0].startswith("define amdgpu_ps ")
                         and (
@@ -5735,7 +5743,7 @@ def cases(before, after, output=None):
                     kind = "sgpr_rename"
                     end = (
                         "s_set_pc_i64 s[30:31]"
-                        if ir[0].startswith("define float ")
+                        if ir[0].startswith(("define float ", "define void "))
                         else "; return to shader part epilog"
                     )
                     contiguous_checks(old[fn], base, fn, end)
