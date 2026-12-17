@@ -780,6 +780,7 @@ else:
 
         asm = checked_assembly(text, verifier.ASSEMBLY_TARGETS["amdgpu6.00"]).replace("\nf:", "\nadd_i32_varying:")
         self.assertIsNone(row(text, asm.replace("s_cbranch_scc0", "s_cbranch_scc1")))
+        self.assertIsNone(row(text.replace("; CHECK-NEXT: s_waitcnt vmcnt(0)\n", "")))
         self.assertIsNone(row(text.replace("i1 true", "i1 false", 1)))
         self.assertIsNone(row(text.replace("s_and_b64", "v_readfirstlane_b32 s4, v0\n; CHECK-NEXT: s_and_b64")))
         self.assertIsNone(row(text.replace("s_cbranch", "s_bcnt1_i32_b64 s14, s[14:15]\n; CHECK-NEXT: s_cbranch")))
@@ -812,7 +813,9 @@ s_cbranch_execz .LBB1_3
 v_mov_b32_e32 v0, s12
 buffer_atomic_add v0, off, s[4:7], 0 glc
 .LBB1_3:
+s_waitcnt_depctr depctr_vm_vsrc(0)
 s_or_b32 exec_lo, exec_lo, s10
+s_waitcnt vmcnt(0)
 v_readfirstlane_b32 s4, v0
 v_mov_b32_e32 v0, v3
 v_add_nc_u32_e32 v4, s4, v0
@@ -827,6 +830,8 @@ buffer_store_dword v4, off, s[0:3], 0
 s_endpgm"""
         for old, new in [
             ("v1, 0, v0, s10", "v1, 0, v0, s8"),
+            ("s_waitcnt vmcnt(0)", "s_waitcnt vmcnt(1)"),
+            ("s_waitcnt_depctr depctr_vm_vsrc(0)", ""),
             ("row_shr:8", "row_shr:4"),
             ("row_mask:0xa", "row_mask:0xc"),
             ("s12, v1, 31", "s12, v1, 15"),
@@ -874,6 +879,8 @@ buffer_store_b32 v0, off, s[0:3], null
 .LBB0_6:
 s_endpgm"""
         for old, new in [
+            ("s_wait_loadcnt 0x0", "s_waitcnt vmcnt(0)"),
+            ("s_wait_loadcnt 0x0\nv_readfirstlane_b32 s4, v1", "v_readfirstlane_b32 s4, v1\ns_wait_loadcnt 0x0"),
             ("exec_hi, v0", "exec_lo, v0"),
             ("s14, s[14:15]", "s14, exec"),
             ("s14, s14, 5", "s14, s14, 6"),

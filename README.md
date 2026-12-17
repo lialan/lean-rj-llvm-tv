@@ -769,12 +769,15 @@ The `kind` column identifies the property proved. Each check has a limited scope
   delta and each active lane's stored word agree with serialized lane order.
   This assumes a shared atomic address and a broadcast of its prior word.
   For varying addends combined by DPP, the extractor checks the complete
-  instruction sequence apart from scheduling and waits. Lean tracks ordered
+  instruction sequence apart from delays and NOPs. Lean tracks ordered
   lists of input lanes through the four row shifts and cross-row broadcasts.
   It checks the total and each exclusive prefix for both the whole-wave shift
   and the row shift with boundary repairs. Inactive inputs contribute zero.
   This uses a local model of lane routing. The uncombined GFX6 path checks
-  the store guard and register flow only. Memory ordering, the final contents
+  the store guard and register flow. All paths require a zero-count wait
+  before the first use of the atomic result, including the direct store on
+  GFX6. Python checks wait placement against the target sequence.
+  Memory ordering, the final contents
   of the output buffer and scheduling are outside these proofs.
   With `--llc-output`, supply head assembly.
 * `mir_vote` checks the GFX803 vote input and result after register bank legalization.

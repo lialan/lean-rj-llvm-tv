@@ -6432,7 +6432,9 @@ def atomic_scan(width, gfx, inner):
         "v_readlane_b32 s14, v1, 15", "v_readlane_b32 s15, v1, 31",
         "v_writelane_b32 v3, s14, 16", narrow, lo, widen,
         "v_readlane_b32 s14, v1, 63", "v_readlane_b32 s16, v1, 47",
-        "v_writelane_b32 v3, s15, 32", narrow, "v_mbcnt_hi_u32_b32 v0, exec_hi, v0",
+        "v_writelane_b32 v3, s15, 32",
+        *(["s_waitcnt_depctr depctr_sa_sdst(0)"] if gfx == 11 else []),
+        narrow, "v_mbcnt_hi_u32_b32 v0, exec_hi, v0",
         widen, "v_writelane_b32 v3, s16, 48", narrow,
     ]
 
@@ -6453,9 +6455,7 @@ def atomic_vote_masks(ops, width, varying, gfx):
     trace = []
     for line in ops:
         op = assembly_item(line, False)
-        if op and op.split()[0] not in (
-            "s_delay_alu", "s_nop", "s_waitcnt", "s_waitcnt_depctr", "s_wait_loadcnt",
-        ):
+        if op and op.split()[0] not in ("s_delay_alu", "s_nop"):
             trace.append(op)
 
     label = ".LBB1" if varying else ".LBB0"
@@ -6468,6 +6468,7 @@ def atomic_vote_masks(ops, width, varying, gfx):
     flags = "null th:TH_ATOMIC_RETURN" if gfx == 13 else "0 glc"
     atomic = f"{atomic} {data}, off, s[4:7], {flags}"
     store = f"{store} {stored}, off, s[0:3], {'null' if gfx == 13 else '0'}"
+    wait = "s_wait_loadcnt 0x0" if gfx == 13 else "s_waitcnt vmcnt(0)"
     if single:
         expected = [atomic]
     else:
@@ -6503,7 +6504,10 @@ def atomic_vote_masks(ops, width, varying, gfx):
                 f"s_bcnt1_i32_b{width} {word}, {count}", f"s_mul_i32 {word}, {word}, 5",
                 f"v_mov_b32_e32 v1, {word}",
             ]
-        expected += [atomic, f"{label}_3:", f"{restore} {inner}", f"v_readfirstlane_b32 s4, {data}"]
+        expected += [atomic, f"{label}_3:"]
+        if gfx == 10:
+            expected.append("s_waitcnt_depctr depctr_vm_vsrc(0)")
+        expected += [f"{restore} {inner}", wait, f"v_readfirstlane_b32 s4, {data}"]
         if varying:
             add = "v_add_u32_e32" if legacy else "v_add_nc_u32_e32"
             carry = "vcc, " if gfx == 8 else ""
@@ -6517,8 +6521,11 @@ def atomic_vote_masks(ops, width, varying, gfx):
     if not single:
         expected.append(f"{combine} {first}, {result}")
     end = label + ("_2" if single else "_6")
-    expected += [f"{combine} {result}, {ex}", f"s_cbranch_scc0 {end}", store, end + ":", "s_endpgm"]
-    require(trace == expected, "unmatched atomic vote data, masks or branches")
+    expected += [f"{combine} {result}, {ex}", f"s_cbranch_scc0 {end}"]
+    if single:
+        expected.append(wait)
+    expected += [store, end + ":", "s_endpgm"]
+    require(trace == expected, "unmatched atomic vote data, waits, masks or branches")
     if single:
         return "wqm_atomic", width
     if varying:
@@ -14394,7 +14401,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "atomic_vote": (
             "atomic shader store masks",
-            "We checked EXEC restoration and the store guard for two true votes. For combined adds we checked election, the delta and old words under serialized lane order, prefix-count and lane-routing semantics. This excludes memory order and timing.",
+            "We checked EXEC restoration and the store guard for two true votes. The extractor requires a zero-count wait before using the atomic result. For combined adds we checked election, the delta and old words under serialized lane order, prefix-count and lane-routing semantics. This excludes memory order and timing.",
         ),
         "mir_vote": (
             "legalized quad votes",
