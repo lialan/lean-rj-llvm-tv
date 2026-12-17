@@ -834,6 +834,24 @@ define amdgpu_kernel void @f(<32 x i8> %a) {
             [pair(new)], [pair([x.replace("0x3ff", "0x1ff") for x in new])]
         )
 
+    def test_scalar_complements(self):
+        def pair(op, fused):
+            before = [f"s_{op}_b32 s0, s0, s1", "s_xor_b32 s0, s0, -1"]
+            after = [f"s_{fused}_b32 s0, s0, s1"]
+            return verifier.compare_slices(before, after)[1][-1]
+
+        negate = verifier.compare_slices(
+            ["s_not_b32 s0, s0", "s_xor_b32 s0, s0, s1"],
+            ["s_xnor_b32 s0, s1, s0"],
+        )[1][-1]
+        vector = verifier.compare_slices(
+            ["v_xor3_b32 v0, v0, v1, -1"], ["v_xnor_b32_e32 v0, v0, v1"]
+        )[1][-1]
+        self.check_proofs(
+            [negate, vector, pair("xor", "xnor"), pair("and", "nand"), pair("or", "nor")],
+            [pair("and", "nor")],
+        )
+
     def test_bitop_and_lds(self):
         bitop = ["v_bitop3_b16 v0, v0, v2, v1 bitop3:0x96"]
         xor = ["v_xor3_b32 v0, v0, v1, v2"]

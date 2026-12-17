@@ -790,6 +790,13 @@ def instruction(line, regs):
         (n,) = src
         require(re.fullmatch(r"0x[0-9a-f]{1,4}", n), "unsupported movk")
         expr = hex((int(n, 16) ^ 32768) - 32768 & 0xFFFFFFFF)
+    elif op in ("s_xnor_b32", "s_nand_b32", "s_nor_b32", "s_not_b32"):
+        require(
+            len(xs) == (1 if op == "s_not_b32" else 2)
+            and all(re.fullmatch(r"s\d+", x) for x in src),
+            "expected scalar word operands",
+        )
+        expr = f"({op.split('_')[1]}B {' '.join(xs)}).1"
     elif op in ("v_xnor_b32_e32", "v_xnor_b32_e64"):
         a, b = xs
         expr = f"~~~({a} ^^^ {b})"
@@ -6188,6 +6195,10 @@ def word_proof(width, lhs, rhs, mir=False):
   | rfl
   | solve | simp only [minExt, width8, width13, width4, scalar15, vector15,
       sbfeMask, signedHigh, unsignedHigh]
+  | solve | simp only [xnorB, nandB, norB, notB, withScc,
+      show (0xffffffff : BitVec 32) = BitVec.allOnes 32 by rfl,
+      BitVec.xor_allOnes, ← BitVec.not_xor_left, ← BitVec.not_xor_right,
+      BitVec.not_not] <;> ac_rfl
   | solve | simp [bitfieldLane,BitVec.and_assoc]
   | """ + proof.strip().replace("\n", "\n  ")
     if ("truthTable " in lhs + rhs or ".insert " in lhs + rhs) and 0 < len(vs) <= 4:
