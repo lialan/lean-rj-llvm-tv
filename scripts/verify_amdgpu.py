@@ -8537,14 +8537,15 @@ def ordered_paths(name, body, emitted=None):
             "changed VMEM block",
         )
         return src, dst, [ops]
-    require(
-        ops
-        and ops[-1] == "S_ENDPGM 0"
-        and (not any(s.startswith("S_WAITCNT_DEPCTR ") for s in src) or src == ops)
-        and [s for s in ops if not s.startswith("S_WAITCNT_DEPCTR ")]
-        == [s for s in src if not s.startswith("S_WAITCNT_DEPCTR ")],
-        "changed wait block",
-    )
+    # Match explicit waits in place, allowing additional waits between
+    # source instructions. ordered_wait checks each inserted threshold.
+    pos = 0
+    for op in ops:
+        if pos < len(src) and op == src[pos]:
+            pos += 1
+        else:
+            require(op.startswith("S_WAITCNT_DEPCTR "), "changed wait block")
+    require(pos == len(src) and ops and ops[-1] == "S_ENDPGM 0", "changed wait block")
     if not start:
         return src, dst, [ops[:-1]]
     blocks = []

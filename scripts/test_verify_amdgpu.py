@@ -3525,6 +3525,17 @@ body: |
         self.assertIsNone(check([mov, wait, exp, *src[3:]]))
         self.assertIsNone(check([mov, exp, wait[:-1] + "0", *src[3:]]))
 
+        # An extra wait before a dependent store must not hide a change
+        # to the explicit wait before the NOP.
+        dependent = store.replace("vgpr97", "vgpr30")
+        src = [mov, exp, wait, "S_NOP 0", dependent, "S_ENDPGM 0"]
+        emitted = [*src[:4], wait[:-1] + "0", *src[4:]]
+        self.assertEqual(check(emitted)[-1], ("ordered", ((0, (False,)),)))
+        self.assertIsNone(check([mov, exp, *emitted[3:]]))
+        self.assertIsNone(check([mov, exp, "S_NOP 0", wait, *emitted[4:]]))
+        self.assertIsNone(check([mov, exp, wait[:-1] + "2", *emitted[3:]]))
+        self.assertIsNone(check([mov, exp, wait, "S_NOP 0", mov, *emitted[4:]]))
+
     def test_ordered_cfg(self):
         mov = "$vgpr30 = V_MOV_B32_e32 $vgpr95, implicit $exec"
         extra = mov.replace("vgpr30", "vgpr33")
