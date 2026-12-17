@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 ROOT = "llvm/test/CodeGen/AMDGPU/"
-ISA = "676a0ca85bf0e64033597923947907746d46193f"
+ISA = "13a64d3dfdddae4b780965244f5bce1b7601f73e"
 MODEL = "afb4a5be4ae515041daaa4c82c920bd57910aabb"
 REG = r"(?:s|v|ttmp)[0-9]+"
 IMPORTS = """import RjIsa.Machine.Dependencies
@@ -3813,6 +3813,35 @@ def fp64_sign_output(text, fn):
     return ops, fp64_signs(ops)
 
 
+def ds_events(ops):
+    # Between DS issues and waits only the set of VGPR accesses matters.
+    # Record both sides of dual instructions, including overwrites.
+    events, touched = [], set()
+
+    def flush():
+        if touched:
+            events.append(f".access {sorted(touched)}")
+            touched.clear()
+
+    for line in ops:
+        if wait := re.fullmatch(r"s_wait_dscnt 0x([0-9a-f]+)", line):
+            flush()
+            events.append(f".wait {int(wait[1], 16)}")
+            continue
+        issue = line.startswith(("ds_load_tr8_b64 ", "ds_swizzle_b32 ", "ds_load_2addr_b32 "))
+        for lo, hi in re.findall(r"\bv(?:\[)?(\d+)(?::(\d+)\])?", line):
+            require(int(lo) <= int(hi or lo) < 512, "invalid DS trace VGPR")
+            touched.update(range(int(lo), int(hi or lo) + 1))
+        if issue:
+            flush()
+            dst = re.match(r"\w+ v(?:\[(\d+):(\d+)\]|(\d+)), ", line)
+            require(dst, "invalid DS result")
+            regs = [int(dst[3])] if dst[3] else list(range(int(dst[1]), int(dst[2]) + 1))
+            events.append(f".issue {regs}")
+    flush()
+    return tuple(events)
+
+
 def lds_fma_trace(ops):
     # Six ordered LDS reads fill v0:v11. The last two overwrite the address
     # registers only after their final uses. EXEC stays fixed throughout.
@@ -3830,28 +3859,24 @@ def lds_fma_trace(ops):
         and ops[-2:] == ["global_store_b128 v4, v[0:3], s[0:1]", "s_endpgm"],
         "unexpected LDS FMA setup or store",
     )
-    ready = {}
     for i, v in enumerate(loads):
         addr = 0 if i < 4 else 2
         require(re.fullmatch(
             rf"ds_load_2addr_b32 v\[{v}:{v+1}\], v{addr} (?:offset0:\d+ )?offset1:\d+",
             ops[7 + i],
         ), "unexpected paired LDS load")
-        ready[v] = ready[v + 1] = len(loads) - 1 - i
 
     # Track the first active lane of each VGPR and use slots 128+ for SGPRs.
-    pending, steps, events = len(loads), [], []
+    steps, events = [], []
     broadcast = set()
     for line in ops[13:-2]:
-        if m := re.fullmatch(r"s_wait_dscnt 0x([0-6])", line):
-            pending = min(pending, int(m[1]))
+        if re.fullmatch(r"s_wait_dscnt 0x[0-6]", line):
             continue
         if m := re.fullmatch(r"v_readfirstlane_b32 s(\d+), v(\d+)", line):
             s, v = map(int, m.groups())
-            require(2 <= s < 106 and v in ready and pending <= ready[v], "unready lane read")
+            require(2 <= s < 106 and v < 12, "invalid lane read")
             steps.append(((), ((128 + s, v),)))
             continue
-        require(pending == 0, "outstanding LDS loads")
         if m := re.fullmatch(r"v_mov_b64_e32 v\[(\d+):(\d+)\], s\[(\d+):(\d+)\]", line):
             v, end, s, high = map(int, m.groups())
             require(end == v + 1 < 12 and high == s + 1 < 106, "bad broadcast pair")
@@ -3888,7 +3913,8 @@ def lds_fma(a, b):
     right, dst = lds_fma_trace(b)
     require(left == right, "different packed operations")
     check_origins(src, dst)
-    return a, b, "first active lane and store inputs", ("trace", src, dst)
+    proof = "ds_wait", ("trace", src, dst), (ds_events(a), ds_events(b))
+    return a, b, "first active lane and store inputs", proof
 
 
 def division_paths(ops):
@@ -5298,10 +5324,11 @@ def lean_events(events):
 
 def theorem(name, pair):
     capture = intro = ""
-    if pair[0] == "capture":
-        _, pair, paths = pair
+    if pair[0] in ("capture", "ds_wait"):
+        kind, pair, paths = pair
+        event, check = ("XEvent", "safeXWait") if kind == "capture" else ("DsEvent", "safeDsWait")
         checks = ", ".join("[" + ", ".join(path) + "]" for path in paths)
-        capture = f"([{checks}] : List (List XEvent)).all safeXWait = true ∧\n    "
+        capture = f"([{checks}] : List (List {event})).all {check} = true ∧\n    "
         intro = "\n  refine ⟨by decide +kernel, ?_⟩"
     if pair[0] == "abi_records":
         _, fields, data = pair
@@ -5504,14 +5531,15 @@ theorem {name} :
 
         return f"""
 theorem {name} :
-    (let Scale := Bool × Nat
+    {capture}(let Scale := Bool × Nat
      let expected : List (Option Scale × Option Scale) := [{expected}]
      let Group := Nat × Nat
      let valid := fun (ops : List (Group × Group × Group × Option (Nat × Scale) × Option (Nat × Scale))) =>
        (ops.map fun (_, _, _, a, b) => (a.map Prod.snd, b.map Prod.snd)).Perm expected ∧
        (ops.all fun (d, x, y, a, b) =>
          RjIsa.Encoding.wmmaScaleF8 512 d x y (a.map Prod.fst) (b.map Prod.fst)) = true
-     valid {allocations(old)} ∧ valid {allocations(new)}) := by decide
+     valid {allocations(old)} ∧ valid {allocations(new)}) := by{intro}
+  decide
 #print axioms {name}
 """
     if pair[0] == "lo256":
@@ -7326,7 +7354,6 @@ def wmma_scales(text, fn, mode):
         return reg, value
 
     lines, allocations, sources = [], [], {}
-    pending = []
     saved_exec = restore = None
     for i, line in enumerate(ops):
         # The LDS flush temporarily enables six lanes. Keep definitions
@@ -7355,18 +7382,6 @@ def wmma_scales(text, fn, mode):
                 mov = re.fullmatch(r"s_mov_b32 (s\d+), 0", line)
                 if not mov or mov[1] == saved_exec:
                     saved_exec = None
-        # Only final assembly has waits. Assuming ordered DS completion,
-        # a partial wait leaves at most the newest n results outstanding.
-        if wait := re.fullmatch(r"s_wait_dscnt 0x([0-9a-f]+)", line):
-            pending = pending[:int(wait[1], 16)]
-            continue
-        if pending:
-            for lo, hi in re.findall(r"\bv(?:\[)?(\d+)(?::(\d+)\])?", line):
-                for regs in pending:
-                    require(
-                        all(not int(lo) <= r <= int(hi or lo) for r in regs),
-                        "pending DS result",
-                    )
         if "wmma" in line.lower():
             match = re.fullmatch(pattern, line)
             require(match, "unexpected WMMA scale operands")
@@ -7378,11 +7393,9 @@ def wmma_scales(text, fn, mode):
             update = wmma_writes(op, mode is None, sources)
             require(writes.keys().isdisjoint(update), "overlapping WMMA dual writes")
             writes.update(update)
-        if line.startswith(("ds_load_tr8_b64 ", "ds_swizzle_b32 ")):
-            pending.insert(0, tuple(writes))
         sources.update(writes)
     require(any(x is not None for op in allocations for x in op[3:]), "no physical WMMA scales")
-    return lines, tuple(allocations)
+    return lines, tuple(allocations), ds_events(ops) if mode is None else ()
 
 
 def wmma_scale_forms(ir):
@@ -7449,12 +7462,14 @@ def wmma_cases(before, after, output):
     fn = names[0]
     for line, mode in enumerate([None, False, True, False], 1):
         try:
-            (a, old), (b, new) = [wmma_scales(t, fn, mode) for t in output(line)]
+            (a, old, left), (b, new, right) = [wmma_scales(t, fn, mode) for t in output(line)]
             require(len(a) == len(b) == len(forms), "missing WMMA instructions")
         except ValueError as e:
             yield fn, line, "wmma_scale", None, str(e)
         else:
             proof = ("wmma_scale", forms, old, new)
+            if mode is None:
+                proof = "ds_wait", proof, (left, right)
             yield fn, line, "wmma_scale", (a, b, "scale VGPRs", proof), ""
 
 

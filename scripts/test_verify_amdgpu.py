@@ -3069,9 +3069,14 @@ global_store_b128 v56, v[0:3], s[0:1] offset:{offset}
             "s_wait_dscnt 0x0",
             "v_mov_b64_e32 v[8:9], s[12:13]",
         ]
-        self.check_proofs([verifier.lds_fma(old, start + mid + end)[-1]], [])
-        for i, src, dst in [(0, "0x3", "0x4"), (1, "v8", "v6"), (2, "s13", "s12"),
-                            (3, "0x0", "0x1"), (4, "8:9", "6:7")]:
+        good = verifier.lds_fma(old, start + mid + end)[-1]
+        unready = []
+        for i, wait in [(0, "0x4"), (3, "0x1")]:
+            bad = mid.copy()
+            bad[i] = "s_wait_dscnt " + wait
+            unready.append(verifier.lds_fma(old, start + bad + end)[-1])
+        self.check_proofs([good], unready)
+        for i, src, dst in [(1, "v8", "v6"), (2, "s13", "s12"), (4, "8:9", "6:7")]:
             bad = mid.copy()
             bad[i] = bad[i].replace(src, dst)
             with self.assertRaises(ValueError):
@@ -4341,8 +4346,12 @@ f:
 ; ScratchSize: 0
 ; Occupancy: 1
 """
-        self.assertEqual(len(verifier.wmma_scales(asm, "f", None)[1]), 2)
-        for bad in (
+        def proof(text):
+            _, ops, trace = verifier.wmma_scales(text, "f", None)
+            forms = tuple((op[3][1], None) for op in ops)
+            return "ds_wait", ("wmma_scale", forms, ops, ops), (trace,)
+
+        bad = (
             asm.replace("dscnt 0x1", "dscnt 0x2", 1),
             asm.replace("0, v40, 0", "0, v42, 0"),
             asm.replace("ds_swizzle_b32 v13", "ds_swizzle_b32 v43"),
@@ -4350,9 +4359,8 @@ f:
             asm.replace(" s_wait_dscnt 0x1\n v_dual", " v_dual"),
             asm.replace(" v_wmma", " v_dual_mov_b32 v5, v40 :: v_dual_mov_b32 v43, 0\n v_wmma", 1),
             asm.replace("s_wait_dscnt 0x0", "s_wait_xcnt 0x0"),
-        ):
-            with self.assertRaisesRegex(ValueError, "pending DS result"):
-                verifier.wmma_scales(bad, "f", None)
+        )
+        self.check_proofs([proof(asm)], [proof(text) for text in bad])
 
     def test_mir_lo256(self):
         def group(start):

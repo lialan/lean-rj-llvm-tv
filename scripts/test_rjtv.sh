@@ -230,7 +230,7 @@ grep -q "lean-rj-isa" "$tmp/k_dep_strict.log" ||
 expect k_dep_replay 1 - - replay --certificate "$tmp/k5" "${cx[@]}"
 expect k_dep_revalidate 1 - - revalidate --certificate "$tmp/k5" "${cx[@]}" --out "$tmp/k5r"
 if ! grep -q '"0000000000000000000000000000000000000000"' "$tmp/k5r/revalidation.json" \
-    || ! grep -q '"676a0ca85bf0e64033597923947907746d46193f"' "$tmp/k5r/revalidation.json" \
+    || ! grep -q '"13a64d3dfdddae4b780965244f5bce1b7601f73e"' "$tmp/k5r/revalidation.json" \
     || ! grep -q '"entry_assumption": "AbiEntry"' "$tmp/k5r/revalidation.json" \
     || ! grep -q '"profile": "checked-sync"' "$tmp/k5r/revalidation.json"; then
   echo "FAIL k_dep_revalidate: revalidation.json lacks an environment or the profile"
