@@ -5351,6 +5351,15 @@ theorem {name} :
   · exact ⟨1, 1, 0, 0, by decide⟩
 #print axioms {name}
 """
+    if pair[0] == "vmem_wait":
+        _, reads, defs, mov, consumers, war, raw = pair
+        return f"""
+theorem {name} :
+    {mov} ∉ ({list(defs)} : List Nat) ∧
+    ({mov} ∈ ({list(reads)} : List Nat) ↔ {str(war).lower()} = true) ∧
+    ({mov} ∈ ({list(consumers)} : List Nat) ↔ {str(raw).lower()} = true) := by decide
+#print axioms {name}
+"""
     if pair[0] == "explicit_wait":
         _, before, after, issued, writes, uses = pair
         return f"""
@@ -8298,6 +8307,8 @@ def mir_wait(src, dst, arch, expert):
 # GFX1250 VA_VDST events. Check tuple widths before using destination size
 # to classify ordered XDLs. The F32-input WMMA uses the core pipeline.
 VALU_PIPES = {
+    "V_WMMA_F32_16X16X64_FP8_FP8_w32_twoaddr": ("xdl", 8),
+    "V_WMMA_SCALE_F32_16X16X128_F8F6F4_f8_f8_w32_threeaddr": ("scale", 8),
     "V_WMMA_SCALE_F32_16X16X128_F8F6F4_f8_f8_w32_twoaddr": ("scale", 8),
     "V_MOV_B32_e32": ("core", 1),
     "V_ADD_F32_e32": ("core", 1),
@@ -8334,10 +8345,72 @@ def valu_event(op):
     return pipe, pipe in ("xdl", "scale") and width >= 8, reads, set(dst)
 
 
+def vmem_operands(op):
+    address = r"\$vgpr(\d+)_vgpr(\d+)"
+    load = re.fullmatch(
+        rf"\$vgpr(\d+) = GLOBAL_LOAD_DWORD {address}, 0, 0, implicit \$exec"
+        r"(?: :: \(load \(s32\), addrspace 1\))?",
+        op,
+    ) or re.fullmatch(
+        rf"\$vgpr(\d+) = BUFFER_LOAD_DWORD_ADDR64 {address}, "
+        r"\$sgpr\d+_sgpr\d+_sgpr\d+_sgpr\d+, 0, 0, 0, 0, implicit \$exec",
+        op,
+    )
+    if load:
+        dst, lo, hi = map(int, load.groups())
+        reads, defs = (lo, hi), (dst,)
+    else:
+        copy = re.fullmatch(
+            rf"GLOBAL_LOAD_ASYNC_TO_LDS_B32 \$vgpr(\d+), {address}, 0, 0, "
+            r"implicit-def \$asynccnt, implicit \$exec, implicit \$asynccnt"
+            r" :: \(load \(s32\), addrspace 1\), \(store \(s32\), addrspace 3\)",
+            op,
+        )
+        store = re.fullmatch(
+            rf"GLOBAL_STORE_DWORD {address}, \$vgpr(\d+), 0, 0, implicit \$exec"
+            r" :: \(store \(s32\), addrspace 1\)",
+            op,
+        )
+        require(copy or store, "unsupported VMEM access")
+        if copy:
+            data, lo, hi = map(int, copy.groups())
+        else:
+            lo, hi, data = map(int, store.groups())
+        reads, defs = (lo, hi, data), ()
+    require(hi == lo + 1, "bad VMEM address tuple")
+    return reads, defs
+
+
+def vmem_wait(path):
+    # One immediate move between a pending VMEM read and/or a VMEM use.
+    moves = [i for i, op in enumerate(path) if " = V_MOV_" in op]
+    require(len(moves) == 1, "expected one move")
+    i = moves[0]
+    mov = re.fullmatch(r"\$vgpr(\d+) = V_MOV_B32_e32 1, implicit \$exec", path[i])
+    require(mov, "unsupported VMEM move")
+    reads = defs = consumers = ()
+    before, after = path[1:i], path[i + 1 : -1]
+    if i:
+        reads, defs = vmem_operands(path[0])
+        require(
+            before == ["S_WAIT_XCNT 0", "S_WAITCNT_DEPCTR .VmVsrc_0"],
+            "incomplete VMEM source wait",
+        )
+    if i + 1 < len(path):
+        consumers, result = vmem_operands(path[-1])
+        require(not defs and not result, "unsupported VMEM result dependency")
+        require(
+            after == ["S_WAITCNT_DEPCTR .VaVdst_0"], "invalid VALU destination wait"
+        )
+    require(before or after, "no VMEM waits")
+    return "vmem_wait", reads, defs, int(mov[1]), consumers, bool(before), bool(after)
+
+
 def ordered_wait(path):
     # A wait can cover several later accesses. Take a snapshot at each
     # wait, never counting instructions issued after it toward its bound.
     events, waited, goals = [], None, []
+    pending_load = False
     for op in path:
         wait = re.fullmatch(r"S_WAITCNT_DEPCTR \.VaVdst_(\d+)", op)
         store = re.fullmatch(
@@ -8349,9 +8422,18 @@ def ordered_wait(path):
         if wait:
             require(int(wait[1]) < 15, "invalid VA_VDST threshold")
             waited = len(events), int(wait[1])
-        elif store or load:
-            uses = set(map(int, store.groups())) if store else {int(load[2])}
-            defs = set() if store else {int(load[1])}
+        elif op == "S_WAIT_LOADCNT 0":
+            require(pending_load, "unexpected load wait")
+            pending_load = False
+        elif store or load or " = GLOBAL_LOAD_DWORD " in op:
+            if store or load:
+                uses = set(map(int, store.groups())) if store else {int(load[2])}
+                defs = set() if store else {int(load[1])}
+            else:
+                # Only serialized loads after the VALU producers are modeled.
+                require(not pending_load, "unwaited previous load")
+                uses, defs = map(set, vmem_operands(op))
+                pending_load = True
             for i, (pipe, _, reads, writes) in enumerate(events):
                 if not (writes & (uses | defs) or reads & defs):
                     continue
@@ -8359,7 +8441,7 @@ def ordered_wait(path):
                     pipe != "scale" or not reads & defs,
                     "unsupported matrix-scale dependency",
                 )
-                require(waited and waited[0] > i, "unwaited DS dependency")
+                require(waited and waited[0] > i, "unwaited VALU dependency")
                 end, threshold = waited
                 later = tuple(
                     p == ("xdl" if pipe == "scale" else pipe) or fence
@@ -8371,6 +8453,7 @@ def ordered_wait(path):
                     later = (True, None)
                 goals.append((threshold, later))
         elif op != "S_NOP 0":
+            require(not pending_load, "VALU after pending load")
             events.append(valu_event(op))
     return goals
 
@@ -8436,6 +8519,13 @@ def ordered_paths(name, body):
             re.sub(r"\(0x[0-9a-fA-F]+\)", "", s) if s.startswith("successors:") else s
             for s in ops
         ]
+    if not start and any("GLOBAL_" in op or "BUFFER_" in op for op in src):
+        require(
+            not any(op.startswith("S_WAIT") for op in src)
+            and [op for op in ops if not op.startswith("S_WAIT")] == src,
+            "changed VMEM block",
+        )
+        return src, dst, [ops]
     require(
         ops
         and ops[-1] == "S_ENDPGM 0"
@@ -8538,12 +8628,27 @@ def ordered_cases(blocks, line):
     for name, body in blocks.items():
         try:
             src, dst, paths = ordered_paths(name, body)
+            if (
+                len(paths) == 1
+                and src
+                and src[-1] != "S_ENDPGM 0"
+                and any(" = V_MOV_" in op for op in src)
+            ):
+                pair = vmem_wait(paths[0])
+                yield (
+                    name,
+                    line,
+                    "mir_ordered",
+                    (src, dst, "VMEM register waits", pair),
+                    "",
+                )
+                continue
             goals = tuple(g for path in paths for g in ordered_wait(path))
             reason = ""
             if not goals:
                 require(
                     len(paths) == 1 and src == paths[0] + ["S_ENDPGM 0"],
-                    "no DS dependencies",
+                    "no VALU dependencies",
                 )
                 pair = explicit_wait(src, paths[0])
                 label = "explicit VA_VDST preservation"
@@ -9061,7 +9166,9 @@ def mir_cases(before, after, output=None):
         "llc -mtriple=amdgpu12.50 -amdgpu-expert-scheduling-mode"
         " -run-pass=si-insert-waitcnts %s -o - | FileCheck %s"
     )
-    if commands == [ordered] and "DS_" in after:
+    if commands == [ordered] and any(
+        op in after for op in ("DS_", "GLOBAL_LOAD_", "BUFFER_LOAD_")
+    ):
         line = after.splitlines().index("# RUN: " + ordered) + 1
         yield from ordered_cases(documents(after), line)
         return
@@ -9739,8 +9846,8 @@ def render_comment(template, base, head, totals, revision):
             "We checked a spill-free allocation for a live low VGPR and eight disjoint wide tuples. This excludes spill weight calculations and other live ranges.",
         ),
         "mir_ordered": (
-            "GFX1250 DS waits",
-            "We checked VA_VDST thresholds for conflicting VALU accesses on the modeled paths. This assumes same-pipeline completion order, ordered wide XDL writes and correct event classification. It excludes hardware timing and other counters.",
+            "GFX1250 register waits",
+            "We checked VA_VDST bounds, explicit wait preservation or VMEM register waits on the modeled paths. This assumes same-pipeline completion order, ordered wide XDL writes and correct event classification. It excludes hardware timing and memory ordering.",
         ),
         "mir_wait": (
             "inline asm waits",

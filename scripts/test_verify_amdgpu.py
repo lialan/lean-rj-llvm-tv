@@ -3543,6 +3543,78 @@ body: |
         loop[4] = mov
         self.assertIsNone(check(loop))
 
+    def test_vmem_wait(self):
+        copy = (
+            "GLOBAL_LOAD_ASYNC_TO_LDS_B32 $vgpr2, $vgpr0_vgpr1, 0, 0, "
+            "implicit-def $asynccnt, implicit $exec, implicit $asynccnt"
+            " :: (load (s32), addrspace 1), (store (s32), addrspace 3)"
+        )
+        store = "GLOBAL_STORE_DWORD $vgpr4_vgpr5, $vgpr2, 0, 0, implicit $exec :: (store (s32), addrspace 1)"
+        mov = "$vgpr2 = V_MOV_B32_e32 1, implicit $exec"
+        path = [
+            copy,
+            "S_WAIT_XCNT 0",
+            "S_WAITCNT_DEPCTR .VmVsrc_0",
+            mov,
+            "S_WAITCNT_DEPCTR .VaVdst_0",
+            store,
+        ]
+        pair = verifier.vmem_wait(path)
+        self.assertEqual(pair, ("vmem_wait", (0, 1, 2), (), 2, (4, 5, 2), True, True))
+        for i in (1, 2, 4):
+            with self.assertRaisesRegex(ValueError, "wait"):
+                verifier.vmem_wait(path[:i] + path[i + 1 :])
+        with self.assertRaisesRegex(ValueError, "address tuple"):
+            verifier.vmem_wait([copy.replace("vgpr1", "vgpr3"), *path[1:]])
+        load = "$vgpr2 = BUFFER_LOAD_DWORD_ADDR64 $vgpr0_vgpr1, $sgpr0_sgpr1_sgpr2_sgpr3, 0, 0, 0, 0, implicit $exec"
+        proofs = {
+            pair: "case1",
+            verifier.vmem_wait(
+                [load, *path[1:3], mov.replace("vgpr2", "vgpr1")]
+            ): "case2",
+            verifier.vmem_wait([load, *path[1:4]]): "case3",
+            verifier.vmem_wait(
+                [*path[:-1], store.replace("vgpr2", "vgpr6")]
+            ): "case4",
+        }
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(
+                verifier,
+                "prepare_model",
+                return_value=ROOT / ".lake/packages/lean-rj-arith",
+            ),
+        ):
+            self.assertEqual(
+                verifier.verify(Path(tmp), proofs),
+                {"case1": "PROVED", "case2": "PROVED"},
+            )
+
+    def test_ordered_global_loads(self):
+        regs = "$" + "_".join(f"vgpr{i}" for i in range(8, 16))
+        wmma = f"{regs} = V_WMMA_F32_16X16X64_FP8_FP8_w32_twoaddr {regs}, 8, {regs}, 0, implicit $exec"
+        scale = wmma.replace(
+            "V_WMMA_F32_16X16X64_FP8_FP8_w32_twoaddr",
+            "V_WMMA_SCALE_F32_16X16X128_F8F6F4_f8_f8_w32_threeaddr",
+        )
+        scale = scale.replace(regs, "$" + "_".join(f"vgpr{i}" for i in range(16, 24)))
+        load = "$vgpr64 = GLOBAL_LOAD_DWORD $vgpr8_vgpr9, 0, 0, implicit $exec"
+        wait = "S_WAITCNT_DEPCTR .VaVdst_1"
+        path = [
+            wmma,
+            scale,
+            wait,
+            load,
+            "S_WAIT_LOADCNT 0",
+            wait[:-1] + "0",
+            load.replace("vgpr8_vgpr9", "vgpr16_vgpr17"),
+        ]
+        self.assertEqual(verifier.ordered_wait(path), [(1, (True,)), (0, ())])
+        with self.assertRaisesRegex(ValueError, "previous load"):
+            verifier.ordered_wait(path[:4] + path[5:])
+        with self.assertRaisesRegex(ValueError, "unwaited"):
+            verifier.ordered_wait(path[:2] + path[3:])
+
     def test_ordered_wait(self):
         mov = "$vgpr30 = V_MOV_B32_e32 $vgpr31, implicit $exec"
         trans = "$vgpr32 = V_EXP_F32_e32 $vgpr29, implicit $mode, implicit $exec"
