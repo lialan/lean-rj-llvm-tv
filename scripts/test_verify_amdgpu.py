@@ -1832,6 +1832,30 @@ define amdgpu_kernel void @f() {{
         with self.assertRaisesRegex(ValueError, "not a scalar rename"):
             verifier.scalar_rename(ops("s0", "s0"), changed, shader=True)
 
+    def test_tensor_barrier(self):
+        prefix = [
+            "s_mov_b32 s4, exec_lo",
+            "s_mov_b32 exec_lo, 63",
+            "s_mov_b32 exec_lo, s4",
+            "tensor_load_to_lds s[0:3], s[8:15]",
+            "s_barrier_signal -1",
+        ]
+        save = "s_mov_b32 s6, exec_lo"
+        wait = "s_barrier_wait -1"
+        adds = "v_dual_add_nc_u32 v2, v5, v2 :: v_dual_add_nc_u32 v3, v4, v3"
+        load = "ds_load_b128 v[4:7], v2 offset:32"
+        tail = ["s_wait_dscnt 0x0", "s_mov_b32 exec_lo, s6", "s_endpgm"]
+        old = prefix + [adds, save, wait, load] + tail
+        new = prefix + [save, wait, adds, load] + tail
+        good = verifier.arithmetic_dataflow(old, new, True)
+        bad = verifier.kernel_dataflow(old, new[:-2] + ["s_mov_b32 exec_lo, s7", "s_endpgm"])
+        self.check_proofs([good[-1]], [bad[-1]])
+        with self.assertRaisesRegex(ValueError, "different kernel operations"):
+            verifier.kernel_dataflow(old, prefix + [save, adds, load, wait] + tail)
+        with self.assertRaisesRegex(ValueError, "different arithmetic inputs"):
+            early = prefix[:2] + [save] + prefix[2:] + [wait, adds, load] + tail
+            verifier.arithmetic_dataflow(old, early, True)
+
     def test_async_setup(self):
         def body(ops):
             return (

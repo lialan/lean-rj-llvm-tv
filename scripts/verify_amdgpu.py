@@ -2716,6 +2716,8 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
     setup = "s_mov_b32 exec_lo, 63" in ops and any(
         x.startswith(("global_load_async_to_lds_", "tensor_load_to_lds ")) for x in ops
     )
+    barrier = setup and "s_barrier_wait -1" in ops
+    exec_version = 0
     for i in range(len(ops) - 1):
         # In async setup a second AND kills both SCC results.
         if setup and i + 2 < len(ops) and ops[i + 2].startswith("s_and_b32 "):
@@ -2772,6 +2774,36 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
                     or form in ("v_nop", "global_prefetch_b8 v0, s<2> scope:SCOPE_SE"),
                     "unsupported async setup",
                 )
+        if barrier:
+            # A barrier does not change EXEC. Keep each save at its actual
+            # issue point but share its value until the next EXEC write.
+            if form == "s_mov_b32 s<1>, exec_lo":
+                step([], regs, fresh(("EXEC", exec_version), 1))
+                continue
+            if "exec" in line or op.startswith("v_cmpx"):
+                require(
+                    form in ("s_mov_b32 exec_lo, 63", "s_mov_b32 exec_lo, s<1>"),
+                    "unsupported barrier EXEC update",
+                )
+                exec_version += 1
+            if line == "s_barrier_wait -1":
+                # Ignore the wait position within a run of pure VGPR adds.
+                # Preserve its order relative to all memory operations.
+                j = len(shape)
+                while j and re.fullmatch(
+                    r"v_dual_add_nc_u32 v\d+, v\d+, v\d+ :: v_dual_add_nc_u32 v\d+, v\d+, v\d+",
+                    shape[j - 1],
+                ):
+                    j -= 1
+                shape.insert(j, line)
+                continue
+            if re.fullmatch(
+                r"s_barrier_signal -1|s_wait_dscnt 0x[67]"
+                r"|ds_load_b128 v\[\d+:\d+\], v\d+(?: offset:\d+)?",
+                line,
+            ):
+                shape.append(line)
+                continue
         if re.fullmatch(r"s_clause 0x[1236]", line):
             continue
         if line == "s_wait_kmcnt 0x0":
