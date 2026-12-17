@@ -1338,6 +1338,31 @@ def fp8_conversion(ir):
     return n, half, fmt
 
 
+def bf8_constant(ir, b):
+    scalar = re.fullmatch(
+        r"define i8 @\w+\(\) \{ (%\w+) = call i8 @llvm\.convert\.to\.arbitrary\.fp\.i8\.f32\("
+        r'float \+inf, metadata !"Float8E5M2", metadata !"round\.tonearest", i1 (true|false)\) ret i8 \1 \}',
+        " ".join(ir),
+    )
+    vector = re.fullmatch(
+        r"define i16 @\w+\(\) \{ (%\w+) = call <2 x i8> @llvm\.convert\.to\.arbitrary\.fp\.v2i8\.v2f16\( "
+        r'<2 x half> <half \+inf, half -inf>, metadata !"Float8E5M2", metadata !"round\.tonearest", i1 (true|false)\) '
+        r"(%\w+) = bitcast <2 x i8> \1 to i16 ret i16 \3 \}",
+        " ".join(ir),
+    )
+    require(scalar or vector, "unsupported BF8 constant")
+    sat = (scalar or vector)[2]
+    width = 8 if scalar else 16
+    ops = clean_return(b)
+    mov = len(ops) == 1 and re.fullmatch(r"v_mov_b32_e32 v0, (0x[0-9a-f]{1,8})", ops[0])
+    require(mov, "expected a single BF8 immediate")
+    actual = int(mov[1], 16) & ((1 << width) - 1)
+    expected = 0x7B if sat == "true" else 0x7C
+    if vector:
+        expected |= (expected | 128) << 8
+    return ir, b, f"low {width} bits", ("bf8_constant", width, sat, actual, expected)
+
+
 def fp8_infinity(ir, b):
     # Trace only the two infinity paths. An opaque result kills the old
     # destination. It can feed the unselected arm of the class test.
@@ -3735,6 +3760,17 @@ theorem {name} : ∀ lane : Fin {wave},
     {lhs} = {rhs} := by decide +kernel
 #print axioms {name}
 """
+    if pair[0] == "bf8_constant":
+        _, width, sat, actual, expected = pair
+        relation = "=" if actual == expected else "≠"
+        ref = f"(Narrow.narrowFp8 true .nearestEven 0x7f800000 {sat} .ocp).setWidth 8"
+        if width == 16:
+            ref = f"(Narrow.narrowFp8 true .nearestEven 0xff800000 {sat} .ocp).setWidth 8 ++ {ref}"
+        return f"""
+theorem {name} : ({hex(actual)} : BitVec {width}) {relation} ({ref}) ∧
+    ({ref}) = ({hex(expected)} : BitVec {width}) := by decide +kernel
+#print axioms {name}
+"""
     if pair[0] == "infinity":
         _, width, fmt, code, nan, limit = pair
         bf8 = str(fmt == "bf8").lower()
@@ -4140,8 +4176,8 @@ def verify(out, proofs):
             passed.update(check(model, single, out / f"{name}.log") or {})
     for pair, name in proofs.items():
         if (
-            pair[0] == "infinity"
-            and pair[3] != pair[5]
+            pair[0] in ("infinity", "bf8_constant")
+            and pair[3] != pair[-1]
             and passed.get(name) == "PROVED"
         ):
             passed[name] = "MISMATCH"
@@ -4792,18 +4828,23 @@ def kernel_cases(before, after):
             yield fn, line, kind, (ir, output, axis, pair), ""
 
 
-def kernel_output(text, fn, target):
+def function_output(text, fn, target):
     require(
-        re.findall(r'^\s*\.amdgcn_target "([^"]+)"$', text, re.M) == [target],
+        re.findall(r'^\s*\.amdgcn_target "([^"]+)"$', text, re.M)
+        == ([target] if target else []),
         "wrong kernel target",
     )
     blocks = re.findall(
         rf"^{re.escape(fn)}:[^\n]*\n(.*?)^\.Lfunc_end\d+:$", text, re.M | re.S
     )
     require(len(blocks) == 1, "missing or ambiguous kernel output")
-    ops = [
+    return [
         s for line in blocks[0].splitlines() if (s := line.partition(";")[0].strip())
     ]
+
+
+def kernel_output(text, fn, target):
+    ops = function_output(text, fn, target)
     require(ops[-1:] == ["s_endpgm"], "missing kernel exit")
     return ops
 
@@ -5353,6 +5394,20 @@ def cases(before, after, output=None):
                     result = buffer_offsets(ir, b)
                 elif (
                     "@llvm.convert.to.arbitrary.fp." in body
+                    and "Float8E5M2" in body
+                    and "+inf" in body
+                    and runs[line][0].strip()
+                    == "; RUN: llc < %s -mtriple=amdgpu9.00-amd-amdhsa"
+                ):
+                    kind = "bf8_constant"
+                    contiguous_checks(body, new, fn, "s_setpc_b64 s[30:31]")
+                    if output:
+                        b = function_output(
+                            output(line)[-1], fn, "amdgpu9.00-amd-amdhsa-unknown-gfx900"
+                        )
+                    result = bf8_constant(ir, b)
+                elif (
+                    "@llvm.convert.to.arbitrary.fp." in body
                     and "Float8" in body
                     and runs[line][0].strip() == "; RUN: llc -mtriple=amdgpu12.50 < %s"
                     and "strictfp" not in ir[0]
@@ -5369,6 +5424,10 @@ def cases(before, after, output=None):
                         and all(d == "-NEXT" for d in directives[2:]),
                         "incomplete infinity checks",
                     )
+                    if output:
+                        # The bare amdgpu12.50 triple emits no .amdgcn_target.
+                        ops = function_output(output(line)[-1], fn, None)
+                        b = [x for x in ops if not x.startswith("s_delay_alu ")]
                     result = fp8_infinity(ir, b)
                 elif "@llvm.convert.to.arbitrary.fp." in body and "Float8" in body:
                     kind = "fp8"
@@ -7285,6 +7344,10 @@ def render_comment(template, base, head, totals, revision):
             "MIR overflow modes",
             "We checked MODE bit 23 at the listed conversions and FP operations and at ordinary returns without explicit mode writes. We assume a clear entry bit and omit other fields and numeric results.",
         ),
+        "bf8_constant": (
+            "BF8 infinity constants",
+            "We checked the low return bits of scalar and packed infinity constants against OCP E5M2 conversion with the IR saturation flag.",
+        ),
         "fp8_inf": (
             "GFX1250 infinity selections",
             "We compared only the selected bytes for both infinities with saturated OCP conversion. This excludes finite rounding, NaNs and the GFX13 hardware path.",
@@ -7368,6 +7431,8 @@ def render_comment(template, base, head, totals, revision):
     if mismatches:
         noun = "conversion" if mismatches == 1 else "conversions"
         summary += f". Lean proved a mismatch for both signs of infinity in {mismatches} GFX1250 software {noun}. This comparison alone does not establish a regression"
+    if count := totals.get(("bf8_constant", "MISMATCH")):
+        summary += f". Lean proved {count} BF8 constant mismatches"
     excluded = "\nCoverage gaps include " + " and ".join(gaps) + "." if gaps else ""
     scope = ""
     if totals["changed", "PROVED"]:
@@ -7542,7 +7607,10 @@ def main():
                 reason = "bv_decide uses native evaluation"
             if lemma and lemma not in passed:
                 reason = "Lean did not prove the goal, see proofs.log"
-            if status == "MISMATCH":
+            if status == "MISMATCH" and kind == "bf8_constant":
+                _, _, _, actual, expected = by_name[lemma]
+                reason = f"BF8 constant returned {actual:#x}, expected {expected:#x}"
+            elif status == "MISMATCH":
                 _, _, fmt, code, _, limit = by_name[lemma]
                 reason = f"{fmt} +/-Inf selected {code:#x}/{code|128:#x}, expected {limit:#x}/{limit|128:#x}"
             totals[kind, status] += 1

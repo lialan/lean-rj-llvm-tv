@@ -361,6 +361,52 @@ ret float %r
             [verifier.clamp_select(swapped.splitlines(), ops)[-1]],
         )
 
+    def test_bf8_constant(self):
+        ir = """; RUN: llc < %s -mtriple=amdgpu9.00-amd-amdhsa | FileCheck %s
+define i16 @f() {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: v_mov_b32_e32 v0, 0xfb7b
+; CHECK-NEXT: s_setpc_b64 s[30:31]
+  %r = call <2 x i8> @llvm.convert.to.arbitrary.fp.v2i8.v2f16(
+      <2 x half> <half +inf, half -inf>, metadata !"Float8E5M2", metadata !"round.tonearest", i1 true)
+  %bits = bitcast <2 x i8> %r to i16
+  ret i16 %bits
+}"""
+        asm = """.amdgcn_target "amdgpu9.00-amd-amdhsa-unknown-gfx900"
+f:
+  v_mov_b32_e32 v0, 0xfc7c
+  s_setpc_b64 s[30:31]
+.Lfunc_end0:
+"""
+
+        def extract(source, output=None):
+            read = None if output is None else lambda line: [output]
+            (row,) = verifier.cases("", source, read)
+            self.assertEqual(row[2], "bf8_constant")
+            return row[3]
+
+        self.assertIsNone(extract(ir.replace("+inf, half -inf", "-inf, half +inf")))
+        self.assertIsNone(extract(ir, asm.replace("gfx900", "gfx901")))
+        self.assertIsNone(extract(ir, asm + asm[asm.index("f:") :]))
+        proofs = {
+            extract(ir)[-1]: "case1",
+            extract(ir, asm)[-1]: "case2",
+            extract(ir.replace("i1 true", "i1 false"), asm)[-1]: "case3",
+        }
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(
+                verifier,
+                "prepare_model",
+                return_value=ROOT / ".lake/packages/lean-rj-arith",
+            ),
+        ):
+            self.assertEqual(
+                verifier.verify(Path(tmp), proofs),
+                {"case1": "PROVED", "case2": "MISMATCH", "case3": "PROVED"},
+            )
+
     def test_fp8_infinity(self):
         ir = """define i8 @f(float %x) {
 %r = call i8 @llvm.convert.to.arbitrary.fp.i8.f32(float %x, metadata !"Float8E5M2", metadata !"round.tonearest", i1 true)
@@ -378,7 +424,7 @@ ret i8 %r
             "s_set_pc_i64 s[30:31]",
         ]
 
-        def extract(ops):
+        def extract(ops, output=None):
             lines = [
                 "; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s",
                 ir[0],
@@ -386,11 +432,16 @@ ret i8 %r
                 "; CHECK: ; %bb.0:",
             ]
             lines.extend("; CHECK-NEXT: " + op for op in ops)
-            (row,) = verifier.cases("", "\n".join(lines + ir[1:]))
+            (row,) = verifier.cases("", "\n".join(lines + ir[1:]), output)
             return row[3]
 
         bad = extract(ops)[-1]
         fixed = extract([op.replace("0x7c", "0x7b") for op in ops])[-1]
+        asm = "f:\n" + "\n".join(ops) + "\n.Lfunc_end0:\n"
+        self.assertEqual(
+            extract(ops, lambda _: [asm.replace("0x7c", "0x7b")])[-1], fixed
+        )
+        self.assertIsNone(extract(ops, lambda _: [asm.replace("f:", "g:")]))
         for i, old, new in [
             (0, "24", "23"),
             (1, "0x80", "0x40"),
