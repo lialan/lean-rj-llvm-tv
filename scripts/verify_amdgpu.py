@@ -4326,6 +4326,79 @@ def monitor_scope(before, after, ir, a, b):
     return "monitor_scope", actual, tuple(dest), int(wait[1], 16)
 
 
+def cfs_metadata(line):
+    inst, sep, metadata = line.partition(", !amdgpu.cfs ")
+    field = re.fullmatch(r"!\{i32 ([123])\}", metadata)
+    require(sep and field, "missing CFS metadata")
+    return inst, int(field[1])
+
+
+def cfs_pair(ir, ops):
+    # Associate each field with its own opcode, even if the sizes coincide.
+    require(
+        len(ir) >= 5 and ir[-2:] == ["ret void", "}"]
+        and all(
+            x == "entry:" or re.fullmatch(
+                r"%[\w.]+ = (?:call i32 @llvm\.amdgcn\.workitem\.id\.x\(\)"
+                r"|getelementptr(?: inbounds)? i32, ptr(?: addrspace\(1\))? %[\w.]+, i32 %[\w.]+)", x
+            ) for x in ir[1:-4]
+        )
+        and sum(x.count("cfs:") for x in ops) == 2,
+        "unexpected CFS pair",
+    )
+    read_ir, load_field = cfs_metadata(ir[-4])
+    write_ir, store_field = cfs_metadata(ir[-3])
+    load = re.fullmatch(
+        r"(%[\w.]+) = load( atomic)? i32, ptr( addrspace\([157]\))? %[\w.]+"
+        r"( +monotonic)?(, align 4)?", read_ir,
+    )
+    require(load and bool(load[2]) == bool(load[4]), "unsupported CFS load")
+    space = load[3] or ""
+    family = {
+        "": "flat", " addrspace(1)": "global", " addrspace(5)": "scratch", " addrspace(7)": "buffer",
+    }[space]
+    atomic = bool(load[2])
+    require(
+        (not atomic or load[5] and family != "scratch")
+        and re.fullmatch(
+            rf"store{load[2] or ''} i32 {re.escape(load[1])}, ptr{re.escape(space)} %[\w.]+"
+            + (r" +monotonic, align 4" if atomic else ""), write_ir,
+        ),
+        "unsupported CFS store or ordering",
+    )
+    scope = " scope:SCOPE_SYS" if atomic and family != "buffer" else ""
+    policy = scope + r" cfs:CFS_(32|64|128)B"
+    if family == "scratch":
+        read, write = r"off, s\d+", r"off, {val}, s\d+"
+    elif family == "buffer":
+        read = r"v\d+, s\[\d+:\d+\], null offen"
+        write = "{val}, " + read
+    else:
+        read = r"v\d+, s\[\d+:\d+\](?: scale_offset)?"
+        write = r"v\d+, {val}, s\[\d+:\d+\]"
+    indices = [
+        i for i, x in enumerate(ops)
+        if x.startswith(("flat_", "global_", "scratch_", "buffer_", "image_"))
+    ]
+    require(len(indices) == 2 and indices[1] == len(ops) - 2, "unexpected CFS accesses")
+    i, j = indices
+    src = re.fullmatch(rf"{family}_load_b32 (v\d+), " + read + policy, ops[i])
+    require(src, "unexpected CFS load policy")
+    dst = re.fullmatch(f"{family}_store_b32 " + write.format(val=src[1]) + policy, ops[j])
+    wait = "s_wait_loadcnt_dscnt 0x0" if family == "flat" else "s_wait_loadcnt 0x0"
+    require(dst and ops[j - 1] == wait, "unexpected CFS store policy or wait")
+    for op in ops[i + 1 : j - 1]:
+        move = re.fullmatch(r"v_mov_b32_e32 (v\d+), s\d+", op)
+        require(
+            family == "buffer" and (
+                op == "s_wait_kmcnt 0x0" or re.fullmatch(r"s_mov_b32 s\d+, s\d+", op)
+                or move and move[1] != src[1]
+            ),
+            "unexpected instruction before CFS wait",
+        )
+    return "cfs_pair", load_field, store_field, int(src[2]), int(dst[1])
+
+
 def global_cfs(ir, ops):
     # Associate the IR metadata with the memory operation itself, even
     # when legalization inserts a wait or invalidation immediately after it.
@@ -4333,9 +4406,7 @@ def global_cfs(ir, ops):
         len(ir) in (5, 6) and ir[1] == "entry:" and ir[-2:] == ["ret void", "}"],
         "unexpected CFS kernel",
     )
-    inst, sep, metadata = ir[2].partition(", !amdgpu.cfs ")
-    field = re.fullmatch(r"!\{i32 ([123])\}", metadata)
-    require(sep and field, "missing CFS metadata")
+    inst, field = cfs_metadata(ir[2])
     if re.fullmatch(r"store volatile i32 %\w+, ptr addrspace\(1\) %\w+, align 4", inst):
         opcode, scope, hint = "global_store_b32", 3, 0
         waits = ["s_wait_storecnt 0x0"]
@@ -4384,7 +4455,7 @@ def global_cfs(ir, ops):
     require(policy and ops[i + 1 : i + 1 + len(waits)] == waits, "unexpected CFS policy or waits")
     actual = {"32": 384, "64": 256, "128": 128}[policy[3]]
     actual |= {"SYS": 24, "DEV": 16}[policy[2]] | int(bool(policy[1]))
-    return "cfs_policy", int(field[1]), scope, hint, actual
+    return "cfs_policy", field, scope, hint, actual
 
 
 def cfs_dataflow(ir, a, b):
@@ -6001,6 +6072,13 @@ theorem {name} :
     ({scope} : Nat) = 1 ∧
     safeLoadWait [.issue .atomic {list(dest)}, .loadWait {wait}, .access {list(dest)}] = true := by
   decide
+#print axioms {name}
+"""
+    if pair[0] == "cfs_pair":
+        _, read, write, load_size, store_size = pair
+        return f"""
+theorem {name} :
+    ({load_size}, {store_size}) = ((256 : Nat) >>> {read}, (256 : Nat) >>> {write}) := by decide
 #print axioms {name}
 """
     if pair[0] == "cfs_policy":
@@ -8429,9 +8507,12 @@ def cases(before, after, output=None):
                     kind == "added"
                     and ir[0].startswith("define amdgpu_kernel ")
                     and "!amdgpu.cfs " in body
-                    and runs[line][0].strip() == "; RUN: llc -mtriple=amdgpu13.10 < %s"
+                    and re.fullmatch(
+                        r"; RUN: llc -mtriple=amdgpu13\.10(?: -verify-machineinstrs)? < %s",
+                        runs[line][0].strip(),
+                    )
                 ):
-                    kind = "global_cfs"
+                    kind = "cfs_pair" if body.count("!amdgpu.cfs ") == 2 else "global_cfs"
                     contiguous_checks(body, new, fn, atomic=True)
                     ops = checks(body, new, full=True)
                     if output:
@@ -8440,7 +8521,10 @@ def cases(before, after, output=None):
                             function_output(output(line)[-1], fn, target, full=True) == ops,
                             "emitted CFS kernel disagrees with checks",
                         )
-                    result = ir, ops, "global cache policy", global_cfs(ir, ops)
+                    if kind == "cfs_pair":
+                        result = ir, ops, "load and store fill sizes", cfs_pair(ir, ops)
+                    else:
+                        result = ir, ops, "global cache policy", global_cfs(ir, ops)
                 elif (
                     kind == "changed"
                     and any(" = udiv i64 " in op for op in ir)
@@ -12119,6 +12203,10 @@ def render_comment(template, base, head, totals, revision):
         "loop_align": (
             "GFX950 loop alignment",
             "We checked the padding policy for an eight-byte loop header at every word offset, assuming standard .p2align semantics. This excludes final object layout and loop arithmetic.",
+        ),
+        "cfs_pair": (
+            "load and store fill sizes",
+            "We checked each GFX1310 fill size against its own metadata, plus the wait and result register. This excludes addresses, cache behavior and memory ordering.",
         ),
         "global_cfs": (
             "global cache policy",

@@ -3223,6 +3223,48 @@ entry:
             (row,) = verifier.cases(old, new, lambda line: [checked_assembly(asm)] * 2)
             self.assertIsNone(row[3])
 
+    def test_cfs_pair(self):
+        text = """; RUN: llc -mtriple=amdgpu13.10 -verify-machineinstrs < %s | FileCheck %s
+define amdgpu_kernel void @f(ptr addrspace(7) %in, ptr addrspace(7) %out) {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: buffer_load_b32 v0, v0, s[8:11], null offen cfs:CFS_128B
+; CHECK-NEXT: v_mov_b32_e32 v1, s0
+; CHECK-NEXT: s_wait_loadcnt 0x0
+; CHECK-NEXT: buffer_store_b32 v0, v1, s[4:7], null offen cfs:CFS_32B
+; CHECK-NEXT: s_endpgm
+  %val = load atomic i32, ptr addrspace(7) %in monotonic, align 4, !amdgpu.cfs !{i32 1}
+  store atomic i32 %val, ptr addrspace(7) %out monotonic, align 4, !amdgpu.cfs !{i32 3}
+  ret void
+}"""
+
+        def proof(source):
+            asm = checked_assembly(source, "amdgpu13.10-unknown-unknown-unknown-gfx1310")
+            (row,) = verifier.cases("", source, lambda line: [asm])
+            self.assertEqual(row[2], "cfs_pair")
+            self.assertIsNotNone(row[3], row[4])
+            (changed,) = verifier.cases("", source, lambda line: [asm.replace("v1,", "v3,")])
+            self.assertIsNone(changed[3])
+            return row[3][-1]
+
+        self.check_proofs(
+            [proof(text)],
+            [
+                proof(text.replace("128B", "32B")),
+                proof(text.replace("32B", "64B")),
+                proof(text.replace("128B", "64B").replace("32B", "128B").replace("64B", "32B")),
+            ],
+        )
+        for bad in (
+            text.replace("v1, s0", "v0, s0"),
+            text.replace("store_b32 v0", "store_b32 v1"),
+            text.replace("s_wait_loadcnt 0x0", "s_wait_loadcnt 0x1"),
+            text.replace("store atomic i32 %val", "store atomic i32 0"),
+            text.replace("monotonic", "acquire", 1),
+            text.replace("buffer_load", "global_load"),
+        ):
+            self.assertIsNone(next(verifier.cases("", bad))[3])
+
     def test_global_cfs(self):
         load = """; RUN: llc -mtriple=amdgpu13.10 < %s | FileCheck %s
 define amdgpu_kernel void @f(ptr addrspace(1) %in, ptr addrspace(1) %out) {

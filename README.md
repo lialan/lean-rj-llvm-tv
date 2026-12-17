@@ -556,6 +556,11 @@ The `kind` column identifies the property proved. Each check has a limited scope
   completion before the store reads the result tuple. Supplied assembly
   must match both revisions. This excludes address calculation, hardware
   cache behavior and memory ordering.
+* `cfs_pair` checks GFX1310 flat, global, scratch and buffer i32 copies,
+  including monotonic atomic pairs outside scratch. Lean checks the two
+  fill sizes independently. The extractor checks the load wait, the stored
+  register and any supplied assembly. This excludes address calculation,
+  cache behavior and memory ordering.
 * `global_cfs` checks GFX1310 volatile i32 loads and stores and agent-scope
   acquire or seq_cst loads and acquire atomic adds. Lean checks the fill
   size, scope and return hint against the IR. The extractor checks adjacent
