@@ -363,9 +363,9 @@ as `DIR/<full SHA>/<relative test path>.<RUN line>.txt`. Paths are relative to
 trusts the provenance of these files and skips PR comment generation in this
 mode. Missing output leaves checks that depend on it `UNKNOWN`.
 
-For the three new MIR test shapes below, `--llc-output` needs only the head
-revision. It also checks that the target triple and every instruction in the
-emitted MIR bodies agree with the expectations after resolving virtual register
+For `mir_xcnt`, `mir_add_co`, `mir_lo256` and `mir_ordered`, `--llc-output`
+needs only the head revision. It checks the target triple and compares every
+emitted instruction with the expectations after resolving virtual register
 names. Without this option the checks use FileCheck expectations alone.
 
 The `kind` column identifies the property proved. Each check has a limited scope.

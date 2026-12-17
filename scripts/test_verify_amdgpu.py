@@ -3453,6 +3453,47 @@ body: |
         ):
             self.assertIsNone(next(verifier.ordered_cases({"k": bad}, 2))[3])
 
+    def test_ordered_output(self):
+        run = (
+            "# RUN: llc -mtriple=amdgpu12.50 -amdgpu-expert-scheduling-mode"
+            " -run-pass=si-insert-waitcnts %s -o - | FileCheck %s"
+        )
+        mov = "$vgpr30 = V_MOV_B32_e32 $vgpr95, implicit $exec"
+        store = "DS_WRITE_B32_gfx9 $vgpr96, $vgpr30, 0, 0, implicit $exec"
+        wait = "S_WAITCNT_DEPCTR .VaVdst_0"
+        ops = [
+            "S_SETREG_IMM32_B32 2, 2074, implicit-def $mode, implicit $mode",
+            "S_WAIT_LOADCNT_DSCNT .Loadcnt_0_Dscnt_0",
+            "S_WAIT_KMCNT 0",
+            mov,
+            wait,
+            store,
+            "S_ENDPGM 0",
+        ]
+        header = "---\nname: k\ntracksRegLiveness: false\nbody: |\n  bb.0:\n"
+        checks = "; CHECK-LABEL: name: k\n; CHECK: " + "\n; CHECK-NEXT: ".join(ops)
+        source = run + "\n" + header + checks + f"\n{mov}\n{store}\nS_ENDPGM 0\n...\n"
+        output = '--- |\n  target triple = "amdgpu12.50"\n...\n' + header
+        output += "\n".join(ops) + "\n...\n"
+
+        def check(text):
+            return next(verifier.mir_cases(source, source, lambda line: [text]))
+
+        self.assertEqual(check(output)[3][-1], ("ordered", ((0, ()),)))
+        for bad in (
+            output.replace(wait, ""),
+            output.replace("VaVdst_0", "VaVdst_1"),
+            output.replace(store, "S_NOP 0\n" + store),
+        ):
+            self.assertIsNone(check(bad)[3])
+        for bad in (
+            output.replace("12.50", "12.00"),
+            output.replace("name: k", "name: other"),
+            output + output[output.index(header) :],
+        ):
+            with self.assertRaises(ValueError):
+                check(bad)
+
     def test_explicit_wait_preserved(self):
         mov = "$vgpr30 = V_MOV_B32_e32 $vgpr95, implicit $exec"
         exp = "$vgpr31 = V_EXP_F32_e32 $vgpr95, implicit $mode, implicit $exec"

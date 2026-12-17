@@ -8458,7 +8458,13 @@ def ordered_wait(path):
     return goals
 
 
-def ordered_paths(name, body):
+ORDERED_RUN = (
+    "llc -mtriple=amdgpu12.50 -amdgpu-expert-scheduling-mode"
+    " -run-pass=si-insert-waitcnts %s -o - | FileCheck %s"
+)
+
+
+def ordered_paths(name, body, emitted=None):
     raw = [
         s.strip()
         for s in body.splitlines()
@@ -8479,8 +8485,10 @@ def ordered_paths(name, body):
             "incomplete MIR checks",
         )
         src, dst = raw[3:], [s for _, s in checks[1:]]
+        expected = raw[2:3] + dst
     elif "bb.1:" not in raw:
         src, dst = checked_block(name, body, "CHECK")
+        expected = raw[2:4] + dst
     else:
         checks = re.findall(r"^ *; CHECK(-[\w-]+|): +(.+)$", body, re.M)
         require(
@@ -8491,6 +8499,7 @@ def ordered_paths(name, body):
         )
         src = raw[2:]
         dst = [s for _, s in checks[1:] if s != "{{  $}}"]
+        expected = dst
         diamond = [
             "successors: %bb.2(0x40000000), %bb.1(0x40000000)",
             "successors: %bb.3(0x80000000)",
@@ -8505,6 +8514,8 @@ def ordered_paths(name, body):
         if not untracked:
             require(loop or edges == diamond, "unsupported CFG")
             dst = [s for s in dst if not s.startswith("successors:")]
+    if emitted is not None:
+        require(mir_body(emitted) == expected, "llc differs from MIR checks")
     entry = [
         "S_SETREG_IMM32_B32 2, 2074, implicit-def $mode, implicit $mode",
         "S_WAIT_LOADCNT_DSCNT .Loadcnt_0_Dscnt_0",
@@ -8624,10 +8635,11 @@ def explicit_wait(src, path):
     return "explicit_wait", before, after, issued, writes, uses
 
 
-def ordered_cases(blocks, line):
+def ordered_cases(blocks, line, actual=None):
     for name, body in blocks.items():
         try:
-            src, dst, paths = ordered_paths(name, body)
+            emitted = actual[name] if actual is not None else None
+            src, dst, paths = ordered_paths(name, body, emitted)
             if (
                 len(paths) == 1
                 and src
@@ -9162,15 +9174,25 @@ def mir_cases(before, after, output=None):
     ):
         yield from allocation_cases(after, documents, output)
         return
-    ordered = (
-        "llc -mtriple=amdgpu12.50 -amdgpu-expert-scheduling-mode"
-        " -run-pass=si-insert-waitcnts %s -o - | FileCheck %s"
-    )
-    if commands == [ordered] and any(
+    if commands == [ORDERED_RUN] and any(
         op in after for op in ("DS_", "GLOBAL_LOAD_", "BUFFER_LOAD_")
     ):
-        line = after.splitlines().index("# RUN: " + ordered) + 1
-        yield from ordered_cases(documents(after), line)
+        line = after.splitlines().index("# RUN: " + ORDERED_RUN) + 1
+        blocks, actual = documents(after), None
+        require(
+            blocks and not re.search(r'"target-(cpu|features)"', after),
+            "missing MIR functions or target overrides",
+        )
+        if output:
+            text = output(line)[-1]
+            require(
+                re.findall(r'^  target triple = "(.+)"$', text, re.M) == ["amdgpu12.50"]
+                and not re.search(r'"target-(cpu|features)"', text),
+                "unexpected wait target",
+            )
+            actual = documents(text)
+            require(blocks.keys() == actual.keys(), "different MIR functions")
+        yield from ordered_cases(blocks, line, actual)
         return
     if (
         not before
@@ -10100,7 +10122,11 @@ def main():
             extract = mir_cases if path.endswith(".mir") else cases
 
             def read_output(line):
-                revisions = (head,) if not before else (base, head)
+                head_only = (
+                    not before
+                    or after.splitlines()[line - 1] == "# RUN: " + ORDERED_RUN
+                )
+                revisions = (head,) if head_only else (base, head)
                 files = [
                     args.llc_output / sha / f"{label}.{line}.txt" for sha in revisions
                 ]
