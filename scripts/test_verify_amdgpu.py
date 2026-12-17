@@ -3326,6 +3326,25 @@ define i32 @f(i32 %x) {
         for asm in (pair[:1] * 2, pair[1:] * 2, [pair[0], pair[1].replace("gfx1310", "gfx1200")]):
             self.assertIsNone(next(verifier.cases(old, new, lambda line: asm))[3])
 
+    def test_bvh_with_opt(self):
+        old = """; RUN: llc -mtriple=amdgpu13.10-amd-amdhsa < %s | FileCheck --check-prefixes=LLC %s
+; RUN: opt -S -mtriple=amdgpu-amd-amdhsa -passes=amdgpu-promote-alloca < %s | FileCheck --check-prefixes=OPT %s
+define void @f() {
+; LLC-LABEL: f:
+; LLC: ; %bb.0:
+; LLC-NEXT: s_wait_bvhcnt 0x0
+; LLC-NEXT: s_set_pc_i64 s[30:31]
+; OPT-LABEL: define void @f(
+; OPT: ret void
+  ret void
+}"""
+        new = old.replace("; LLC-NEXT: s_wait_bvhcnt 0x0\n", "")
+        (row,) = verifier.cases(old, new)
+        self.assertEqual(row[1:3], (1, "bvh_wait"))
+        self.assertTrue(row[3])
+        with self.assertRaises(ValueError):
+            list(verifier.cases(old, new.replace("OPT: ret void", "OPT: unreachable")))
+
     def test_cfs_rmw(self):
         text = """; RUN: llc -mtriple=amdgpu13.10 < %s | FileCheck %s
 define float @f(ptr addrspace(7) inreg %ptr, float %val) {

@@ -8571,6 +8571,21 @@ def cases(before, after, output=None):
     )
     if all(t.count(obj) == 1 and t.count("OBJ") == 3 for t in (before, after)):
         before, after = [t.replace(obj, "\n" * 5) for t in (before, after)]
+    # The independent opt run consumes the same IR. Leave it out only
+    # when all differences are confined to the llc expectations.
+    promote = (
+        "; RUN: opt -S -mtriple=amdgpu-amd-amdhsa -passes=amdgpu-promote-alloca "
+        "< %s | FileCheck --check-prefixes=OPT %s"
+    )
+    if before and promote in after and promote in after.splitlines():
+        inputs = [
+            [x for x in text.splitlines() if not re.match(r"^; LLC(?:-NEXT)?:", x)]
+            for text in (before, after)
+        ]
+        require(inputs[0] == inputs[1], "changed promote-alloca input or opt checks")
+        before, after = [
+            re.sub(rf"^{re.escape(promote)}$", "", text, flags=re.M) for text in (before, after)
+        ]
     # Exclude unchanged negative diagnostic runs, which emit no assembly.
     negative = (
         r"^; (?:RUN: not llc .*?-filetype=null .*?-check-prefix=ERR .*|ERR: error: .*)$"
