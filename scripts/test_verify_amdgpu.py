@@ -678,7 +678,11 @@ end:
         self.assertIsNone(row(direct.replace("v2, 2.0, 1.0", "v0, 2.0, 1.0")))
         self.assertIsNone(row(inverted.replace("s[2:3], s[2:3], exec", "s[2:3], s[2:3], vcc")))
         self.assertIsNone(row(inverted.replace("vote(i1 %not.cond)", "vote(i1 %cond)")))
-        self.check_proofs([row(direct)[-1], row(inverted)[-1]], [])
+        self.assertIsNone(row(inverted.replace("v0, 1.0, 0,", "v0, 0, 1.0,")))
+        self.assertIsNone(row(direct.replace("v_mov_b32_e32 v2, 0", "v_mov_b32_e32 v2, 1")))
+        direct_pair = row(direct)[-1]
+        wrong_init = direct_pair[-1].replace("init : BitVec 32 := 0", "init : BitVec 32 := 1")
+        self.check_proofs([direct_pair, row(inverted)[-1]], [(*direct_pair[:-1], wrong_init)])
 
     def test_wqm_vote_both(self):
         text = """; RUN: llc -global-isel=0 -mtriple=amdgpu11.00 < %s | FileCheck %s

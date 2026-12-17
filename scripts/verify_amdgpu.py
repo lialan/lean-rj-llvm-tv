@@ -5996,11 +5996,13 @@ private theorem voteScc {w : Nat} (h : w = 32 ∨ w = 64) (a : BitVec w) :
     rw [show (vote a != 0) = true from bne_iff_ne.mpr hv,
         show (a != 0) = true from bne_iff_ne.mpr ha]
 
--- Reduce the two literal words in the kernel, without a native decision procedure.
-private theorem voteWord (c : Bool) (old : BitVec 32) :
-    RjArith.Lane.cndmaskWord false 0 c old 0 0x3f800000 =
-      if c then 0x3f800000 else 0 := by
-  cases c <;> rfl
+-- Prove the unmodified B32 selection without a native decision procedure.
+private theorem voteWord (c : Bool) (old a b : BitVec 32) :
+    RjArith.Lane.cndmaskWord false 0 c old a b = if c then b else a := by
+  change (if c then (b >>> (0 : BitVec 32)) &&& BitVec.allOnes 32 ^^^ 0
+      else (a >>> (0 : BitVec 32)) &&& BitVec.allOnes 32 ^^^ 0) = _
+  simp only [BitVec.and_allOnes]
+  simp
 
 private theorem voteFlip {w : Nat} (a b : BitVec w) :
     (a ^^^ b) &&& b = ~~~a &&& b := by
@@ -6105,6 +6107,8 @@ def vote_branch(fn, ir, ops, width):
         setup.append(f"v_cndmask_b32_e64 v0, 1.0, 0, {cond}")
         dest, src, final = "v0", mask, "v_mul_f32_e32 v0, v0, v1"
         operand, pred = f"({source} &&& path.exec)", "~~~cond"
+        initial = "RjArith.Lane.cndmaskWord false 0 ((cond &&& active).getLsbD i) _old 0x3f800000 0"
+        fallback = "0x3f800000"
     else:
         require(ir[0] == header + "(i32 %a, i32 %b, i32 %x) #1 {", "unsupported branch arguments")
         compare = "%vote = icmp eq i32 %a, %b"
@@ -6120,6 +6124,7 @@ def vote_branch(fn, ir, ops, width):
         inside = [f"v_cmp_eq_u32_e32 {cc}, v0, v1"]
         dest, src, final = "v2", cc, "v_mov_b32_e32 v0, v2"
         operand, pred = "(pred &&& path.exec)", "pred"
+        initial = fallback = "0"
     require(
         ir[1:] == [
             "entry:", *body, "%f = select i1 %w, float 1.0, float 2.0",
@@ -6138,8 +6143,16 @@ def vote_branch(fn, ir, ops, width):
     )
     return f"""let path := andSaveexec (cond &&& active) active
     let lanes := active &&& cond
+    let actual := (wqm {operand}).1
+    let expected := vote ({pred} &&& lanes)
     path.exec = lanes ∧ (orB path.exec path.d).1 = active ∧
-      (wqm {operand}).1 &&& path.exec = vote ({pred} &&& lanes) &&& lanes"""
+      actual &&& path.exec = expected &&& lanes ∧
+      ∀ (i : Nat) (_old : BitVec 32), active.getLsbD i = true →
+        let init : BitVec 32 := {initial}
+        let selected := RjArith.Lane.cndmaskWord false 0 (actual.getLsbD i) init 0x40000000 0x3f800000
+        (if path.exec.getLsbD i then selected else init) =
+          if cond.getLsbD i then (if expected.getLsbD i then 0x3f800000 else 0x40000000)
+          else {fallback}"""
 
 
 def vote_both(ir, ops, width, triple):
@@ -6491,7 +6504,10 @@ def vote_cases(before, after, output):
                     pair = "wqm_branch", width, vote_branch(fn, ir, ops, width)
                 else:
                     pair = vote_return(fn, ir, ops, width)
-                label = "active return words" if pair[0] == "wqm_vote" else "active vote masks"
+                label = {
+                    "wqm_vote": "active return words",
+                    "wqm_branch": "merged vote words",
+                }.get(pair[0], "active vote masks")
                 result = ir, checked, label, pair
                 yield fn, line, "wqm_vote", result, ""
             except ValueError as e:
@@ -7149,13 +7165,21 @@ theorem {name} ({args} : BitVec {width}) :
     intro i hi
     simp
     grind
-  simp only [andSaveexec, storeExec, orB, withScc, path, voteResult h, true_and]
+  have inv : (cond &&& active) ^^^ active = ~~~cond &&& active := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [hi]
+    grind
+  have mask : (~~~cond &&& active) &&& (active &&& cond) = ~~~cond &&& (active &&& cond) := by
+    rw [BitVec.and_assoc, ← BitVec.and_assoc active active, BitVec.and_self]
+  simp only [andSaveexec, storeExec, orB, withScc, path, voteResult h, inv, mask, true_and, voteWord]
   constructor
   · apply BitVec.eq_of_getLsbD_eq
     intro i hi
     simp
     grind
-  · first | trivial | congr 2 <;> apply BitVec.eq_of_getLsbD_eq <;> intro i hi <;> simp [hi] <;> grind
+  · intro i old ha
+    cases hc : cond.getLsbD i <;> simp [ha, hc]
 #print axioms {name}
 """
     if pair[0] == "wqm_vote":
@@ -14177,7 +14201,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "wqm_vote": (
             "active quad votes",
-            "We checked the OR of active predicates in each group of four lanes against the head IR given the same comparison predicates. This includes straight-line return words, conditional EXEC restoration, kill masks and lane selection for the post-kill swap where present. It excludes memory behavior, exports, scheduling and floating-point arithmetic.",
+            "We checked the OR of active predicates in each group of four lanes against the head IR given the same comparison predicates. This includes straight-line return words, single-arm phi words, conditional EXEC restoration, kill masks and lane selection for the post-kill swap where present. It excludes memory behavior, exports, scheduling and floating-point arithmetic.",
         ),
         "ballot": (
             "ballot masks",

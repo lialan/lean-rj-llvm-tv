@@ -775,7 +775,9 @@ The `kind` column identifies the property proved. Each check has a limited scope
   its aligned quad. For straight-line votes, including nested votes and SCC
   selects, it checks the exact 0.0 or 1.0 return word on each active lane
   given shared comparison predicates.
-  For conditional votes it checks the participating lanes in each arm and the restored EXEC.
+  For conditional votes it checks the participating lanes in each arm and
+  the restored EXEC. For a single voting arm it also checks each active
+  lane's merged word, including the value retained on the bypass path.
   For `kill` it checks surviving lanes and the SCC branch on an empty wave.
   For a vote on a merged predicate it checks the phi mask after reconvergence
   given the same defined conversion result. It also checks which survivors
