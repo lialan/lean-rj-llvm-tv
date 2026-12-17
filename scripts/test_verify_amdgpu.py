@@ -2062,6 +2062,42 @@ define amdgpu_kernel void @f(ptr addrspace(1) %out) {
         with self.assertRaisesRegex(ValueError, "Attributor"):
             list(verifier.cases(old, new.replace("id.z", "id.y")))
 
+    def test_packed_fp64_broadcasts(self):
+        def kernel(pair, literal, reverse):
+            copies = [
+                f"v_mov_b64_e32 v[4:5], {pair}",
+                f"v_mov_b64_e32 v[6:7], {literal}",
+            ]
+            lo, hi = verifier.register_words(pair)
+            return [
+                "v_max_num_f64_e64 v[4:5], -s[2:3], -s[2:3]",
+                f"v_readfirstlane_b32 {lo}, v4",
+                f"v_readfirstlane_b32 {hi}, v5",
+                f"s_mov_b64 {literal}, 2.0",
+                *(reversed(copies) if reverse else copies),
+                "v_pk_add_f64 v[0:3], v[0:3], v[4:7]",
+                "s_endpgm",
+            ]
+
+        old = kernel("s[4:5]", "s[6:7]", True)
+        new = kernel("s[8:9]", "s[10:11]", False)
+        self.check_proofs([verifier.arithmetic_dataflow(old, new, True)[-1]], [])
+        for i, src, dst in [
+            (0, "-s[2:3]", "-s[0:1]"),
+            (2, "v5", "v4"),
+            (3, "2.0", "1.0"),
+            (4, "s[8:9]", "s[4:5]"),
+            (5, "v[6:7]", "v[5:6]"),
+        ]:
+            bad = new.copy()
+            bad[i] = bad[i].replace(src, dst)
+            with self.assertRaises(ValueError):
+                verifier.arithmetic_dataflow(old, bad, True)
+        overlap = new.copy()
+        overlap[5] = overlap[5].replace("v[6:7]", "v[5:6]")
+        with self.assertRaises(ValueError):
+            verifier.arithmetic_dataflow(overlap, overlap[:4] + overlap[5:3:-1] + overlap[6:], True)
+
     def test_carry_alias(self):
         def kernel(dst, carry, out):
             return f"""; RUN: llc -stop-after=amdgpu-isel < %s | FileCheck --check-prefix=MIR %s

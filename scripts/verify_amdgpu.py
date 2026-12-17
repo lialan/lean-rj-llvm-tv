@@ -3161,6 +3161,13 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
         x, y = [re.fullmatch(r"v_mov_b32_e32 (v\d+), s\d+", s) for s in ops[i : i + 2]]
         if x and y and x[1] > y[1]:
             ops[i], ops[i + 1] = ops[i + 1], ops[i]
+        if ops[i].startswith("v_mov_b64_e32 "):
+            x, y = [
+                re.fullmatch(r"v_mov_b64_e32 v\[(\d+):(\d+)\], s\[\d+:\d+\]", s)
+                for s in ops[i : i + 2]
+            ]
+            if x and y and int(x[1]) > int(y[2]):
+                ops[i], ops[i + 1] = ops[i + 1], ops[i]
 
     for i, line in enumerate(ops[:-1]):
         op = line.split()[0]
@@ -3363,9 +3370,11 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
             pending.update(groups[0])
             continue
         if m := re.fullmatch(
-            r"s_mov_b(32|64) s<(\d+)>, (s<\2>|-?\d+|0x[\da-f]+)", form
+            r"s_mov_b(32|64) s<(\d+)>, (s<\2>|-?\d+|[124]\.0|0x[\da-f]+)", form
         ):
             require(not loop and int(m[1]) == 32 * int(m[2]), "wrong move width")
+            if "." in m[3]:
+                require(m[1] == "64", "expected FP64 literal")
             src = groups[1] if len(groups) == 2 else fresh(m[3], len(regs))
             step([], groups[0], src)
             continue
@@ -3470,6 +3479,7 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
                     r"|(?:buffer|global)_store_b(?:8|16|32|64|96|128)) v.+"
                     r"|v_(?:add|sub)_co(?:_ci)?_u32(?:_e64(?:_dpp)?)? v\d+, (?:vcc(?:_lo)?|null), .+"
                     r"|v_mad_co_u64_u32 v\[\d+:\d+\], null, .+"
+                    r"|v_max_num_f64_e64 v\[\d+:\d+\], -s<2>, -s<2>"
                     r"|v_(?:add_nc|sub_nc|add_f16|mul|mov|dual|mbcnt|and|or|xor|bfrev|cndmask|cvt|lshlrev"
                     r"|lshrrev|mad_u32|permlanex16|pk|writelane)_\w+ v.+"
                     r"|v_cmp_\w+ vcc(?:_lo)?, .+|v_cmpx_eq_u32_e32 0, v\d+",
