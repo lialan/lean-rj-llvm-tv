@@ -4496,6 +4496,74 @@ def cfs_intrinsic(ir, ops):
     return "cfs_policy", field, 0, hint, cfs_bits(instr[2]) | int(bool(instr[1]))
 
 
+def cfs_policy_bits(policy):
+    hint, scope, size = policy.groups()
+    return cfs_bits(size) | {None: 0, "SYS": 24, "DEV": 16}[scope] | int(bool(hint))
+
+
+def cfs_rmw(ir, ops):
+    # Atomic expansion leaves the initial load unannotated. Only the
+    # returning atomic instruction may carry the metadata's fill size.
+    buffer = ir[0].startswith("define float ")
+    require(len(ir) == (5 if buffer else 6), "unexpected CFS atomic body")
+    inst, field = cfs_metadata(ir[2])
+    if buffer:
+        gep = re.fullmatch(r"(%\w+) = getelementptr float, ptr addrspace\(7\) %\w+, i32 256", ir[1])
+        require(gep, "unexpected CFS buffer offset")
+        rmw = re.fullmatch(
+            rf'(%\w+) = atomicrmw fadd ptr addrspace\(7\) {gep[1]}, float %\w+ syncscope\("agent"\) seq_cst',
+            inst,
+        )
+        require(rmw and ir[3] == f"ret float {rmw[1]}", "unexpected CFS buffer atomic")
+        expected = ["buffer_load_b32", "global_wb", "buffer_atomic_cmpswap_b32", "global_inv"]
+        operands = r"v\[\d+:\d+\], v\d+, s\[\d+:\d+\], null offen"
+        index = 2
+    else:
+        require(ir[1] == "entry:" and ir[-2:] == ["ret void", "}"], "unexpected CFS atomic kernel")
+        rmw = re.fullmatch(r"(%\w+) = atomicrmw add ptr addrspace\(1\) %\w+, i32 %\w+ monotonic", inst)
+        if rmw:
+            store = rf"store i32 {rmw[1]}, ptr addrspace\(1\) %\w+"
+            expected = ["global_atomic_add_u32", "global_store_b32"]
+            operands = r"v\d+, v\d+, v\d+, s\[\d+:\d+\]"
+            index = 0
+        else:
+            rmw = re.fullmatch(r"(%\w+) = atomicrmw fadd ptr %\w+, float %\w+ monotonic", inst)
+            require(rmw, "unsupported CFS atomic operation")
+            store = rf"store float {rmw[1]}, ptr %\w+"
+            expected = ["flat_load_b32", "flat_atomic_cmpswap_b32", "flat_store_b32"]
+            operands = r"v\d+, v\d+, v\[\d+:\d+\], s\[\d+:\d+\]"
+            index = 1
+        require(re.fullmatch(store, ir[3]), "unexpected CFS atomic result store")
+    accesses = [i for i, op in enumerate(ops) if op.startswith(("flat_", "global_", "buffer_"))]
+    require(
+        [ops[i].split()[0] for i in accesses] == expected and sum(x.count("cfs:") for x in ops) == 1,
+        "unexpected CFS atomic accesses",
+    )
+    i = accesses[index]
+    policy = re.fullmatch(
+        rf"{expected[index]} {operands}( th:TH_ATOMIC_RETURN)?(?: scope:SCOPE_(SYS|DEV))? cfs:CFS_(32|64|128)B",
+        ops[i],
+    )
+    require(policy, "unexpected CFS atomic policy")
+    if buffer:
+        require(
+            ops[accesses[1]] == "global_wb scope:SCOPE_DEV"
+            and ops[i + 1 : i + 4] == ["s_wait_loadcnt 0x0", "global_inv scope:SCOPE_DEV", "s_wait_loadcnt 0x0"],
+            "unexpected CFS buffer invalidation",
+        )
+    elif index == 1:
+        require(ops[i + 1] == "s_wait_loadcnt_dscnt 0x0", "missing CFS flat wait")
+    else:
+        require(
+            i + 3 < accesses[-1]
+            and re.fullmatch(r"\.LBB\d+_\d+:", ops[i + 1])
+            and re.fullmatch(r"s_or_b32 exec_lo, exec_lo, s\d+", ops[i + 2])
+            and ops[i + 3] == "s_wait_loadcnt 0x0",
+            "missing CFS global wait",
+        )
+    return "cfs_policy", field, 0 if buffer else 3, 1, cfs_policy_bits(policy)
+
+
 def global_cfs(ir, ops):
     # Associate the IR metadata with the memory operation itself, even
     # when legalization inserts a wait or invalidation immediately after it.
@@ -4550,9 +4618,7 @@ def global_cfs(ir, ops):
         ops[i],
     )
     require(policy and ops[i + 1 : i + 1 + len(waits)] == waits, "unexpected CFS policy or waits")
-    actual = cfs_bits(policy[3])
-    actual |= {"SYS": 24, "DEV": 16}[policy[2]] | int(bool(policy[1]))
-    return "cfs_policy", field, scope, hint, actual
+    return "cfs_policy", field, scope, hint, cfs_policy_bits(policy)
 
 
 def cfs_dataflow(ir, a, b):
@@ -8602,7 +8668,10 @@ def cases(before, after, output=None):
                     result = a, b, "monitor scope and wait", monitor_scope(before, after, ir, a, b)
                 elif (
                     kind == "added"
-                    and ir[0].startswith("define amdgpu_kernel ")
+                    and (
+                        ir[0].startswith("define amdgpu_kernel ")
+                        or ir[0].startswith("define float ") and " = atomicrmw fadd ptr addrspace(7)" in body
+                    )
                     and ("!amdgpu.cfs " in body or any(" cfs:" in x for x in b))
                     and re.fullmatch(
                         r"; RUN: llc (?:-global-isel=[01] )?-mtriple=amdgpu13\.10(?: -verify-machineinstrs)? < %s",
@@ -8613,17 +8682,25 @@ def cases(before, after, output=None):
                         kind = "cfs_pair"
                     elif " @llvm.amdgcn." in body:
                         kind = "cfs_intrinsic"
+                    elif any(
+                        " = atomicrmw " in op and (" fadd " in op or " monotonic," in op)
+                        for op in ir
+                    ):
+                        kind = "cfs_rmw"
                     else:
                         kind = "global_cfs"
-                    contiguous_checks(body, new, fn, atomic=True)
+                    end = "s_set_pc_i64 s[30:31]" if ir[0].startswith("define float ") else "s_endpgm"
+                    contiguous_checks(body, new, fn, end, atomic=True)
                     ops = checks(body, new, full=True)
                     if output:
                         target = ASSEMBLY_TARGETS["amdgpu13.10"]
                         require(
                             function_output(output(line)[-1], fn, target, full=True) == ops,
-                            "emitted CFS kernel disagrees with checks",
+                            "emitted CFS assembly disagrees with checks",
                         )
-                    if kind == "cfs_intrinsic":
+                    if kind == "cfs_rmw":
+                        result = ir, ops, "atomic cache policy", cfs_rmw(ir, ops)
+                    elif kind == "cfs_intrinsic":
                         result = ir, ops, "intrinsic cache policy", cfs_intrinsic(ir, ops)
                     elif kind == "cfs_pair":
                         result = ir, ops, "load and store fill sizes", cfs_pair(ir, ops)
@@ -12307,6 +12384,10 @@ def render_comment(template, base, head, totals, revision):
         "loop_align": (
             "GFX950 loop alignment",
             "We checked the padding policy for an eight-byte loop header at every word offset, assuming standard .p2align semantics. This excludes final object layout and loop arithmetic.",
+        ),
+        "cfs_rmw": (
+            "atomic cache policy",
+            "We checked the fill field, scope and return hint on GFX1310 atomic add and compare-and-swap instructions. This excludes arithmetic, retry logic and memory ordering.",
         ),
         "cfs_intrinsic": (
             "intrinsic cache policy",

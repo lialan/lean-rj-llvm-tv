@@ -3223,6 +3223,70 @@ entry:
             (row,) = verifier.cases(old, new, lambda line: [checked_assembly(asm)] * 2)
             self.assertIsNone(row[3])
 
+    def test_cfs_rmw(self):
+        text = """; RUN: llc -mtriple=amdgpu13.10 < %s | FileCheck %s
+define float @f(ptr addrspace(7) inreg %ptr, float %val) {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: buffer_load_b32 v0, v3, s[0:3], null offen
+; CHECK-NEXT: global_wb scope:SCOPE_DEV
+; CHECK-NEXT: buffer_atomic_cmpswap_b32 v[0:1], v3, s[0:3], null offen th:TH_ATOMIC_RETURN cfs:CFS_64B
+; CHECK-NEXT: s_wait_loadcnt 0x0
+; CHECK-NEXT: global_inv scope:SCOPE_DEV
+; CHECK-NEXT: s_wait_loadcnt 0x0
+; CHECK-NEXT: s_set_pc_i64 s[30:31]
+  %gep = getelementptr float, ptr addrspace(7) %ptr, i32 256
+  %result = atomicrmw fadd ptr addrspace(7) %gep, float %val syncscope("agent") seq_cst, !amdgpu.cfs !{i32 2}
+  ret float %result
+}"""
+        asm = checked_assembly(text, "amdgpu13.10-unknown-unknown-unknown-gfx1310")
+        (row,) = verifier.cases("", text, lambda line: [asm])
+        self.assertEqual(row[2], "cfs_rmw")
+        self.assertEqual(row[3][-1], ("cfs_policy", 2, 0, 1, 257))
+        for bad in (
+            text.replace(" cfs:CFS_64B", "").replace("null offen", "null offen cfs:CFS_64B", 1),
+            text.replace("atomicrmw fadd", "atomicrmw fsub"),
+            text.replace("global_inv scope:SCOPE_DEV", "global_inv scope:SCOPE_SYS"),
+            text.replace("s_wait_loadcnt 0x0", "s_wait_loadcnt 0x1", 1),
+            text.replace("ret float %result", "ret float %val"),
+        ):
+            self.assertIsNone(next(verifier.cases("", bad))[3])
+
+        ir = [
+            "define amdgpu_kernel void @f(ptr %in, float %val, ptr %out) {", "entry:",
+            "%old = atomicrmw fadd ptr %in, float %val monotonic, !amdgpu.cfs !{i32 1}",
+            "store float %old, ptr %out", "ret void", "}",
+        ]
+        ops = [
+            "flat_load_b32 v0, v1, s[0:1]",
+            "flat_atomic_cmpswap_b32 v0, v1, v[2:3], s[0:1] th:TH_ATOMIC_RETURN scope:SCOPE_SYS cfs:CFS_128B",
+            "s_wait_loadcnt_dscnt 0x0", "flat_store_b32 v1, v0, s[0:1]", "s_endpgm",
+        ]
+        self.check_proofs(
+            [verifier.cfs_rmw(ir, ops), row[3][-1]],
+            [
+                verifier.cfs_rmw(ir, [op.replace("SCOPE_SYS", "SCOPE_DEV") for op in ops]),
+                verifier.cfs_rmw(ir, [op.replace("128B", "64B") for op in ops]),
+                verifier.cfs_rmw(ir, [op.replace(" th:TH_ATOMIC_RETURN", "") for op in ops]),
+            ],
+        )
+        with self.assertRaisesRegex(ValueError, "flat wait"):
+            verifier.cfs_rmw(ir, ops[:2] + ops[3:])
+
+        ir = [
+            "define amdgpu_kernel void @f(ptr addrspace(1) %out, ptr addrspace(1) %in, i32 %val) {",
+            "entry:", "%old = atomicrmw add ptr addrspace(1) %in, i32 %val monotonic, !amdgpu.cfs !{i32 3}",
+            "store i32 %old, ptr addrspace(1) %out", "ret void", "}",
+        ]
+        ops = [
+            "global_atomic_add_u32 v1, v1, v2, s[2:3] th:TH_ATOMIC_RETURN scope:SCOPE_SYS cfs:CFS_32B",
+            ".LBB15_2:", "s_or_b32 exec_lo, exec_lo, s5", "s_wait_loadcnt 0x0",
+            "global_store_b32 v1, v0, s[0:1]", "s_endpgm",
+        ]
+        self.assertEqual(verifier.cfs_rmw(ir, ops), ("cfs_policy", 3, 3, 1, 409))
+        with self.assertRaisesRegex(ValueError, "global wait"):
+            verifier.cfs_rmw(ir, ops[:3] + ops[4:])
+
     def test_cfs_intrinsic(self):
         text = """; RUN: llc -global-isel=0 -mtriple=amdgpu13.10 < %s | FileCheck %s
 ; RUN: llc -global-isel=1 -mtriple=amdgpu13.10 < %s | FileCheck %s

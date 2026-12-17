@@ -556,6 +556,11 @@ The `kind` column identifies the property proved. Each check has a limited scope
   completion before the store reads the result tuple. Supplied assembly
   must match both revisions. This excludes address calculation, hardware
   cache behavior and memory ordering.
+* `cfs_rmw` checks GFX1310 monotonic global integer adds, flat floating
+  adds and agent-scope seq_cst buffer floating adds. Lean checks fill size,
+  scope bits and the return hint on the atomic instruction. For expanded
+  adds the extractor requires the policy on compare-and-swap and checks
+  the subsequent wait. This excludes arithmetic, retries and memory ordering.
 * `cfs_intrinsic` checks GFX1310 buffer loads and atomic adds, image loads
   and gathers, and async loads to LDS. Lean checks the fill field and
   return hint against the intrinsic policy or async load metadata. Each
