@@ -2062,6 +2062,53 @@ define amdgpu_kernel void @f(ptr addrspace(1) %out) {
         with self.assertRaisesRegex(ValueError, "Attributor"):
             list(verifier.cases(old, new.replace("id.z", "id.y")))
 
+    def test_fp64_dag_output(self):
+        ir = """; RUN: llc -global-isel=0 -mtriple=amdgpu12.51 < %s | FileCheck %s
+define amdgpu_kernel void @f(ptr addrspace(1) %p) {
+; CHECK-LABEL: f:
+; CHECK-DAG: global_load_b128
+  %x = load <32 x double>, ptr addrspace(1) %p
+  %y = fsub <32 x double> <ZEROS>, %x
+  store <32 x double> %y, ptr addrspace(1) %p
+  ret void
+}
+"""
+        ir = ir.replace("ZEROS", ", ".join(["double -0.0"] * 32))
+        new = ir.replace("-DAG:", "-NEXT:")
+        asm = """.amd_amdgpu_isa "amdgpu12.51-unknown-unknown-unknown-gfx1251"
+f:
+s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1
+s_mov_b64 s[64:65], 0
+v_nop
+global_prefetch_b8 v0, s[64:65] scope:SCOPE_SE
+s_load_b64 s[0:1], s[4:5], 0x24 nv
+v_and_b32_e32 v0, 0x3ff, v0
+s_delay_alu instid0(VALU_DEP_1)
+v_lshlrev_b32_e32 v56, 8, v0
+s_wait_kmcnt 0x0
+"""
+        for offset in range(0, 256, 16):
+            asm += f"""global_load_b128 v[0:3], v56, s[0:1] offset:{offset}
+s_wait_loadcnt 0x0
+v_xor_b32_e32 v1, 0x80000000, v1
+v_xor_b32_e32 v3, 0x80000000, v3
+global_store_b128 v56, v[0:3], s[0:1] offset:{offset}
+"""
+        asm += "s_endpgm\n.Lfunc_end0:\n"
+
+        def result(text):
+            row, = verifier.cases(ir, new, lambda _: [asm, text])
+            return row[3]
+
+        self.assertIsNone(next(verifier.cases(ir, new))[3])
+        self.assertIsNone(result(asm.replace("gfx1251", "gfx1250")))
+        self.assertIsNone(result(asm.replace("loadcnt 0x0", "loadcnt 0x1", 1)))
+        self.assertIsNone(result(asm.replace("offset:16", "offset:0", 1)))
+        self.check_proofs(
+            [result(asm)[-1]],
+            [result(asm.replace("v1, 0x80000000, v1", "v0, 0x80000000, v0", 1))[-1]],
+        )
+
     def test_lds_fma(self):
         start = [
             "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1",

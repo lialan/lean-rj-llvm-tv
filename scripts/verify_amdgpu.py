@@ -3556,6 +3556,69 @@ def packed_inputs(ops):
     ]
 
 
+def fp64_signs(ops):
+    # Model one work item. Each word carries its source index and XOR mask.
+    require(
+        ops[:9] == [
+            "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1",
+            "s_mov_b64 s[64:65], 0",
+            "v_nop",
+            "global_prefetch_b8 v0, s[64:65] scope:SCOPE_SE",
+            "s_load_b64 s[0:1], s[4:5], 0x24 nv",
+            "v_and_b32_e32 v0, 0x3ff, v0",
+            "s_delay_alu instid0(VALU_DEP_1)",
+            "v_lshlrev_b32_e32 v56, 8, v0",
+            "s_wait_kmcnt 0x0",
+        ] and ops[-1:] == ["s_endpgm"],
+        "unexpected vector address setup",
+    )
+    regs, stores, pending, loaded = {}, {}, [], set()
+    for line in ops[9:-1]:
+        if re.fullmatch(r"s_clause 0x[1d]", line):
+            continue
+        if m := re.fullmatch(r"s_wait_loadcnt (0x[\da-f]+)", line):
+            del pending[:max(0, len(pending) - int(m[1], 16))]
+            continue
+        if m := re.fullmatch(r"v_xor_b32_e32 v(\d+), 0x80000000, v\1", line):
+            v = int(m[1])
+            require(v in regs and v // 4 not in pending, "unready sign word")
+            index, mask = regs[v]
+            regs[v] = index, mask ^ 0x80000000
+            continue
+        m = re.fullmatch(
+            r"global_(load_b128 v\[(\d+):(\d+)\], v56|store_b128 v56, v\[(\d+):(\d+)\]), "
+            r"s\[0:1\](?: offset:(\d+))?", line
+        )
+        require(m, "unexpected vector memory operation")
+        v, high, offset = int(m[2] or m[4]), int(m[3] or m[5]), int(m[6] or 0)
+        require(
+            v % 4 == 0 and high == v + 3 < 56 and v // 4 not in pending
+            and offset % 16 == 0 and offset < 256,
+            "invalid or pending vector tuple",
+        )
+        if m[2]:
+            require(offset not in loaded, "duplicate vector load")
+            loaded.add(offset)
+            pending.append(v // 4)
+            for j in range(4):
+                regs[v + j] = offset // 4 + j, 0
+        else:
+            require(offset in loaded and offset not in stores and v in regs, "invalid vector store")
+            stores[offset] = tuple(regs[v + j] for j in range(4))
+    require(len(stores) == 16 and not pending, "incomplete vector stores")
+    return tuple(word for offset in sorted(stores) for word in stores[offset])
+
+
+def fp64_sign_output(text, fn):
+    require(
+        re.findall(r'^\s*\.amd_amdgpu_isa "([^"]+)"$', text, re.M)
+        == ["amdgpu12.51-unknown-unknown-unknown-gfx1251"],
+        "wrong vector target",
+    )
+    ops = kernel_output(text, fn, None)
+    return ops, fp64_signs(ops)
+
+
 def lds_fma_trace(ops):
     # Six ordered LDS reads fill v0:v11. The last two overwrite the address
     # registers only after their final uses. EXEC stays fixed throughout.
@@ -5054,6 +5117,14 @@ theorem {name} :
 theorem {name} :
     (let encodings : List Nat := if {gfx} = 9 then [32, 64] else [64]
      {bits} ∈ encodings) := by decide
+#print axioms {name}
+"""
+    if pair[0] == "fp64_signs":
+        _, old, new = pair
+        return f"""
+theorem {name} :
+    (let expected := (List.range 64).map fun i => (i, if i % 2 = 1 then 0x80000000 else 0)
+     {list(old)} = expected ∧ {list(new)} = expected) := by decide +kernel
 #print axioms {name}
 """
     if pair[0] == "wmma_scale":
@@ -6642,7 +6713,25 @@ def cases(before, after, output=None):
             # DAG checks do not establish instruction order. Do not drop
             # them even if all the remaining checks happen to agree.
             if any((fn, p) in dag_checks for p in new | (base or set())):
-                yield fn, line, kind, None, "unordered FileCheck DAG"
+                if not (
+                    output and kind == "changed"
+                    and runs[line][0].strip() == "; RUN: llc -global-isel=0 -mtriple=amdgpu12.51 < %s"
+                    and re.search(
+                        r"^  %\w+ = fsub <32 x double> <double -0\.0(, double -0\.0){31}>, %\w+$",
+                        body, re.M,
+                    )
+                    and [x for x in body.splitlines() if not x.startswith(";")]
+                    == [x for x in old[fn].splitlines() if not x.startswith(";")]
+                ):
+                    yield fn, line, kind, None, "unordered FileCheck DAG"
+                    continue
+                try:
+                    (a, src), (b, dst) = [fp64_sign_output(t, fn) for t in output(line)]
+                except ValueError as e:
+                    yield fn, line, "fp64_signs", None, str(e)
+                else:
+                    proof = ("fp64_signs", src, dst)
+                    yield fn, line, "fp64_signs", (a, b, "32 FP64 sign bits", proof), ""
                 continue
             a, b = checks(old.get(fn, ""), base or set()), checks(body, new)
             if split and fn in old:

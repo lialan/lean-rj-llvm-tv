@@ -474,6 +474,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   A `MISMATCH` requires both store words to agree and differ from the intrinsic
   under InstCombine's masked-width rule. Kernel argument layout and completed
   loads are assumed. This witness does not establish a new regression.
+* `fp64_signs` requires both GFX1251 assembly outputs for unordered checks.
+  It tracks the source and XOR mask of all 64 stored words for one work item,
+  assuming in-order global loads and no interference. It checks sign-bit
+  toggles and offsets, excluding floating-point exceptions and NaN behavior.
 * `field` compares the result and SCC for a one-bit BFE replacement.
 * `load` compares packed words given the same completed 16-bit reads. Addresses, waits
   and memory ordering are outside the proof.
