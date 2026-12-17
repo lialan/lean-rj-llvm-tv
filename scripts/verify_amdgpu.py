@@ -8650,7 +8650,9 @@ def vmem_wait(path):
 def ordered_wait(path):
     # A wait can cover several later accesses. Take a snapshot at each
     # wait, never counting instructions issued after it toward its bound.
-    events, waited, goals = [], None, []
+    # Before the first wait the completed prefix is empty. Access.safe
+    # must establish independence for every such access.
+    events, waited, goals = [], (0, 0), []
     pending_load = False
     for op in path:
         wait = re.fullmatch(r"S_WAITCNT_DEPCTR \.VaVdst_(\d+)", op)
@@ -8674,14 +8676,7 @@ def ordered_wait(path):
                 require(not pending_load, "unwaited previous load")
                 uses, defs = map(set, vmem_operands(op))
                 pending_load = True
-            # Slice on shared register words. Send all producers to Lean,
-            # including those after the wait and on unrelated pipelines.
-            if any(
-                not (uses | defs).isdisjoint(writes) or not defs.isdisjoint(reads)
-                for _, reads, writes in events
-            ):
-                require(waited, "unwaited VALU dependency")
-                goals.append((tuple(events), *waited, tuple(sorted(uses)), tuple(sorted(defs))))
+            goals.append((tuple(events), *waited, tuple(sorted(uses)), tuple(sorted(defs))))
         elif op != "S_NOP 0":
             require(not pending_load, "VALU after pending load")
             events.append(valu_event(op))
@@ -8885,11 +8880,18 @@ def ordered_cases(blocks, line, actual=None):
                 )
                 continue
             goals = tuple(g for path in paths for g in ordered_wait(path))
-            if not goals:
-                require(
-                    len(paths) == 1 and src == paths[0] + ["S_ENDPGM 0"],
-                    "no VALU dependencies",
-                )
+            require(goals and any(g[0] for g in goals), "no VALU access window")
+            # Select the stronger explicit preservation check only for a
+            # single unchanged, independent store. Lean rechecks independence.
+            events, _, _, uses, defs = goals[0]
+            if (
+                len(paths) == len(goals) == 1
+                and src == paths[0] + ["S_ENDPGM 0"]
+                and len(src) >= 4
+                and src[-3].startswith("S_WAITCNT_DEPCTR ")
+                and not defs
+                and all(set(uses).isdisjoint(writes) for _, _, writes in events)
+            ):
                 pair = explicit_wait(src, paths[0])
                 label = "explicit VA_VDST preservation"
             else:

@@ -4206,11 +4206,11 @@ body: |
         ]
         windows = verifier.ordered_wait(path)
         self.assertEqual([w[2] for w in windows], [1, 0])
-        self.check_proofs([("ordered", tuple(windows))], [])
+        missing = verifier.ordered_wait(path[:2] + path[3:])
+        self.assertEqual(missing[0][1:3], (0, 0))
+        self.check_proofs([("ordered", tuple(windows))], [("ordered", tuple(missing))])
         with self.assertRaisesRegex(ValueError, "previous load"):
             verifier.ordered_wait(path[:4] + path[5:])
-        with self.assertRaisesRegex(ValueError, "unwaited"):
-            verifier.ordered_wait(path[:2] + path[3:])
 
     def test_ordered_wait(self):
         mov = "$vgpr30 = V_MOV_B32_e32 $vgpr31, implicit $exec"
@@ -4219,8 +4219,6 @@ body: |
         store = "DS_WRITE_B32_gfx9 $vgpr35, $vgpr30, 0, 0, implicit $exec"
         load = "$vgpr0 = DS_READ_B32_gfx9 $vgpr24, 0, 0, implicit $exec"
         wait = "S_WAITCNT_DEPCTR .VaVdst_1"
-        with self.assertRaisesRegex(ValueError, "unwaited"):
-            verifier.ordered_wait([add, load, wait])
         with self.assertRaisesRegex(ValueError, "unsupported"):
             verifier.ordered_wait([mov, "V_UNKNOWN", wait, store])
         proofs = {}
@@ -4231,6 +4229,11 @@ body: |
             [add, wait, mov, load],
             [mov, wait, add, load],
             [mov, wait.replace("_1", "_15"), store],
+            [add, load, wait],
+            [mov, store],
+            [add, load.replace("vgpr0", "vgpr2")],
+            [add, store],
+            [add, store, mov, wait.replace("_1", "_0"), store],
         ]:
             pair = "ordered", tuple(verifier.ordered_wait(ops))
             proofs[pair] = f"case{len(proofs)+1}"
@@ -4241,7 +4244,7 @@ body: |
         ):
             self.assertEqual(
                 verifier.verify(Path(tmp), proofs),
-                {"case1": "PROVED", "case3": "PROVED"},
+                {"case1": "PROVED", "case3": "PROVED", "case10": "PROVED", "case11": "PROVED"},
             )
 
     def test_mir_wait(self):
