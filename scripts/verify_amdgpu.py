@@ -2254,6 +2254,90 @@ def contiguous_checks(block, prefixes, fn, end="s_endpgm", *, loop=False, atomic
     )
 
 
+def prefetch_trace(ops, shader, xcnt):
+    # The pointer load or scalar prefetch reads s[0:1]. Only XCNT releases
+    # these address words for reuse in the GFX1250 sequences below.
+    pending = {0, 1} if xcnt else set()
+    steps = [((0, 1), ())]
+
+    def write(dst, origin):
+        require(dst not in pending, "pending prefetch address")
+        steps.append(((), ((dst, origin),)))
+
+    if shader:
+        prefix = (
+            [
+                "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1",
+                "s_mov_b64 s[64:65], 0",
+                "v_nop",
+                "global_prefetch_b8 v0, s[64:65] scope:SCOPE_SE",
+            ]
+            if xcnt
+            else []
+        )
+        prefix.append("s_prefetch_data s[0:1], 0x0, null, 0")
+        require(ops[: len(prefix)] == prefix, "unexpected shader prefetch")
+        tail = ops[len(prefix) :]
+        if xcnt and tail[:1] == ["s_wait_xcnt 0x0"]:
+            pending.clear()
+            tail = tail[1:]
+        require(len(tail) == 3 and tail[1] == "s_wait_kmcnt 0x0", "missing scalar wait")
+        load = re.fullmatch(r"s_load_b32 s([0-3]), s\[0:1\], 0x0 nv", tail[0])
+        move = re.fullmatch(r"v_mov_b32_e32 v0, s([0-3])", tail[2])
+        require(load and move, "unexpected shader load")
+        steps.append(((0, 1), ()))
+        write(int(load[1]), 256)
+        steps.append(((int(move[1]),), ()))
+        return "shader", tuple(steps)
+
+    require(
+        ops[:2] == ["s_wait_loadcnt_dscnt 0x0", "s_wait_kmcnt 0x0"]
+        and ops[-1:] == ["s_set_pc_i64 s[30:31]"]
+        and len(ops) >= 8,
+        "unexpected prefetch function",
+    )
+    zero = re.fullmatch(r"v_mov_b32_e32 (v[02]), 0", ops[2])
+    require(zero, "missing zero vector offset")
+    tail = ops[3:-1]
+    # A zero high word can move before the load if it leaves s[0:1] intact.
+    clear = re.fullmatch(r"s_mov_b32 s([23]), 0", tail[0])
+    if clear:
+        write(int(clear[1]), 258)
+        tail = tail[1:]
+    load = re.fullmatch(
+        rf"global_load_(b32 v[01]|b64 v\[0:1\]), {zero[1]}, s\[0:1\]", tail[0]
+    )
+    require(load, "unexpected pointer load")
+    # Slots 256 and 257 name the shared pointer words, 258 the zero extension.
+    words = register_words(load[1].split()[1])
+    if tail[-1] == "s_wait_kmcnt 0x0":
+        tail = tail[:-1]
+        pattern = r"(s_prefetch_(?:data|inst)) (s\[0:1\]|s\[2:3\]), 0x0, null, 0"
+    else:
+        require(zero[1] not in words, "clobbered vector offset")
+        pattern = (
+            rf"(global_prefetch_b8) {zero[1]}, (s\[0:1\]|s\[2:3\]) scope:SCOPE_SYS"
+        )
+    target = re.fullmatch(pattern, tail[-1])
+    require(target, "missing prefetch")
+    ready = False
+    for line in tail[1:-1]:
+        if line == "s_wait_xcnt 0x0":
+            pending.clear()
+        elif line == "s_wait_loadcnt 0x0":
+            ready = True
+        elif m := re.fullmatch(r"s_mov_b32 s([0-3]), 0", line):
+            write(int(m[1]), 258)
+        elif m := re.fullmatch(r"v_readfirstlane_b32 s([0-3]), (v[01])", line):
+            require(ready and m[2] in words, "unavailable pointer word")
+            write(int(m[1]), 256 + words.index(m[2]))
+        else:
+            raise ValueError("unexpected prefetch operand setup")
+    require(ready, "missing pointer wait")
+    steps.append((tuple(int(r[1:]) for r in register_words(target[2])), ()))
+    return (zero[1], load[1], target[1]), tuple(steps)
+
+
 def av_load_trace(ops, xcnt):
     loads = [i for i, op in enumerate(ops) if op.startswith("global_load_b128 ")]
     require(len(loads) == 1, "expected one global load")
@@ -5305,6 +5389,28 @@ def cases(before, after, output=None):
                     contiguous_checks(old[fn], base, fn)
                     contiguous_checks(body, new, fn)
                     result = kernel_dataflow(a, b)
+                elif kind == "changed" and (
+                    "-mtriple=amdgpu12.50 " in runs[line][0]
+                    and ir[0].startswith("define void ")
+                    and "@llvm.prefetch." in body
+                    or re.search(r"-mtriple=amdgpu(?:12\.50|13\.10) ", runs[line][0])
+                    and ir[0].startswith("define amdgpu_ps float ")
+                    and "@llvm.amdgcn.s.prefetch.data." in body
+                ):
+                    kind = "prefetch"
+                    shader = ir[0].startswith("define amdgpu_ps ")
+                    xcnt = "-mtriple=amdgpu12.50 " in runs[line][0]
+                    end = (
+                        "; return to shader part epilog"
+                        if shader
+                        else "s_set_pc_i64 s[30:31]"
+                    )
+                    contiguous_checks(old[fn], base, fn, end)
+                    contiguous_checks(body, new, fn, end)
+                    left, src = prefetch_trace(a, shader, xcnt)
+                    right, dst = prefetch_trace(b, shader, xcnt)
+                    require(left == right, "different prefetch operations")
+                    result = a, b, "prefetch address words", ("trace", src, dst)
                 elif (
                     kind == "changed"
                     and "@llvm.amdgcn.av.load.b128." in body
@@ -7333,6 +7439,10 @@ def render_comment(template, base, head, totals, revision):
         "image_rename": (
             "indexed image register moves",
             "We checked image inputs, TFE initialization, returned words and status stores for initially active lanes given shared packing and image results. This excludes helper lanes and memory timing.",
+        ),
+        "prefetch": (
+            "prefetch address words",
+            "We compared pointer words and shader load results, checking XCNT before GFX1250 address reuse. This assumes shared load and first-lane results and excludes cache behavior and hardware timing.",
         ),
         "bf16_insert": (
             "BF16 vector insert operands",

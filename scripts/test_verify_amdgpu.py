@@ -1617,6 +1617,85 @@ define amdgpu_kernel void @f(ptr addrspace(4) %in) {{
         with self.assertRaisesRegex(ValueError, "scalar dataflow"):
             verifier.scalar_trace([extract.replace("0x10000", "0x10020"), "s_endpgm"])
 
+    def test_prefetch_address(self):
+        def body(dst, use, wait="", high=1):
+            return f"""; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
+define void @f(ptr addrspace(1) inreg %p) {{
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_wait_loadcnt_dscnt 0x0
+; CHECK-NEXT: s_wait_kmcnt 0x0
+; CHECK-NEXT: v_mov_b32_e32 v0, 0
+; CHECK-NEXT: global_load_b64 v[0:1], v0, s[0:1]
+; CHECK-NEXT: s_wait_loadcnt 0x0
+{wait}; CHECK-NEXT: v_readfirstlane_b32 s{dst}, v0
+; CHECK-NEXT: v_readfirstlane_b32 s{dst + 1}, v{high}
+; CHECK-NEXT: s_prefetch_data s[{use}:{use + 1}], 0x0, null, 0
+; CHECK-NEXT: s_wait_kmcnt 0x0
+; CHECK-NEXT: s_set_pc_i64 s[30:31]
+  %ptr = load ptr addrspace(4), ptr addrspace(1) %p
+  call void @llvm.prefetch.p4(ptr addrspace(4) %ptr, i32 0, i32 0, i32 1)
+  ret void
+}}"""
+
+        before = body(0, 0, "; CHECK-NEXT: s_wait_xcnt 0x0\n")
+
+        def compare(after):
+            (row,) = verifier.cases(before, after)
+            self.assertEqual(row[2], "prefetch")
+            return row[3]
+
+        good = body(2, 2)
+        self.assertIsNone(compare(body(0, 0)))
+        self.assertIsNone(compare(good.replace("s_prefetch_data", "s_prefetch_inst")))
+        self.assertIsNone(
+            compare(good.replace("; CHECK-NEXT: s_wait_loadcnt 0x0\n", ""))
+        )
+        self.check_proofs(
+            [compare(good)[-1]],
+            [compare(body(2, 0))[-1], compare(body(2, 2, high=0))[-1]],
+        )
+
+    def test_prefetch_address_reuse(self):
+        ops = [
+            "s_wait_loadcnt_dscnt 0x0",
+            "s_wait_kmcnt 0x0",
+            "v_mov_b32_e32 v0, 0",
+            "s_mov_b32 s3, 0",
+            "global_load_b32 v1, v0, s[0:1]",
+            "s_wait_loadcnt 0x0",
+            "v_readfirstlane_b32 s2, v1",
+            "global_prefetch_b8 v0, s[2:3] scope:SCOPE_SYS",
+            "s_set_pc_i64 s[30:31]",
+        ]
+        trace = verifier.prefetch_trace(ops, shader=False, xcnt=True)[1]
+        self.assertEqual(trace[-1], ((2, 3), ()))
+        with self.assertRaisesRegex(ValueError, "clobbered vector offset"):
+            verifier.prefetch_trace(
+                [x.replace("v1", "v0") for x in ops], shader=False, xcnt=True
+            )
+        ops[3] = "s_mov_b32 s1, 0"
+        with self.assertRaisesRegex(ValueError, "pointer load"):
+            verifier.prefetch_trace(ops, shader=False, xcnt=True)
+
+        shader = [
+            "s_prefetch_data s[0:1], 0x0, null, 0",
+            "s_load_b32 s0, s[0:1], 0x0 nv",
+            "s_wait_kmcnt 0x0",
+            "v_mov_b32_e32 v0, s0",
+        ]
+        verifier.prefetch_trace(shader, shader=True, xcnt=False)
+        prefix = [
+            "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1",
+            "s_mov_b64 s[64:65], 0",
+            "v_nop",
+            "global_prefetch_b8 v0, s[64:65] scope:SCOPE_SE",
+        ]
+        with self.assertRaisesRegex(ValueError, "pending prefetch address"):
+            verifier.prefetch_trace(prefix + shader, shader=True, xcnt=True)
+        shader.insert(1, "s_wait_xcnt 0x0")
+        verifier.prefetch_trace(prefix + shader, shader=True, xcnt=True)
+
     def test_indexed_shader_load(self):
         def shader(dst, use, index=2):
             return f"""; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s

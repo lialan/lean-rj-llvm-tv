@@ -386,6 +386,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   overwriting either address word. The model assumes identical address-add
   results for identical inputs and shared first-active-lane data. It excludes
   memory behavior, earlier loop execution and the return ABI.
+* `prefetch` compares GFX1250 pointer words read from the first active lane
+  and checks data prefetch followed by a scalar load in GFX1250 and GFX13
+  shaders. It requires XCNT before reusing GFX1250 address words and assumes
+  shared load and first-lane results. It excludes cache behavior and timing.
 * `buffer_loop` compares GFX1250 buffer load inputs and the first EXEC
   update. It tracks scalar address words pending an XCNT wait, follows
   index and descriptor reuse, and matches result packing or a dependent
