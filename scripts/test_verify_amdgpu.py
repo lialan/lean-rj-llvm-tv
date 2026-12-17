@@ -1880,6 +1880,14 @@ body: |
         copy = start + [
             "v_readfirstlane_b32 s0, v2",
             "s_add_co_i32 s26, s0, s14",
+            "s_getreg_b32 s24, hwreg(HW_REG_IB_STS2, 21, 4)",
+            "s_mov_b32 s25, 0xffff0000",
+            "s_cmp_eq_u32 s24, 15",
+            "s_cselect_b32 s24, s25, 0xffff7fff",
+            "s_and_b32 s25, s32, 0xffff",
+            "s_and_b32 s24, s24, s32",
+            "s_cmp_eq_u32 s25, 0xffff",
+            "s_cselect_b32 s24, s24, s32",
             "s_mov_b32 s25, s33",
             "s_mov_b32 s27, s35",
             "s_mov_b32 s28, s36",
@@ -1911,6 +1919,11 @@ body: |
             [
                 words([op.replace("s14", "s13") for op in copy], False),
                 words([op.replace("s18,", "s17,") for op in copy], False),
+                words([op.replace("0xffff7fff", "0xffff3fff") for op in copy], False),
+                words([op.replace("s24, 15", "s24, 14") for op in copy], False),
+                words(
+                    [op.replace("s24, s24, s32", "s24, s24, s33") for op in copy], False
+                ),
                 words([op.replace("s25, s33", "s25, s35") for op in copy], False),
                 words([op.replace("s[40:43]", "s[44:47]") for op in copy], False),
                 words([op.replace("s3, v5", "s3, v4") for op in mixed], True),
@@ -1920,6 +1933,8 @@ body: |
         for old, new in (
             ("s[10:11]", "s[8:9]"),
             ("s[32:39]", "s[32:35]"),
+            ("IB_STS2, 21", "IB_STS2, 20"),
+            ("s24, 15", "s24, 15\ns_and_b32 s25, s25, s32"),
             ("s0, v2", "s0, v0"),
             ("s0, s14", "s0, s14\ns_mov_b32 exec_lo, 0"),
         ):

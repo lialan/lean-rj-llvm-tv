@@ -5204,7 +5204,7 @@ theorem {name} (id first lo hi baseLo baseHi tid : BitVec 32) (uniform : first =
     if pair[0] == "uniform_words":
         return f"""
 theorem {name} (arg : Nat → BitVec 32) (vm : Nat → Nat → BitVec 32)
-    (first lane : Nat) (uniform : ∀ i, vm i first = vm i lane) :
+    (_flatId : BitVec 4) (first lane : Nat) (uniform : ∀ i, vm i first = vm i lane) :
     [{", ".join(pair[1])}] = [{", ".join(pair[2])}] := by
   simp only [uniform, BitVec.add_comm]
 #print axioms {name}
@@ -6573,10 +6573,17 @@ def tensor_words(ops, mixed):
     saw_xor = False
     inc = 4 if mixed else 6
     args_live = True
+    condition = None
 
     def get(r):
         require(r in regs, "untracked descriptor input")
         return regs[r]
+
+    def scalar(token):
+        if re.fullmatch(r"0x[0-9a-f]{1,8}|1[0-5]", token):
+            return f"{token}#32"
+        require(re.fullmatch(r"s\d+", token), "unexpected scalar input")
+        return get(token)
 
     for line in ops[:-1]:
         op, _, rest = line.partition(" ")
@@ -6584,7 +6591,6 @@ def tensor_words(ops, mixed):
         if op in (
             "s_clause",
             "s_delay_alu",
-            "s_cmp_eq_u32",
             "s_setreg_imm32_b32",
             "v_nop",
             "global_prefetch_b8",
@@ -6600,8 +6606,7 @@ def tensor_words(ops, mixed):
                 and loads == uses + 1,
                 "unexpected tensor descriptor",
             )
-            # HSA aligns d0 to 16 bytes and d1 to 32 bytes. The tensor load
-            # adjusts d1[0] using IB_STS2, outside this copy check.
+            # HSA aligns d0 to 16 bytes and d1 to 32 bytes.
             for i, token in enumerate(operands):
                 words = register_words(token)
                 require(
@@ -6609,10 +6614,16 @@ def tensor_words(ops, mixed):
                     "wrong tensor operand shape",
                 )
                 for j, reg in enumerate(words):
-                    if load and i == 1 and j == 0:
-                        continue
                     value = f"arg {(8, 16, 24, 28)[i] + j}"
-                    if i == int(load) and j == 2:
+                    if load and i == 1 and j == 0:
+                        # AMDGPULowerIntrinsics::visitMcastLoad clamps a full
+                        # mask to 0 on workgroup 15 and 0x7fff elsewhere.
+                        value = (
+                            "(if (arg 16 &&& 0xffff#32) = 0xffff#32 then "
+                            "((if _flatId.setWidth 32 = 15#32 then 0xffff0000#32 "
+                            "else 0xffff7fff#32) &&& arg 16) else arg 16)"
+                        )
+                    elif i == int(load) and j == 2:
                         value = f"(vm {uses} lane + arg {inc})"
                     expected.append(value)
                     observed.append(get(reg))
@@ -6647,7 +6658,28 @@ def tensor_words(ops, mixed):
             == ("v" if op.startswith(("v_mov", "v_add", "global_load")) else "s"),
             "unexpected register class",
         )
-        if op.startswith("s_load_b"):
+        if op == "s_getreg_b32":
+            require(
+                rest == f"{dst}, hwreg(HW_REG_IB_STS2, 21, 4)",
+                "unexpected cluster workgroup field",
+            )
+            regs[dst] = "(_flatId.setWidth 32)"
+        elif op == "s_cmp_eq_u32":
+            require(len(src) == 1, "unexpected mask comparison")
+            condition = f"{scalar(dst)} = {scalar(src[0])}"
+            continue
+        elif op in ("s_and_b32", "s_cselect_b32"):
+            require(len(src) == 2, "unexpected mask operands")
+            x, y = map(scalar, src)
+            if op == "s_and_b32":
+                regs[dst] = f"({x} &&& {y})"
+                condition = None
+            else:
+                require(condition, "missing mask comparison")
+                regs[dst] = f"(if {condition} then {x} else {y})"
+        elif op == "s_mov_b32" and len(src) == 1 and src[0].startswith("0x"):
+            regs[dst] = scalar(src[0])
+        elif op.startswith("s_load_b"):
             require(
                 args_live
                 and op == f"s_load_b{32 * len(words)}"
@@ -6677,6 +6709,8 @@ def tensor_words(ops, mixed):
         elif op in ("s_add_co_i32", "v_add_nc_u32_e32"):
             require(len(src) == 2 and mixed == op.startswith("v"), "wrong add domain")
             regs[dst] = f"({get(src[0])} + {get(src[1])})"
+            if op == "s_add_co_i32":
+                condition = None
         elif (
             op in ("v_mov_b32_e32", "s_mov_b32", "v_mov_b64_e32")
             and len(src) == 1
@@ -6687,14 +6721,7 @@ def tensor_words(ops, mixed):
             regs.update(zip(words, values))
         else:
             require(
-                op
-                in (
-                    "s_mov_b32",
-                    "s_mov_b64",
-                    "s_getreg_b32",
-                    "s_and_b32",
-                    "s_cselect_b32",
-                ),
+                op in ("s_mov_b32", "s_mov_b64"),
                 "unsupported tensor instruction",
             )
             for r in words:
@@ -10274,7 +10301,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "tensor": (
             "tensor descriptor inserts",
-            "We checked tensor descriptor copies, inserts and any mixed-use XOR input assuming uniform VMEM results and the HSA argument layout. This excludes the IB_STS2 adjustment of load descriptor word zero and memory effects.",
+            "We checked tensor descriptor copies, inserts and any mixed-use XOR input assuming uniform VMEM results and the HSA argument layout. We checked the full multicast mask adjustment given the cluster workgroup ID. This excludes multicast delivery and memory effects.",
         ),
         "av_load": (
             "128-bit global load broadcasts",

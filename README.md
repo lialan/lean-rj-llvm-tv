@@ -406,11 +406,12 @@ The `kind` column identifies the property proved. Each check has a limited scope
 * `tensor` requires saved head assembly for the GFX1250 tensor copy tests.
   It tracks kernarg offsets, VMEM addresses, descriptor copies, lane reads
   feeding word 2 and the sum consumed by the mixed-use XOR. It checks each
-  explicit tensor operand except word 0 of the load's eight-word descriptor,
-  which the compiler adjusts using IB_STS2.
+  explicit tensor operand. For a full multicast mask, it checks that
+  workgroup 15 receives mask zero and the others receive 0x7fff, given the
+  four-bit workgroup ID from IB_STS2. Other masks must remain unchanged.
   It assumes the HSA argument layout, completed loads and the same VMEM
   result in the first and current active lanes. It does not establish
-  uniformity, memory ordering or the final store.
+  uniformity, multicast delivery, memory ordering or the final store.
 * `av_load` checks GFX1250 and GFX1310 scalar address pairs and four words
   broadcast after a global 128-bit load. GFX1250 must wait for XCNT before
   overwriting either address word. The model assumes identical address-add
