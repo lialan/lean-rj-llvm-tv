@@ -2647,6 +2647,27 @@ define amdgpu_kernel void @f(i64 %a, i64 %b) {{
         with self.assertRaisesRegex(ValueError, "different kernel operations"):
             verifier.kernel_dataflow(ops, [x.replace("v0.h", "v0.l") for x in ops])
 
+    def test_vector_load_readiness(self):
+        load = "global_load_b64 v[2:3], v2, s[0:1]"
+        use = "v_readfirstlane_b32 s3, v3"
+        end = "s_endpgm"
+        for wait in ([], ["s_wait_xcnt 0x0"], ["s_wait_kmcnt 0x0"], ["s_wait_loadcnt 0x1"]):
+            for op in (
+                use,
+                "v_mov_b16_e32 v2.l, s6",
+                "v_dual_mov_b32 v0, s4 :: v_dual_mov_b32 v3, s5",
+                "global_load_b32 v2, v0, s[0:1]",
+                "global_load_u16 v0, v[2:3], off scope:SCOPE_SYS",
+                "global_store_b128 v4, v[0:3], s[6:7]",
+            ):
+                with self.assertRaisesRegex(ValueError, "pending vector load"):
+                    verifier.scalar_trace([load, *wait, op, end])
+        for wait in ("s_wait_loadcnt 0x0", "s_wait_loadcnt_dscnt 0x0"):
+            verifier.scalar_trace([load, "v_mov_b32_e32 v0, 0", wait, use, end])
+        for op in ("global_load_b64 v[0:2], v4, s[0:1]", "global_load_u8 v256, v1, s[0:1] nv"):
+            with self.assertRaisesRegex(ValueError, "invalid vector load"):
+                verifier.scalar_trace([op, end])
+
     def test_scalar_load_readiness(self):
         load = "s_load_b128 s[8:11], s[4:5], 0x24 nv"
         use = "v_mov_b32_e32 v0, s11"

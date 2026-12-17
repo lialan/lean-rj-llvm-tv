@@ -4157,6 +4157,7 @@ def scalar_trace(ops, *, shader=False):
     # each scalar read before installing the new words of a load or lane read.
     shape, steps = [], []
     pending = set()
+    pending_vector = set()
     if not shader:
         require(ops[-1:] == ["s_endpgm"], "missing kernel exit")
         ops = ops[:-1]
@@ -4262,6 +4263,21 @@ def scalar_trace(ops, *, shader=False):
             pending.clear()
         elif load or op == "s_buffer_load_b64":
             pending.update(words[:count])
+        # Check both halves of dual instructions and partial writes. The
+        # current load can use its own destination as an address operand.
+        if pending_vector:
+            for token in re.findall(r"\bv(?:\d+|\[\d+:\d+\])", line):
+                regs = (int(r[1:]) for r in register_words(token))
+                require(pending_vector.isdisjoint(regs), "pending vector load")
+        if line in ("s_wait_loadcnt 0x0", "s_wait_loadcnt_dscnt 0x0"):
+            pending_vector.clear()
+        elif op.startswith("global_load_"):
+            dst = [int(r[1:]) for r in register_words(line.split()[1].rstrip(","))]
+            require(
+                len(dst) == (2 if op == "global_load_b64" else 1) and max(dst) < 256,
+                "invalid vector load",
+            )
+            pending_vector.update(dst)
         if op == "s_bfe_i64":
             # bfeI64LowBit proves that neither result nor SCC uses the high word.
             words.pop()

@@ -473,9 +473,9 @@ The `kind` column identifies the property proved. Each check has a limited scope
   Each address is read before updating the load destination, even when they
   overlap. For `s_bfe_i64` with field `0x10000`, a Lean lemma shows that
   only the low word affects the result and SCC. Vector operands, opcodes
-  and store layout must match. The model assumes shared instruction results
-  and completed vector loads at their uses. A scalar load destination cannot
-  be read or overwritten before KMCNT(0), even after XCNT(0). The check
+  and store layout must match. The model assumes shared instruction results.
+  A load destination cannot be read or overwritten before KMCNT(0) for
+  scalar loads or LOADCNT(0) for global loads, even after XCNT(0). The check
   excludes hardware timing and allocation legality. With `--llc-output`,
   both revisions must match the target and the complete instruction sequence,
   including ALU delays. The proof does not evaluate delay timing.
