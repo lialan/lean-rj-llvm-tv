@@ -26,6 +26,7 @@ import RjIsa.Encoding
 import RjArith.Amdgpu.Dot.Fp
 import RjArith.Amdgpu.Fp.Binary
 import RjArith.Core.Dpp
+import RjArith.Lane.Cndmask
 import RjArith.Int.Carry
 import RjArith.Int.Mul
 import RjArith.Int.Mad64
@@ -5995,6 +5996,12 @@ private theorem voteScc {w : Nat} (h : w = 32 ∨ w = 64) (a : BitVec w) :
     rw [show (vote a != 0) = true from bne_iff_ne.mpr hv,
         show (a != 0) = true from bne_iff_ne.mpr ha]
 
+-- Reduce the two literal words in the kernel, without a native decision procedure.
+private theorem voteWord (c : Bool) (old : BitVec 32) :
+    RjArith.Lane.cndmaskWord false 0 c old 0 0x3f800000 =
+      if c then 0x3f800000 else 0 := by
+  cases c <;> rfl
+
 private theorem voteFlip {w : Nat} (a b : BitVec w) :
     (a ^^^ b) &&& b = ~~~a &&& b := by
   apply BitVec.eq_of_getLsbD_eq
@@ -6010,7 +6017,7 @@ def vote_registers(width):
     return "exec_lo", "vcc_lo", "s0", "s1"
 
 
-def vote_masks(fn, ir, ops, width):
+def vote_return(fn, ir, ops, width):
     ex, cc, lo, hi = vote_registers(width)
     call = "call i1 @llvm.amdgcn.wqm.vote"
     cmp = f"v_cmp_eq_u32_e32 {cc}, v0, v1"
@@ -6019,6 +6026,7 @@ def vote_masks(fn, ir, ops, width):
     header = f"define amdgpu_ps float @{fn}"
     compare = "%c = icmp eq i32 %v0, %v1"
     result = "%w"
+    scalar = False
     if ir[0] == header + "() #1 {":
         value = ir[2] == f"%w = {call}(i1 true)"
         body = [f"%w = {call}(i1 {str(value).lower()})"]
@@ -6032,8 +6040,8 @@ def vote_masks(fn, ir, ops, width):
                 ops == [flag, "s_cselect_b32 s0, 1.0, 0", "v_mov_b32_e32 v0, s0"],
                 "unexpected scalar vote selection",
             )
-            scc = "(wqm active).2" if value else f"(scc ((0 : BitVec {width}) != 0))"
-            actual = f"(if cselect (1 : BitVec 32) 0 {scc} = 1 then ~~~0 else 0)"
+            scalar = True
+            actual = "(wqm active).2" if value else f"(scc ((0 : BitVec {width}) != 0))"
     else:
         require(ir[0] == header + "(i32 %v0, i32 %v1) #1 {", "unsupported vote arguments")
         if ops == [cmp, f"{wqm} {lo}, {cc}", select]:
@@ -6067,7 +6075,7 @@ def vote_masks(fn, ir, ops, width):
         ],
         "unsupported vote IR",
     )
-    return f"({actual}) &&& active = ({expected}) &&& active"
+    return "wqm_vote", width, expected, actual, scalar
 
 
 def vote_branch(fn, ir, ops, width):
@@ -6482,8 +6490,9 @@ def vote_cases(before, after, output):
                 elif ir[1] == "entry:":
                     pair = "wqm_branch", width, vote_branch(fn, ir, ops, width)
                 else:
-                    pair = "wqm_vote", width, vote_masks(fn, ir, ops, width)
-                result = ir, checked, "active vote masks", pair
+                    pair = vote_return(fn, ir, ops, width)
+                label = "active return words" if pair[0] == "wqm_vote" else "active vote masks"
+                result = ir, checked, label, pair
                 yield fn, line, "wqm_vote", result, ""
             except ValueError as e:
                 yield fn, line, "wqm_vote", None, str(e)
@@ -7150,15 +7159,28 @@ theorem {name} ({args} : BitVec {width}) :
 #print axioms {name}
 """
     if pair[0] == "wqm_vote":
-        _, width, goal = pair
-        args = "active pred" if "pred" in goal else "active"
+        _, width, expected, actual, scalar = pair
+        args = "active pred" if "pred" in expected else "active"
+        old = "" if scalar else " (old : BitVec 32)"
+        if scalar:
+            word = f"cselect (0x3f800000 : BitVec 32) 0 {actual}"
+        else:
+            bit = f"({actual} : BitVec {width}).getLsbD i"
+            word = f"RjArith.Lane.cndmaskWord false 0 ({bit}) old 0 0x3f800000"
         return f"""
-theorem {name} ({args} : BitVec {width}) :
-    {goal} := by
+theorem {name} ({args} : BitVec {width}){old}
+    (i : Nat) (ha : active.getLsbD i = true) :
+    {word} =
+      if ({expected} : BitVec {width}).getLsbD i then 0x3f800000 else 0 := by
   have h : {width} = 32 ∨ {width} = 64 := by decide
-  try simp only [voteResult h, voteActive h, voteFlip, voteScc h, BitVec.xor_allOnes]
-  all_goals simp [votePacked h, packedVote, cselect, scc]
-  all_goals split <;> simp_all <;> exact BitVec.allOnes_and
+  have live := congrArg (fun x => BitVec.getLsbD x i) (voteActive h active)
+  simp [ha] at live
+  have nonempty : active ≠ 0 := by
+    intro he
+    simp [he] at ha
+  simp only [voteWord, voteResult h, voteFlip, voteScc h,
+    BitVec.xor_allOnes, live, votePacked h 0, bne_iff_ne.mpr nonempty]
+  all_goals simp [cselect, scc, packedVote]
 #print axioms {name}
 """
     if pair[0] == "fdot2":
@@ -14155,7 +14177,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "wqm_vote": (
             "active quad votes",
-            "We checked the OR of active predicates in each group of four lanes against the head IR given the same comparison predicates. This includes conditional EXEC restoration, kill masks and lane selection for the post-kill swap where present. It excludes memory behavior, exports, scheduling and floating-point arithmetic.",
+            "We checked the OR of active predicates in each group of four lanes against the head IR given the same comparison predicates. This includes straight-line return words, conditional EXEC restoration, kill masks and lane selection for the post-kill swap where present. It excludes memory behavior, exports, scheduling and floating-point arithmetic.",
         ),
         "ballot": (
             "ballot masks",

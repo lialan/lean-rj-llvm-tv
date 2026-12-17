@@ -598,7 +598,12 @@ main_body:
 """
         self.assertIsNone(row(scalar.replace("], exec", "], vcc")))
         self.assertIsNone(row(scalar.replace("i1 true", "i1 false")))
-        self.check_proofs([good, row(scalar)[-1]], [])
+        self.assertIsNone(row(scalar.replace("s0, 1.0, 0", "s0, 0, 1.0")))
+        self.assertIsNone(row(scalar.replace("v0, s0", "v0, s1")))
+        false = scalar.replace("s_wqm_b64 s[0:1], exec", "s_cmp_lg_u64 0, 0").replace(
+            "i1 true", "i1 false"
+        )
+        self.check_proofs([good, row(scalar)[-1], row(false)[-1]], [])
 
     def test_wqm_vote_branch(self):
         direct = """; RUN: llc -global-isel=0 -mtriple=amdgpu10.10 < %s | FileCheck %s
