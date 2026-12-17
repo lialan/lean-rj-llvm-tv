@@ -599,8 +599,8 @@ ret <4 x bfloat> %r
                 {f"case{i}": "PROVED" for i in range(len(good))},
             )
 
-    def test_select_loop(self):
-        old = """; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
+    def select_loop_fixture(self):
+        return """; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
 define amdgpu_kernel void @f(i1 %c, <4 x i32> %a, <4 x i32> %b) {
 ; CHECK-LABEL: f:
 ; CHECK: ; %bb.0:
@@ -631,6 +631,45 @@ define amdgpu_kernel void @f(i1 %c, <4 x i32> %a, <4 x i32> %b) {
   ret void
 }
 """
+
+    def test_select_vector(self):
+        fixture = self.select_loop_fixture()
+        text = fixture.replace("i1 %c, <4 x i32> %a, <4 x i32> %b", "i32 %a, i32 %b, i32 %c0, i32 %n")
+        text = text.split("  %s = select")[0] + """entry:
+  %t0 = insertelement <4 x i32> <i32 poison, i32 16, i32 0, i32 poison>, i32 %a, i64 0
+  %b0 = insertelement <4 x i32> %t0, i32 %c0, i64 3
+  %t1 = insertelement <4 x i32> <i32 poison, i32 16, i32 0, i32 poison>, i32 %b, i64 0
+  %b1 = insertelement <4 x i32> %t1, i32 %c0, i64 3
+  br label %loop
+loop:
+  %i = phi i32 [ 0, %entry ], [ %i.next, %loop ]
+  %w0 = insertelement <4 x i32> %b0, i32 %i, i64 2
+  %w1 = insertelement <4 x i32> %b1, i32 %i, i64 2
+  %c = icmp eq i32 %i, 7
+  %s = select i1 %c, <4 x i32> %w0, <4 x i32> %w1
+  call void asm sideeffect "; use $0", "s"(<4 x i32> %s)
+  %i.next = add i32 %i, 1
+  %cmp = icmp ult i32 %i.next, %n
+  br i1 %cmp, label %loop, label %exit
+exit:
+  ret void
+}
+"""
+        def check(src, asm=None):
+            row, = verifier.cases("", src, lambda line: [asm or checked_assembly(src)])
+            self.assertEqual(row[2], "select_vector")
+            return row[3]
+
+        self.assertIsNone(check(text.replace("%t1, i32 %c0", "%t1, i32 %a")))
+        self.assertIsNone(check(text.replace("i32> %s)", "i32> %w0)")))
+        self.assertIsNone(check(text, checked_assembly(text).replace("s[4:7]", "s[8:11]")))
+        self.check_proofs(
+            [check(text)[-1]],
+            [check(text.replace("s0, s1", "s1, s0"))[-1], check(text.replace("s5, 16", "s5, 15"))[-1]],
+        )
+
+    def test_select_loop(self):
+        old = self.select_loop_fixture()
 
         def pair(new):
             (row,) = verifier.cases(old, new)

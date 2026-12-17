@@ -3297,6 +3297,34 @@ def lds_shift(module, fn, ir, ops):
     return "lds_shift", int(match[1], 16), int(match[2]), int(match[3] or 0)
 
 
+def select_vector_ir(body, fn):
+    # Preserve the semicolon inside the inline assembly string.
+    ir = [x.strip() for x in body.splitlines() if x.strip() and not x.lstrip().startswith(";")]
+    expected = [f"define amdgpu_kernel void @{fn}(i32 %a, i32 %b, i32 %c0, i32 %n) {{", "entry:"]
+    for i, arg in enumerate(("a", "b")):
+        expected.extend([
+            f"%t{i} = insertelement <4 x i32> <i32 poison, i32 16, i32 0, i32 poison>, i32 %{arg}, i64 0",
+            f"%b{i} = insertelement <4 x i32> %t{i}, i32 %c0, i64 3",
+        ])
+    require(
+        ir == expected + [
+            "br label %loop", "loop:",
+            "%i = phi i32 [ 0, %entry ], [ %i.next, %loop ]",
+            "%w0 = insertelement <4 x i32> %b0, i32 %i, i64 2",
+            "%w1 = insertelement <4 x i32> %b1, i32 %i, i64 2",
+            "%c = icmp eq i32 %i, 7",
+            "%s = select i1 %c, <4 x i32> %w0, <4 x i32> %w1",
+            'call void asm sideeffect "; use $0", "s"(<4 x i32> %s)',
+            "%i.next = add i32 %i, 1",
+            "%cmp = icmp ult i32 %i.next, %n",
+            "br i1 %cmp, label %loop, label %exit",
+            "exit:", "ret void", "}",
+        ],
+        "unsupported vector select loop",
+    )
+    return ir
+
+
 def select_loop(block, prefixes, fn):
     # The inline asm is a comment in the assembly. Keep its tuple and
     # delimiters, which the normal instruction-only extractor drops.
@@ -6421,6 +6449,15 @@ theorem {name} (v0 : BitVec 32) :
   rfl
 #print axioms {name}
 """
+    if pair[0] == "select_vector":
+        words = ", ".join(pair[1])
+        return f"""
+theorem {name} (s0 s1 s2 v0 : BitVec 32) :
+    (if v0 = 7 then (s0, 16#32, v0, s2) else (s1, 16#32, v0, s2)) =
+      ({words}) := by
+  by_cases h : v0 = 7 <;> simp only [h, ite_true, ite_false] <;> rfl
+#print axioms {name}
+"""
     if pair[0] == "mir_cselect":
         width = pair[1]
         return f"""
@@ -8818,7 +8855,7 @@ def cases(before, after, output=None):
             if split and fn in old:
                 a = checks(old[fn], original)
             inline_select = (
-                kind == "changed"
+                kind in ("added", "changed")
                 and "-mtriple=amdgpu12.50 " in runs[line][0]
                 and 'asm sideeffect "; use $0", "s"(<4 x i32>' in body
                 and "select i1 " in body
@@ -9037,6 +9074,23 @@ def cases(before, after, output=None):
                     contiguous_checks(old[fn], base, fn)
                     contiguous_checks(body, new, fn)
                     result = barrier_call(a, b)
+                elif inline_select and kind == "added":
+                    kind = "select_vector"
+                    require(
+                        not target_override
+                        and runs[line][0].strip() == "; RUN: llc -mtriple=amdgpu12.50 < %s",
+                        "unsupported vector select target",
+                    )
+                    ir = select_vector_ir(body, fn)
+                    dst = select_loop(body, new, fn)
+                    ops = checks(body, new, full=True)
+                    if output:
+                        target = ASSEMBLY_TARGETS["amdgpu12.50"]
+                        require(
+                            function_output(output(line)[-1], fn, target, full=True) == ops,
+                            "emitted vector select disagrees with checks",
+                        )
+                    result = ir, ops, "inline asm words at arbitrary index", (kind, dst)
                 elif inline_select:
                     kind = "select_loop"
                     src = select_loop(old[fn], base, fn)
@@ -12745,6 +12799,10 @@ def render_comment(template, base, head, totals, revision):
         "mqsad": (
             "MQSAD operand copies",
             "We compared load addresses, inline asm register uses, MQSAD inputs and store operands for an active lane. This assumes shared load and MQSAD results and excludes timing and IR constraints.",
+        ),
+        "select_vector": (
+            "vector select lowering",
+            "We compared the four scalar words passed to inline assembly with the IR vector at any iteration, assuming the kernel argument mapping. This excludes loop termination and scheduling.",
         ),
         "select_loop": (
             "loop select operands",

@@ -597,6 +597,11 @@ The `kind` column identifies the property proved. Each check has a limited scope
   the computed byte offset with four times the X workitem ID, assuming
   a zero LDS base and the ID in the low ten bits of v0. The extractor checks
   the HSA argument load, wait and store operands. Access validity is excluded.
+* `select_vector` compares a GFX1250 IR vector select with the four scalar
+  words passed to inline assembly for an arbitrary loop index. It assumes
+  defined inputs and the kernel argument mapping. With `--llc-output` the
+  head assembly must also match the checks, including the inline use.
+  Loop termination and scheduling are excluded.
 * `mir_cselect` follows GFX1250 scalar selects through the implicit end use.
   Lean proves that selecting the first source for every SCC input requires
   and suffices for equal 32- or 64-bit values. The extractor checks register
