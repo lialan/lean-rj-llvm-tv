@@ -7010,6 +7010,7 @@ PAIRED_ASSEMBLY = {
 }
 
 ASSEMBLY_TARGETS = {
+    "amdgpu9.50": "amdgpu9.50-unknown-unknown-unknown-gfx950",
     "amdgpu12.5": "amdgpu12.5-unknown-unknown-unknown-gfx12-5-generic",
     "amdgpu12.50": "amdgpu12.50-unknown-unknown-unknown-gfx1250",
     "amdgpu12.50--amdhsa": "amdgpu12.50-unknown-amdhsa-unknown-gfx1250",
@@ -7839,6 +7840,18 @@ def cases(before, after, output=None):
                     for inst in body.splitlines()
                     if (s := inst.partition(";")[0].strip())
                 ]
+                shader_run = ir[0].startswith("define amdgpu_ps ") and re.fullmatch(
+                    r"; RUN: llc -global-isel=[01] -mtriple=(amdgpu(?:9\.50|12\.50)) < %s",
+                    runs[line][0].strip(),
+                )
+                paired_shader = shader_run and kind == "changed"
+                if output and shader_run and kind == "added":
+                    target = ASSEMBLY_TARGETS[shader_run[1]]
+                    require(
+                        function_output(output(line)[-1], fn, target, full=True)
+                        == checks(body, new, full=True),
+                        "emitted shader disagrees with checks",
+                    )
                 if "-debug-only=legalizedag " in runs[line][0]:
                     kind = "dag_mulhi"
                     result = dag_mulhi(ir, body, new)
@@ -8469,7 +8482,7 @@ def cases(before, after, output=None):
                         result = arithmetic_dataflow(a, b, xcnt)
                 else:
                     kind, result = compare_slices(a, b)
-                if output and kind in PAIRED_ASSEMBLY:
+                if output and (kind in PAIRED_ASSEMBLY or paired_shader):
                     base_line = base_lines[line]
                     pair = output(line) if line == base_line else output(line, base_line=base_line)
                     match_assembly(pair, runs[line][0], fn, old[fn], base, body, new)

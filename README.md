@@ -613,6 +613,11 @@ The `kind` column identifies the property proved. Each check has a limited scope
 * `lds_output` requires GFX950 assembly from both revisions and compares
   ordered LDS read addresses computed from a shared input `v0`. It excludes
   read values, timing and memory validity.
+* For GFX950 and GFX1250 pixel shader tests with explicit `-global-isel=0`
+  or `-global-isel=1`, `--llc-output` checks the target and full instruction
+  sequence including delays. Added functions use the head output. Changed
+  functions require both revisions. The proof covers the selected result
+  words and assumes the shader input register layout.
 * For added i32 and i64 BFE tests, `--llc-output` checks the full head
   assembly on GFX600 AMD PAL and bare GFX600 and GFX802 targets. A partial
   function check may omit the standard entry wait and return. Both must

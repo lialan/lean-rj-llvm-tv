@@ -857,6 +857,34 @@ define amdgpu_kernel void @f(<32 x i8> %a) {
         wrong = [new[0], new[1].replace("v2", "v3")]
         self.check_proofs([good], [verifier.compare_slices(old + tail, wrong + tail)[1][-1]])
 
+    def test_shader_output(self):
+        ir = """; RUN: llc -global-isel=1 -mtriple=amdgpu9.50 < %s | FileCheck %s
+define amdgpu_ps float @f(i32 %a, i32 %b) {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: v_xor_b32_e32 v0, v0, v1
+; CHECK-NEXT: s_delay_alu instid0(VALU_DEP_1)
+; CHECK-NEXT: ; return to shader part epilog
+  %x = xor i32 %a, %b
+  %r = bitcast i32 %x to float
+  ret float %r
+}"""
+        asm = checked_assembly(ir, "amdgpu9.50-unknown-unknown-unknown-gfx950")
+        (row,) = verifier.cases("", ir, lambda line: [asm])
+        self.assertIsNotNone(row[3], row[4])
+        for bad in (
+            asm.replace("gfx950", "gfx1250"),
+            asm.replace("v1", "v2"),
+            asm.replace("DEP_1", "DEP_2"),
+        ):
+            (row,) = verifier.cases("", ir, lambda line: [bad])
+            self.assertIsNone(row[3])
+        old = ir.replace("v0, v1", "v1, v0")
+        (row,) = verifier.cases(old, ir, lambda line: [asm, asm])
+        self.assertIn("emitted assembly", row[4])
+        (row,) = verifier.cases(old, ir, lambda line: [asm.replace("v0, v1", "v1, v0"), asm])
+        self.assertIsNotNone(row[3], row[4])
+
     def test_wide_shader_logic(self):
         body = """define amdgpu_ps double @f(i64 inreg %a, i64 inreg %b, i32 inreg %c) {
   %z = zext i32 %c to i64
