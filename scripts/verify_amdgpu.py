@@ -7226,6 +7226,23 @@ theorem {name} (active : BitVec 64) (a b : RjArith.Vgpr 64) (i : Nat) (hi : i < 
   exact ⟨mask, by simp only [mask, voteLane (by decide) _ i hi]⟩
 #print axioms {name}
 """
+    if pair[0] == "vote_scc":
+        return f"""
+theorem {name} (active : BitVec 64) (a b : BitVec 32) (upper : BitVec 31)
+    (i : Nat) (hi : i < 64) :
+    let src := if a = b then 0 else active
+    let word := upper ++ BitVec.ofBool (a != b)
+    let dst := cselect active 0 (andB word 1).1
+    (andB word 1).1 = scc (a != b) ∧ dst = src ∧
+      (packedVote dst).getLsbD i = quadAny src i := by
+  have low (bit : Bool) : (andB (upper ++ BitVec.ofBool bit) 1).1 = scc bit := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro j hj
+    cases bit <;> simp [andB, withScc, scc, BitVec.getLsbD_append] <;> grind
+  simp only [low, voteLane (by decide) _ i hi]
+  by_cases h : a = b <;> simp [h, scc, cselect]
+#print axioms {name}
+"""
     if pair[0] == "vote_sgpr":
         return f"""
 theorem {name} (active : BitVec 64) (x : BitVec 32) (i : Nat) (hi : i < 64) :
@@ -8431,7 +8448,7 @@ def verify(out, proofs):
 
     prelude = IMPORTS + LEMMAS
     kinds = {pair[0] for pair in goals.values()}
-    mir_votes = kinds & {"vote_sgpr", "vote_vcc"}
+    mir_votes = kinds & {"vote_sgpr", "vote_scc", "vote_vcc"}
     asm_votes = kinds & {
         "wqm_vote", "wqm_branch", "wqm_both", "wqm_kill", "wqm_phi_kill", "wqm_atomic", "wqm_constant", "wqm_scan",
     }
@@ -11119,7 +11136,9 @@ def mir_vote(entry, src, dst):
     raw.append(f"%{len(raw)}:_(s1) = {call}, %{len(raw)-1}")
     ops.append(f"%{len(ops)}:vcc(s1) = {call}, %{len(ops)-1}(s1)")
     require(src == raw and dst == ops, "unmatched vote predicate or register bank")
-    return ("vote_sgpr",) if scalar else ("vote_vcc",)
+    if trunc:
+        return ("vote_sgpr",)
+    return ("vote_scc",) if scalar else ("vote_vcc",)
 
 
 def mir_field(src, dst, *, diagnose=False):

@@ -787,8 +787,9 @@ The `kind` column identifies the property proved. Each check has a limited scope
   Lean proves that each active lane sees the OR of the active predicates
   in its aligned group of four lanes.
   For vector inputs, Lean derives VCC from the two U32 words in each lane.
-  Scalar inputs broadcast bit zero to active lanes. This assumes a shared
-  scalar comparison bit and models the SCC copy as an active-lane broadcast.
+  For scalar inputs, it checks truncation and U32 inequality separately.
+  The legalized comparison uses bit zero for the predicate and permits
+  arbitrary upper bits. The SCC copy models a broadcast to active lanes.
   With `--llc-output`, supply the head MIR.
 * `wqm_vote` checks Wave32 and Wave64 pixel shader votes against the head IR.
   Lean proves that each lane reads only the four active-masked predicates in

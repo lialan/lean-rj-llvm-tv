@@ -541,7 +541,24 @@ define amdgpu_kernel void @f(ptr addrspace(1) %out, i32 %x, i32 %w) {{
         dst[2] = dst[2].replace("(ne)", "(eq)")
         with self.assertRaises(ValueError):
             verifier.mir_vote(live, src, dst)
-        self.check_proofs([row(text, out)[-1], vector], [])
+
+        live = ["bb.0:", "liveins: $sgpr0, $sgpr1"]
+        src = [op.replace("vgpr", "sgpr") for op in src]
+        dst = [
+            "%0:sgpr(s32) = COPY $sgpr0", "%1:sgpr(s32) = COPY $sgpr1",
+            "%2:sgpr(i32) = G_ICMP intpred(ne), %0(s32), %1",
+            "%3:sgpr(i32) = G_CONSTANT i32 1",
+            "%4:sgpr(i32) = G_AND %2, %3",
+            "%5:vcc(s1) = G_AMDGPU_COPY_VCC_SCC %4(i32)",
+            f"%6:vcc(s1) = {call}, %5(s1)",
+        ]
+        scalar = verifier.mir_vote(live, src, dst)
+        for index, old, new in [(2, "ne", "eq"), (2, ", %1", ", %0"), (4, "%2", "%0")]:
+            bad = dst.copy()
+            bad[index] = bad[index].replace(old, new)
+            with self.assertRaises(ValueError):
+                verifier.mir_vote(live, src, bad)
+        self.check_proofs([row(text, out)[-1], vector, scalar], [])
 
     def test_wqm_vote(self):
         text = """; RUN: llc -global-isel=0 -mtriple=amdgpu10.10 < %s | FileCheck %s
