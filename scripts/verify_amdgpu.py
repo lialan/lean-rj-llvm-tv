@@ -2189,6 +2189,71 @@ def lds_output(text, fn, expected):
     return ops[: last + 1], tuple(reads)
 
 
+def lds_pointer_pair(a, b):
+    # The two halves of the LDS pointer load feed v3 and v4 in order.
+    # Match the global load bases, store data and waits before comparing
+    # the only arithmetic that changed, the common scaled index.
+    prefix = [
+        "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1",
+        "s_mov_b64 s[64:65], 0",
+        "v_nop",
+        "global_prefetch_b8 v0, s[64:65] scope:SCOPE_SE",
+    ]
+    first = "s_load_b128 s[0:3], s[4:5], 0x8 nv"
+    loads = [
+        "s_clause 0x1",
+        "global_load_b32 v1, v0, s[0:1] scale_offset",
+        "global_load_b32 v2, v0, s[2:3] scale_offset",
+    ]
+    tail = [
+        "s_wait_loadcnt 0x1",
+        "ds_store_b32 v3, v1 offset:32",
+        "s_wait_loadcnt 0x0",
+        "ds_store_b32 v4, v2 offset:32",
+        "s_endpgm",
+    ]
+    require(len(a) == 18 and len(b) == 20, "incomplete LDS pointer pair")
+    old = re.fullmatch(r"v_and_b32_e32 v0, (0x[\da-f]{1,8}), v0", a[5])
+    new = re.fullmatch(r"s_mov_b32 s4, (0x[\da-f]{1,8})", b[8])
+    require(
+        old
+        and new
+        and a
+        == [
+            *prefix,
+            first,
+            a[5],
+            "s_wait_xcnt 0x0",
+            "s_load_b64 s[4:5], s[4:5], 0x18 nv",
+            "s_wait_kmcnt 0x0",
+            *loads,
+            "v_dual_mov_b32 v3, s4 :: v_dual_mov_b32 v4, s5",
+            *tail,
+        ]
+        and b
+        == [
+            *prefix,
+            "s_clause 0x1",
+            first,
+            "s_load_b64 s[6:7], s[4:5], 0x18 nv",
+            "s_wait_xcnt 0x0",
+            b[8],
+            "s_wait_kmcnt 0x0",
+            "v_dual_mov_b32 v3, s6 :: v_dual_bitop2_b32 v0, s4, v0 bitop3:0x40",
+            *loads,
+            "v_mov_b32_e32 v4, s7",
+            *tail,
+        ],
+        "changed LDS pointer or data routing",
+    )
+    return (
+        a,
+        b,
+        "scaled global index",
+        (32, f"{old[1]} &&& v0", f"truthTable {new[1]} v0 0 0x40"),
+    )
+
+
 def lds_addresses(lines):
     # Compare a multiset of read addresses relative to one shared live-in.
     # Loads overwrite the destination pair even if it held a base register.
@@ -4549,6 +4614,11 @@ def word_proof(width, lhs, rhs, mir=False):
     if "clampF " in lhs:
         return """  rw [BitVec.and_one_eq_setWidth_ofBool_getLsbD]
   cases v2.getLsbD 0 <;> rfl"""
+    if rhs.startswith("truthTable ") and rhs.endswith(" v0 0 0x40"):
+        return """  ext i hi
+  have mask : (4294967295#32)[i] = true := BitVec.getElem_allOnes i hi
+  simp [truthTable, truthTableWords, tableWords, mask]
+  all_goals grind"""
     if "truthTable " in rhs and " 0x36)" in rhs:
         return "  simp only [table36, table6c, BitVec.or_comm]"
     if width == 16 and "truthTable " in lhs:
@@ -5783,6 +5853,16 @@ def cases(before, after, output=None):
                 if "-debug-only=legalizedag " in runs[line][0]:
                     kind = "dag_mulhi"
                     result = dag_mulhi(ir, body, new)
+                elif (
+                    kind == "changed"
+                    and ir[0].startswith("define amdgpu_kernel ")
+                    and re.search(r"-mtriple=amdgpu12\.50s?--amdpal ", runs[line][0])
+                    and "ds_store_b32 v3, v1 offset:32" in b
+                ):
+                    kind = "lds_pointer"
+                    contiguous_checks(old[fn], base, fn)
+                    contiguous_checks(body, new, fn)
+                    result = lds_pointer_pair(a, b)
                 elif (
                     kind == "changed"
                     and ir[0].startswith(("define amdgpu_kernel ", "define amdgpu_ps "))
@@ -8041,6 +8121,10 @@ def render_comment(template, base, head, totals, revision):
         "mqsad": (
             "MQSAD operand copies",
             "We compared load addresses, inline asm register uses, MQSAD inputs and store operands for an active lane. This assumes shared load and MQSAD results and excludes timing and IR constraints.",
+        ),
+        "lds_pointer": (
+            "global indices and LDS pointer pairs",
+            "We checked the masked index and both load-to-store paths assuming shared memory inputs and zero as the third BITOP2 input. This excludes hardware timing and IR pointer semantics.",
         ),
         "arithmetic_flow": (
             "kernel arithmetic operands",

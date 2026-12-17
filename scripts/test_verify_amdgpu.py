@@ -362,6 +362,70 @@ ret <4 x bfloat> %r
                 {f"case{i}": "PROVED" for i in range(len(good))},
             )
 
+    def test_lds_pointer_pair(self):
+        prefix = [
+            "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1",
+            "s_mov_b64 s[64:65], 0",
+            "v_nop",
+            "global_prefetch_b8 v0, s[64:65] scope:SCOPE_SE",
+        ]
+        loads = [
+            "s_clause 0x1",
+            "global_load_b32 v1, v0, s[0:1] scale_offset",
+            "global_load_b32 v2, v0, s[2:3] scale_offset",
+        ]
+        tail = [
+            "s_wait_loadcnt 0x1",
+            "ds_store_b32 v3, v1 offset:32",
+            "s_wait_loadcnt 0x0",
+            "ds_store_b32 v4, v2 offset:32",
+            "s_endpgm",
+        ]
+        first = "s_load_b128 s[0:3], s[4:5], 0x8 nv"
+        old = (
+            prefix
+            + [
+                first,
+                "v_and_b32_e32 v0, 0x3ff, v0",
+                "s_wait_xcnt 0x0",
+                "s_load_b64 s[4:5], s[4:5], 0x18 nv",
+                "s_wait_kmcnt 0x0",
+            ]
+            + loads
+            + ["v_dual_mov_b32 v3, s4 :: v_dual_mov_b32 v4, s5"]
+            + tail
+        )
+        new = (
+            prefix
+            + [
+                "s_clause 0x1",
+                first,
+                "s_load_b64 s[6:7], s[4:5], 0x18 nv",
+                "s_wait_xcnt 0x0",
+                "s_mov_b32 s4, 0x3ff",
+                "s_wait_kmcnt 0x0",
+                "v_dual_mov_b32 v3, s6 :: v_dual_bitop2_b32 v0, s4, v0 bitop3:0x40",
+            ]
+            + loads
+            + ["v_mov_b32_e32 v4, s7"]
+            + tail
+        )
+
+        def pair(lines):
+            return verifier.lds_pointer_pair(old, lines)[-1]
+
+        for bad in [
+            new[:7] + new[8:],
+            [x.replace("v4, s7", "v4, s6") for x in new],
+            [x.replace("v3, v1", "v3, v2") for x in new],
+            [x.replace("s[2:3] scale_offset", "s[0:1] scale_offset") for x in new],
+        ]:
+            with self.assertRaises(ValueError):
+                pair(bad)
+        self.check_proofs(
+            [pair(new)], [pair([x.replace("0x3ff", "0x1ff") for x in new])]
+        )
+
     def test_bitop_and_lds(self):
         bitop = ["v_bitop3_b16 v0, v0, v2, v1 bitop3:0x96"]
         xor = ["v_xor3_b32 v0, v0, v1, v2"]
