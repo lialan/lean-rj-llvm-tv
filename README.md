@@ -423,7 +423,9 @@ The `kind` column identifies the property proved. Each check has a limited scope
 * `sgpr_rename` checks the scalar words read by matched GFX13 permlane kernels
   and GFX1250 kernels with constant vector loads (up to 512 bits per load)
   or sums of absolute differences. The latter include explicit carry masks
-  from vector subtraction. Implicit SCC dependencies rely on the same
+  from vector subtraction. For GFX1250 pixel shaders with indexed scalar
+  loads, the check follows base and index words through the final VGPR moves
+  before the epilog. Implicit SCC dependencies rely on the same
   instructions executing in the same order.
   Each address is read before updating the load destination, even when they
   overlap. For `s_bfe_i64` with field `0x10000`, a Lean lemma shows that

@@ -1617,6 +1617,54 @@ define amdgpu_kernel void @f(ptr addrspace(4) %in) {{
         with self.assertRaisesRegex(ValueError, "scalar dataflow"):
             verifier.scalar_trace([extract.replace("0x10000", "0x10020"), "s_endpgm"])
 
+    def test_indexed_shader_load(self):
+        def shader(dst, use, index=2):
+            return f"""; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
+define amdgpu_ps float @f(ptr addrspace(4) inreg %p) {{
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0: ; %entry
+; CHECK-NEXT: s_load_b32 s2, s[0:1], 0x0 nv
+; CHECK-NEXT: s_wait_kmcnt 0x0
+; CHECK-NEXT: s_load_b32 s{dst}, s[0:1], s{index} offset:0x40 scale_offset nv
+; CHECK-NEXT: s_wait_kmcnt 0x0
+; CHECK-NEXT: v_mov_b32_e32 v0, s{use}
+; CHECK-NEXT: ; return to shader part epilog
+entry:
+  %idx = load i32, ptr addrspace(4) %p
+  %ptr = getelementptr float, ptr addrspace(4) %p, i32 %idx
+  %val = load float, ptr addrspace(4) %ptr
+  ret float %val
+}}"""
+
+        def compare(after):
+            (row,) = verifier.cases(shader(0, 0), after)
+            self.assertEqual(row[2], "sgpr_rename")
+            return row[3]
+
+        good = shader(2, 2)
+        self.assertIsNone(compare(good.replace(" scale_offset", "")))
+        self.assertIsNone(compare(good.replace("0x40", "0x44")))
+        self.assertIsNone(
+            compare(good.replace("CHECK-NEXT: ; return", "CHECK: ; return"))
+        )
+
+        def wide(lo, hi):
+            return [
+                f"s_add_co_u32 s{lo}, s0, s2",
+                f"s_add_co_ci_u32 s{lo + 1}, s1, s{hi}",
+                f"s_load_b128 s[4:7], s[{lo}:{lo + 1}], 0x0 nv",
+                "s_wait_kmcnt 0x0",
+                "v_dual_mov_b32 v2, s6 :: v_dual_mov_b32 v3, s7",
+            ]
+
+        def address(hi):
+            return verifier.scalar_rename(wide(0, 3), wide(2, hi), shader=True)[-1]
+
+        self.check_proofs(
+            [compare(good)[-1], address(3)],
+            [compare(shader(2, 0))[-1], compare(shader(2, 2, 3))[-1], address(2)],
+        )
+
     def test_sgpr_rename(self):
         def kernel(dst, lo, hi, addr="s[4:5]", store="s[0:1]"):
             ops = [

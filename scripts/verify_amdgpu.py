@@ -2703,12 +2703,14 @@ def cfs_dataflow(ir, a, b):
     return kernel_dataflow(a, b)
 
 
-def scalar_trace(ops):
+def scalar_trace(ops, *, shader=False):
     # Keep vector destinations, operands and instruction order fixed. Record
     # each scalar read before installing the new words of a load or lane read.
     shape, steps = [], []
-    require(ops[-1:] == ["s_endpgm"], "missing kernel exit")
-    for i, line in enumerate(ops[:-1]):
+    if not shader:
+        require(ops[-1:] == ["s_endpgm"], "missing kernel exit")
+        ops = ops[:-1]
+    for i, line in enumerate(ops):
         op = line.split()[0]
         load = re.fullmatch(r"s_load_(?:b(32|64|96|128|256|512)|u8|u16)", op)
         require("<" not in line, "invalid scalar operand")
@@ -2725,6 +2727,14 @@ def scalar_trace(ops):
         if load:
             count = int(load[1] or 32) // 32
             pattern = rf"{op} s<{count}>, s<2>, 0x[0-9a-f]+ nv"
+            if shader and op in ("s_load_b32", "s_load_u16", "s_load_u8"):
+                pattern += rf"|{op} s<1>, s<2>, s<1> offset:0x[0-9a-f]+(?: scale_offset)? nv"
+        elif shader and op in ("s_add_co_u32", "s_add_co_ci_u32"):
+            count = 1
+            pattern = rf"{op} s<1>, s<1>, s<1>"
+        elif shader and op in ("s_add_nc_u64", "s_lshl_b64"):
+            count = 2
+            pattern = r"s_add_nc_u64 s<2>, s<2>, s<2>|s_lshl_b64 s<2>, s<2>, 4"
         elif op in (
             "s_min_u32",
             "s_max_u32",
@@ -2790,9 +2800,9 @@ def scalar_trace(ops):
     return shape, tuple(steps)
 
 
-def scalar_rename(a, b):
-    left, src = scalar_trace(a)
-    right, dst = scalar_trace(b)
+def scalar_rename(a, b, *, shader=False):
+    left, src = scalar_trace(a, shader=shader)
+    right, dst = scalar_trace(b, shader=shader)
     require(left == right and src != dst, "not a scalar rename")
     return a, b, "scalar operand words", ("trace", src, dst)
 
@@ -5341,6 +5351,19 @@ def cases(before, after, output=None):
                     result = image_rename(a, b)
                 elif (
                     kind == "changed"
+                    and "-mtriple=amdgpu12.50 " in runs[line][0]
+                    and ir[0].startswith("define amdgpu_ps ")
+                    and " = getelementptr " in body
+                    and any(x.startswith("s_load_") for x in b)
+                ):
+                    kind = "sgpr_rename"
+                    for block, prefixes in ((old[fn], base), (body, new)):
+                        contiguous_checks(
+                            block, prefixes, fn, "; return to shader part epilog"
+                        )
+                    result = scalar_rename(a, b, shader=True)
+                elif (
+                    kind == "changed"
                     and ir[0].startswith("define amdgpu_kernel ")
                     # A deleted EXEC save belongs to the liveness check.
                     and len(a) == len(b)
@@ -7329,7 +7352,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "sgpr_rename": (
             "scalar register renames",
-            "We compared scalar input words at every use in matched GFX1250 and GFX13 kernels assuming shared instruction results and completed loads. This excludes scheduling and memory timing.",
+            "We compared scalar input words at every use in matched GFX1250 and GFX13 code assuming shared instruction results and completed loads. This excludes scheduling and memory timing.",
         ),
         "mir_xcnt": (
             "GFX1250 scalar address waits",
