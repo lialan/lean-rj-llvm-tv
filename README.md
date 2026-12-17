@@ -712,6 +712,11 @@ The `kind` column identifies the property proved. Each check has a limited scope
 * `low16` checks the low 16 bits of a BITOP3 replacement. `lds` compares multisets
   of read addresses relative to a shared base. This excludes the order, values and
   uses of the reads.
+* `fdot2` proves that the GFX950 and GFX11 exact FP16 DOT2 models never
+  produce a signaling FP32 NaN, for arbitrary factors and accumulator. It checks
+  the contracted input shape and the accumulator and consumer registers in the
+  canonicalize and minnum cases. It does not prove contraction legality, minnum
+  semantics, exceptions or hardware behavior. GFX906 remains unknown.
 * `clamp` checks selection and reuse assuming the same clamp and addition on both
   sides, including their behavior on NaNs, signed zeros and denormals.
 * `fp8_inf` checks both infinity selections in GFX1250 software FP8 and

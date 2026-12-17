@@ -965,6 +965,62 @@ define amdgpu_ps float @f(i32 %a, i32 %b) {
         )[1]
         self.check_proofs([low[-1], folded[-1], offset(256)], [offset(255)])
 
+    def test_fdot2(self):
+        source = """; RUN: llc -mtriple=amdgpu9.50 -denormal-fp-math=ieee < %s | FileCheck %s
+define float @f(<2 x half> %a, <2 x half> %b, float %acc, float %y) {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)
+; CHECK-NEXT: v_dot2c_f32_f16_e32 v2, v0, v1
+; CHECK-NEXT: v_max_f32_e32 v0, v3, v3
+; CHECK-NEXT: s_nop 1
+; CHECK-NEXT: v_min_f32_e32 v0, v2, v0
+; CHECK-NEXT: s_setpc_b64 s[30:31]
+  %a0 = extractelement <2 x half> %a, i64 0
+  %a1 = extractelement <2 x half> %a, i64 1
+  %b0 = extractelement <2 x half> %b, i64 0
+  %b1 = extractelement <2 x half> %b, i64 1
+  %ea0 = fpext half %a0 to float
+  %ea1 = fpext half %a1 to float
+  %eb0 = fpext half %b0 to float
+  %eb1 = fpext half %b1 to float
+  %m1 = fmul contract float %ea1, %eb1
+  %m0 = fmul contract float %ea0, %eb0
+  %s1 = fadd contract float %m1, %acc
+  %s0 = fadd contract float %m0, %s1
+  %r = call float @llvm.minnum.f32(float %s0, float %y)
+  ret float %r
+}"""
+        canonical = (
+            source.replace(", float %y", "")
+            .replace("llvm.minnum", "llvm.canonicalize")
+            .replace("%r", "%c")
+            .replace("9.50", "11.00")
+            .replace("v_dot2c_f32_f16_e32", "v_dot2acc_f32_f16")
+            .replace("; CHECK-NEXT: v_max_f32_e32 v0, v3, v3\n", "")
+            .replace("s_nop 1", "s_delay_alu instid0(VALU_DEP_1)")
+            .replace("v_min_f32_e32 v0, v2, v0", "v_mov_b32_e32 v0, v2")
+        )
+        asm = checked_assembly(source, "amdgpu9.50-unknown-unknown-unknown-gfx950")
+
+        def extract(text, actual=None):
+            output = (lambda line: ("", actual)) if actual else None
+            (row,) = verifier.cases("", text, output)
+            return row[3]
+
+        for bad in (
+            source.replace("9.50", "9.06"),
+            source.replace("ieee", "positive-zero"),
+            source.replace("%ea1, %eb1", "%ea0, %eb1"),
+            source.replace("v2, v0, v1", "v3, v0, v1"),
+            source.replace("; CHECK-NEXT: v_max_f32_e32 v0, v3, v3\n", ""),
+            canonical.replace("v0, v2", "v0, v1"),
+        ):
+            self.assertIsNone(extract(bad))
+        self.assertIsNone(extract(source, asm.replace("gfx950", "gfx906")))
+        self.assertIsNone(extract(source, asm.replace("v3, v3", "v2, v2")))
+        self.check_proofs([extract(source, asm)[-1], extract(canonical)[-1]], [])
+
     def test_clamp_select(self):
         ir = """define float @f(float %x, float %y, i1 %c) {
 %a = call float @llvm.amdgcn.fmed3.f32(float %x, float 0.0, float 1.0)

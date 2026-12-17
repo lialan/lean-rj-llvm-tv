@@ -21,6 +21,7 @@ IMPORTS = """import RjIsa.Machine.Dependencies
 import RjIsa.Machine.Mode
 import RjIsa.Machine.Routing
 import RjIsa.Encoding
+import RjArith.Amdgpu.Dot.Fp
 import RjArith.Core.Dpp
 import RjArith.Int.Carry
 import RjArith.Int.Mul
@@ -1219,6 +1220,58 @@ def clean_return(ops):
         "missing return",
     )
     return [x for x in ops[:-1] if not x.startswith(("s_wait", "s_nop "))]
+
+
+def fdot2(ir, fn, cmd, ops):
+    target = re.fullmatch(
+        r"; RUN: llc -mtriple=amdgpu(9\.06|9\.50|11\.00) -denormal-fp-math=ieee < %s",
+        cmd.strip(),
+    )
+    require(target, "unsupported DOT2 configuration")
+    arch = target[1]
+    require(arch != "9.06", "no exact GFX906 DOT2 model")
+    minimum = any("@llvm.minnum.f32" in x for x in ir)
+    extra = ", float %y" if minimum else ""
+    use = (
+        "%r = call float @llvm.minnum.f32(float %s0, float %y)\nret float %r"
+        if minimum
+        else "%c = call float @llvm.canonicalize.f32(float %s0)\nret float %c"
+    )
+    require(
+        ir == f"""define float @{fn}(<2 x half> %a, <2 x half> %b, float %acc{extra}) {{
+%a0 = extractelement <2 x half> %a, i64 0
+%a1 = extractelement <2 x half> %a, i64 1
+%b0 = extractelement <2 x half> %b, i64 0
+%b1 = extractelement <2 x half> %b, i64 1
+%ea0 = fpext half %a0 to float
+%ea1 = fpext half %a1 to float
+%eb0 = fpext half %b0 to float
+%eb1 = fpext half %b1 to float
+%m1 = fmul contract float %ea1, %eb1
+%m0 = fmul contract float %ea0, %eb0
+%s1 = fadd contract float %m1, %acc
+%s0 = fadd contract float %m0, %s1
+{use}
+}}""".splitlines(),
+        "unexpected contracted DOT2 inputs or use",
+    )
+    dot, delay = (
+        ("v_dot2c_f32_f16_e32", "s_nop 1" if minimum else "s_nop 2")
+        if arch == "9.50"
+        else ("v_dot2acc_f32_f16", "s_delay_alu instid0(VALU_DEP_1)")
+    )
+    require(
+        ops == [
+            "s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)",
+            f"{dot} v2, v0, v1",
+            *(["v_max_f32_e32 v0, v3, v3"] if minimum else []),
+            delay,
+            "v_min_f32_e32 v0, v2, v0" if minimum else "v_mov_b32_e32 v0, v2",
+            "s_setpc_b64 s[30:31]",
+        ],
+        "unexpected DOT2 accumulator or consumer",
+    )
+    return arch
 
 
 def clamp_select(ir, lines):
@@ -5539,7 +5592,96 @@ WAIT_CHECKS = {
 }
 
 
+# A binary32 value is non-signaling if its magnitude is at most infinity
+# or the quiet bit is set. Bound the final encoding without expanding the
+# dot product alignment and rounding computations.
+DOT_LEMMAS = """
+open RjArith.Amdgpu.Dot
+
+private abbrev dotNonSignaling (x : BitVec 32) : Prop :=
+  x &&& 0x7fffffff ≤ 0x7f800000 ∨ x &&& 0x400000 ≠ 0
+
+private theorem dotWordIf {c : Prop} [Decidable c] {a b : BitVec 32}
+    (ha : dotNonSignaling a) (hb : dotNonSignaling b) :
+    dotNonSignaling (if c then a else b) := by split <;> assumption
+
+private theorem dotBitsIf {c : Prop} [Decidable c] {a b : Nat}
+    (ha : dotNonSignaling (.ofNat 32 a)) (hb : dotNonSignaling (.ofNat 32 b)) :
+    dotNonSignaling (.ofNat 32 (if c then a else b)) := by split <;> assumption
+
+private theorem dotBound (bits : Nat) (neg : Prop) [Decidable neg] :
+    dotNonSignaling (.ofNat 32 (min bits 0x7f800000 ||| (if neg then 0x80000000 else 0))) := by
+  have h : BitVec.ofNat 32 (min bits 0x7f800000) ≤ 0x7f800000 := by
+    rw [BitVec.le_def, BitVec.toNat_ofNat]
+    exact Nat.le_trans (Nat.mod_le _ _) (Nat.min_le_right _ _)
+  rw [BitVec.ofNat_or]
+  generalize BitVec.ofNat 32 (min bits 0x7f800000) = x at *
+  left
+  rw [BitVec.and_or_distrib_right]
+  have hz : BitVec.ofNat 32 (if neg then 0x80000000 else 0) &&& 0x7fffffff = 0#32 := by split <;> rfl
+  rw [hz, BitVec.or_zero, BitVec.le_def, BitVec.toNat_and]
+  exact Nat.le_trans Nat.and_le_left (BitVec.le_def.mp h)
+
+private theorem dotQuiet (acc : Nat) : dotNonSignaling (.ofNat 32 (acc ||| quietNanBit)) := by
+  right
+  rw [BitVec.ofNat_or, BitVec.and_or_distrib_right]
+  intro h
+  have := congrArg (fun x : BitVec 32 => x.getLsbD 22) h
+  simp [quietNanBit] at this
+
+private theorem dotFields (e : Int) (sig : Nat) (neg : Prop) [Decidable neg] :
+    let s : Nat := if neg then 0x80000000 else 0
+    dotNonSignaling (.ofNat 32 (if e < -126 then 0 else if e > 127 then s ||| 0x7f800000
+      else s ||| (e + 127).toNat <<< 23 ||| (sig &&& 0x7fffff))) := by
+  dsimp only
+  split
+  · decide +kernel
+  split
+  · split <;> decide +kernel
+  rw [Nat.or_assoc, Nat.or_comm]
+  have h : (e + 127).toNat <<< 23 ||| (sig &&& 0x7fffff) ≤ 0x7f800000 := by
+    apply Nat.le_trans Nat.or_le_add
+    rw [Nat.shiftLeft_eq]
+    have : sig &&& 0x7fffff ≤ 0x7fffff := Nat.and_le_right
+    omega
+  have hs := dotBound ((e + 127).toNat <<< 23 ||| (sig &&& 0x7fffff)) neg
+  rw [Nat.min_eq_left h] at hs
+  exact hs
+
+private theorem dotPack (units grid : Int) (neg : Bool) :
+    dotNonSignaling (.ofNat 32 (gfx11Pack units grid neg)) := by
+  unfold gfx11Pack
+  apply dotBitsIf (by decide +kernel)
+  apply dotFields
+"""
+
+
 def theorem(name, pair):
+    if pair[0] == "fdot2":
+        if pair[1] == "9.50":
+            return f"""
+theorem {name} (a b c d : BitVec 16) (acc : BitVec 32) :
+    dotNonSignaling (gfx950Exact a b c d acc) := by
+  unfold gfx950Exact
+  repeat' first | apply dotWordIf | apply dotBitsIf | apply dotBound | decide +kernel
+#print axioms {name}
+"""
+        return f"""
+theorem {name} (a b c d acc : Nat) :
+    dotNonSignaling (.ofNat 32 (gfx11Dot2Bits false false a b c d acc)) := by
+  simp only [gfx11Dot2Bits, Bool.false_eq_true, ite_false]
+  refine dotBitsIf (by decide +kernel) ?_
+  refine dotBitsIf (by decide +kernel) ?_
+  refine dotBitsIf (by decide +kernel) ?_
+  refine dotBitsIf (dotQuiet _) ?_
+  refine dotBitsIf ?_ ?_
+  · apply dotBitsIf (by decide +kernel)
+    apply dotBitsIf <;> decide +kernel
+  · apply dotBitsIf (by decide +kernel)
+    apply dotPack
+#print axioms {name}
+"""
+
     capture = intro = ""
     while pair[0] in WAIT_CHECKS:
         kind, pair, paths = pair
@@ -6349,9 +6491,13 @@ def verify(out, proofs):
     source = out / "Check.lean"
     goals = {name: pair for pair, name in proofs.items()}
 
+    prelude = IMPORTS + LEMMAS
+    if any(pair[0] == "fdot2" for pair in goals.values()):
+        prelude += DOT_LEMMAS
+
     def write_batch():
         source.write_text(
-            IMPORTS + LEMMAS + "".join(theorem(n, p) for n, p in goals.items())
+            prelude + "".join(theorem(n, p) for n, p in goals.items())
         )
 
     write_batch()
@@ -6385,7 +6531,7 @@ def verify(out, proofs):
         passed = {}
         for name, pair in goals.items():
             single = out / f"{name}.lean"
-            single.write_text(IMPORTS + LEMMAS + theorem(name, pair))
+            single.write_text(prelude + theorem(name, pair))
             passed.update(check(model, single, out / f"{name}.log") or {})
     for name, pair in goals.items():
         if (
@@ -8608,6 +8754,20 @@ def cases(before, after, output=None):
                             _, _, packed, _ = result[-1]
                             pair = (kind, 16 if half else 32, packed[0])
                             result = ir, b, "BF8 model signaling NaN witness", pair
+                elif kind == "added" and any(
+                    x.startswith(("v_dot2c_f32_f16", "v_dot2acc_f32_f16", "v_dot2_f32_f16"))
+                    for x in b
+                ):
+                    kind = "fdot2"
+                    ops = contiguous_checks(body, new, fn, "s_setpc_b64 s[30:31]")
+                    arch = fdot2(ir, fn, runs[line][0], ops)
+                    if output:
+                        target = f"amdgpu{arch}-unknown-unknown-unknown-gfx{arch.replace('.', '')}"
+                        require(
+                            function_output(output(line)[-1], fn, target, full=True) == ops,
+                            "emitted DOT2 disagrees with checks",
+                        )
+                    result = ir, ops, "DOT2 result is never a signaling NaN", (kind, arch)
                 elif (
                     kind == "added"
                     and " = select i1 " in body
@@ -11859,6 +12019,10 @@ def render_comment(template, base, head, totals, revision):
         "fp8": (
             "FP8 and BF8 packs",
             "We checked the GFX13 mode bracket and packed result bytes using OCP round-to-nearest-even with saturation controlled by MODE bit 23. We assume the bit starts clear and hardware implements this conversion.",
+        ),
+        "fdot2": (
+            "DOT2 result classes",
+            "We proved the exact GFX950 and GFX11 FP16 DOT2 models never return a signaling NaN. This excludes contraction, minnum semantics, exceptions and hardware behavior.",
         ),
         "clamp": (
             "clamp selects",
