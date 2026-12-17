@@ -1391,7 +1391,7 @@ def bf8_constant(ir, b):
 FP8_MODE = "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 23, 1), "
 
 
-def fp8_call(ir, b, *, gfx13=False):
+def fp8_call(ir, b, *, gfx13=False, check_zero=False):
     # Follow the zero-extended byte up to the call. Check the GOT load and
     # its wait separately from arithmetic on the original v0.
     m = re.fullmatch(
@@ -1452,7 +1452,7 @@ def fp8_call(ir, b, *, gfx13=False):
         and all(op.startswith("v_") and not re.search(r"\bs[01]\b", op) for op in ops[i + 3:-2]),
         "unsupported FP8 callee",
     )
-    code, nan = fp8_selection(ops[:i] + ops[i + 3:-2], ["v0"], False)
+    code, nan = fp8_selection(ops[:i] + ops[i + 3:-2], ["v0"], False, check_zero=check_zero)
     return ir, b, "FP8 +/-Inf call argument", ("infinity", 32, "fp8", code, nan, 0x7E)
 
 
@@ -1474,7 +1474,7 @@ def check_fp8_multiply_ir(ir):
     )
 
 
-def fp8_multiply(ir, b):
+def fp8_multiply(ir, b, *, check_zero=False):
     # The software check treats the product as a fresh input.
     check_fp8_multiply_ir(ir)
     ops = clean_return(b)
@@ -1491,14 +1491,14 @@ def fp8_multiply(ir, b):
         and not any(re.search(r"\bv0\b", x) for x in ops[i + 4:]),
         "changed FP8 multiply inputs or live low byte",
     )
-    first = fp8_selection(ops[:i], ["v0", "v1"], False)
-    last = fp8_selection(ops[i + 4:], ["v1"], False)
+    first = fp8_selection(ops[:i], ["v0", "v1"], False, check_zero=check_zero)
+    last = fp8_selection(ops[i + 4:], ["v1"], False, check_zero=check_zero)
     require(first == last, "different FP8 selections around multiply")
     return ir, b, "FP8 +/-Inf at each conversion", ("infinity", 32, "fp8", *first, 0x7E)
 
 
-def fp8_infinity(ir, b):
-    # Trace only the two infinity paths. An opaque result kills the old
+def fp8_infinity(ir, b, *, check_zero=False):
+    # Trace special values only. An opaque result kills the old
     # destination. It can feed the unselected arm of the class test.
     # The selected bytes are independent of exception behavior. Keep the
     # strict attribute on the reported IR and out of hardware pack checks.
@@ -1507,7 +1507,7 @@ def fp8_infinity(ir, b):
     require(n == 1 or n == (2 if half else 4), "unsupported infinity lanes")
     width = 16 if half else 32
     inputs = ["v0.l", "v0.h"][:n] if half else [f"v{i}" for i in range(n)]
-    code, nan = fp8_selection(clean_return(b), inputs, half)
+    code, nan = fp8_selection(clean_return(b), inputs, half, check_zero=check_zero)
     limit = 0x7B if fmt == "bf8" else 0x7E
     return ir, b, f"{fmt} +/-Inf only", ("infinity", width, fmt, code, nan, limit)
 
@@ -1525,7 +1525,7 @@ def fp8_nan_cases(result):
         yield ir, b, f"{fmt} {category} NaN", pair
 
 
-def fp8_selection(ops, inputs, half):
+def fp8_selection(ops, inputs, half, *, check_zero):
     n = len(inputs)
     width = 16 if half else 32
     regs = {reg: ("input", i) for i, reg in enumerate(inputs)}
@@ -1631,6 +1631,10 @@ def fp8_selection(ops, inputs, half):
             x = regs.get(reg)
             if x and x[0] == "sign" and re.fullmatch("0x[0-7][0-9a-f]", code):
                 value = ("candidate", x[1], int(code, 16))
+        elif op in (f"v_cmp_eq_f{width}_e32", f"v_cmp_eq_f{width}_e64") and len(src) == 2:
+            x = regs.get(src[1])
+            if src[0] == "0" and x and x[0] == "input":
+                value = ("zero", x[1])
         elif op == f"v_cmp_class_f{width}_e64" and len(src) == 2:
             x = regs.get(src[0])
             if x and x[0] == "input" and src[1] == "0x204":
@@ -1650,8 +1654,12 @@ def fp8_selection(ops, inputs, half):
             and len(src) == 3
         ):
             x, pred = regs.get(src[1]), regs.get(src[2])
+            if x and x[0] == "sign" and pred == ("zero", x[1]):
+                value = ("signed_zero", x[1])
             if x and x[0] == "candidate" and pred == ("inf", x[1]):
-                value = ("selected", x[1], x[2])
+                # Only the zero proof depends on the false arm of the infinity test.
+                if not check_zero or regs.get(src[0]) == ("signed_zero", x[1]):
+                    value = ("selected", x[1], x[2])
             if (
                 x
                 and x[0] == "selected"
@@ -1689,7 +1697,10 @@ def fp8_selection(ops, inputs, half):
     if n == 4:
         require(lo and lo[0] == "first", "missing first pair")
         lo = lo[1]
-    require(lo and lo[:2] == ("result", 0), "unresolved infinity selection")
+    require(
+        lo and lo[:2] == ("result", 0),
+        "unresolved signed zero selection" if check_zero else "unresolved infinity selection",
+    )
     if n == 2 and not half:
         require(
             regs.get("v1") == ("shifted", ("result", 1, *lo[2:])),
@@ -1699,7 +1710,7 @@ def fp8_selection(ops, inputs, half):
         hi = regs.get("v0.h")
         require(
             hi == ("result", 1, *lo[2:]) and regs.get("v1.l") == ("shifted", hi),
-            "unresolved second infinity selection",
+            "unresolved second FP8 selection",
         )
     if n == 4:
         one, two, three = [("result", i, *lo[2:]) for i in range(1, 4)]
@@ -1710,7 +1721,7 @@ def fp8_selection(ops, inputs, half):
             and regs["v1"] == ("middle", middle)
             and regs["v2"] == upper
             and regs["v3"] == ("last", ("upper", upper)),
-            "unresolved four-lane infinity selections",
+            "unresolved four-lane FP8 selections",
         )
     return lo[2:]
 
@@ -5443,6 +5454,26 @@ theorem {name} :
     {actual} = [0, 1] ∧ ({requested} : List (BitVec 1)) ≠ {actual} := by decide +kernel
 #print axioms {name}
 """
+    if pair[0] == "fp8_zero":
+        _, width, fmt, code, nan = pair
+        bf8 = str(fmt == "bf8").lower()
+        neg = hex(1 << (width - 1))
+        return f"""
+private def {name}Select (x other : BitVec {width}) : BitVec 8 :=
+  let sign := (x >>> {width-8}) &&& 0x80
+  let finite := if Format.f{width}.isZero x then sign else other
+  let selected := if Format.f{width}.isInf x then sign ||| {hex(code)} else finite
+  (if Format.f{width}.isNaN x then {hex(nan)} else selected).setWidth 8
+
+theorem {name} (other : BitVec {width}) :
+    {name}Select 0 other = convert8 {bf8} true 0 ∧
+    {name}Select {neg} other = convert8 {bf8} true 0x80000000 := by
+  have pos : {name}Select 0 other = 0 := rfl
+  have neg : {name}Select {neg} other = 0x80 := rfl
+  rw [pos, neg]
+  decide +kernel
+#print axioms {name}
+"""
     if pair[0] == "fp8_nan":
         _, width, fmt, nan, category, matches = pair
         target = "bf8E5M2" if fmt == "bf8" else "fp8E4M3"
@@ -7633,15 +7664,18 @@ def cases(before, after, output=None):
                         ops = function_output(output(line)[-1], fn, None)
                         b = [x for x in ops if not x.startswith("s_delay_alu ")]
                     if ir[0].startswith("define void "):
-                        result = fp8_call(ir, b)
+                        extract = fp8_call
                     elif any(" = fmul " in x for x in ir):
-                        result = fp8_multiply(ir, b)
+                        extract = fp8_multiply
                     else:
-                        result = fp8_infinity(ir, b)
+                        extract = fp8_infinity
+                    result = extract(ir, b)
                     yield fn, line, kind, result, ""
                     for nan in fp8_nan_cases(result):
                         yield fn, line, "fp8_nan", nan, ""
-                    continue
+                    kind = "fp8_zero"
+                    _, width, fmt, code, nan, _ = extract(ir, b, check_zero=True)[-1]
+                    result = ir, b, f"{fmt} signed zeros", (kind, width, fmt, code, nan)
                 elif "@llvm.convert.to.arbitrary.fp." in body and "Float8" in body:
                     kind = "fp8"
                     target = re.search(
@@ -10674,6 +10708,10 @@ def render_comment(template, base, head, totals, revision):
         "bf8_constant": (
             "BF8 infinity constants",
             "We checked the low return bits of scalar and packed infinity constants against OCP E5M2 conversion with the IR saturation flag.",
+        ),
+        "fp8_zero": (
+            "Software FP8 signed zeros",
+            "We checked the sign bit selected for both zero inputs through the infinity and NaN selections and result packing.",
         ),
         "fp8_nan": (
             "Software FP8 NaN selections",

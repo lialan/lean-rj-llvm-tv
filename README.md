@@ -606,10 +606,12 @@ The `kind` column identifies the property proved. Each check has a limited scope
   and, for BF8, any signaling NaN. E4M3FN has no signaling encoding.
   The checks exclude NaN sign and payload. In particular, selecting
   BF8 `0x7e` preserves the quiet class but quiets signaling inputs.
+  `fp8_zero` checks that both signed zeros retain the input sign
+  through the zero, infinity and NaN selections and result packing.
   `bf8_constant` checks
   GFX900 return bytes for positive infinity or a packed positive/negative
   pair with the IR saturation flag. These checks exclude finite rounding.
-  With `--llc-output`, all three use the emitted head instructions in place of
+  With `--llc-output`, these checks use the emitted head instructions in place of
   FileCheck expectations. The bare triples have no `.amdgcn_target`
   directive, so their targets are trusted. A proved disagreement is reported as `MISMATCH`.
 * `fp8` checks the GFX13 saturation mode bracket and packed result bytes.

@@ -870,11 +870,31 @@ ret i8 %r
         def extract(*args, **kwargs):
             return rows(*args, **kwargs)[0][3]
 
-        inf, quiet, signaling = rows(ops)
+        inf, quiet, signaling, missing_zero = rows(ops)
+        self.assertEqual(missing_zero[2:4], ("fp8_zero", None))
+        zero_ops = ops[:4] + [
+            "v_cmp_eq_f32_e32 vcc_lo, 0, v0",
+            "v_cndmask_b32_e32 v1, v1, v4, vcc_lo",
+        ] + ops[4:]
+        zero = rows(zero_ops)[-1]
+        self.assertEqual(zero[2], "fp8_zero")
+        self.check_proofs([zero[3][-1]], [])
+        for i, old, new in [
+            (4, "0, v0", "0, v1"),
+            (4, "0, v0", "1, v0"),
+            (5, "v4", "v3"),
+            (5, "vcc_lo", "s0"),
+            (7, "v1, v1", "v1, v3"),
+        ]:
+            changed = zero_ops.copy()
+            changed[i] = changed[i].replace(old, new)
+            inf_row, _, _, zero_row = rows(changed)
+            self.assertEqual(inf_row[3][-1], inf[3][-1])
+            self.assertIsNone(zero_row[3])
         self.assertEqual([r[2] for r in (inf, quiet, signaling)], ["fp8_inf", "fp8_nan", "fp8_nan"])
         self.assertEqual(quiet[3][-1], ("fp8_nan", 32, "bf8", 0x7E, "quiet", True))
         self.assertEqual(signaling[3][-1], ("fp8_nan", 32, "bf8", 0x7E, "signaling", False))
-        _, changed_quiet, changed_signaling = rows([op.replace("0x7e", "0xfd") for op in ops])
+        _, changed_quiet, changed_signaling, _ = rows([op.replace("0x7e", "0xfd") for op in ops])
         bad = extract(ops)[-1]
         fixed = extract([op.replace("0x7c", "0x7b") for op in ops])[-1]
         for target in ("12.50", "13.10"):
@@ -955,6 +975,16 @@ ret <2 x i8> %r
             "s_set_pc_i64 s[30:31]",
         ]
         self.assertEqual(verifier.fp8_infinity(ir, ops)[-1][3], 0x7C)
+        zeros = ops[:5] + [
+            "v_cmp_eq_f16_e32 vcc_lo, 0, v0.h",
+            "v_cndmask_b16 v1.l, v1.l, v5.l, vcc_lo",
+            "v_cmp_eq_f16_e32 vcc_lo, 0, v0.l",
+            "v_cndmask_b16 v1.h, v1.h, v2.l, vcc_lo",
+        ] + ops[5:]
+        verifier.fp8_infinity(ir, zeros, check_zero=True)
+        zeros[6] = zeros[6].replace("v5.l", "v2.l")
+        with self.assertRaises(ValueError):
+            verifier.fp8_infinity(ir, zeros, check_zero=True)
         for i, old, new in [
             (2, "31", "30"),
             (4, "v5.l", "v2.l"),
