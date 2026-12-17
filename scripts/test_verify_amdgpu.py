@@ -316,6 +316,14 @@ Name: .amdgpu.strtab (85)
             verifier.added(vector, ops)[-1]: "case1",
             verifier.added(scalar, kernel)[-1]: "case2",
         }
+        run = "; RUN: llc -global-isel -mtriple=amdgpu6.00-amd-amdpal -amdgpu-load-store-vectorizer=0 < %s"
+        target = '"amdgpu6.00-amd-amdpal-unknown-gfx600"'
+        expected = [kernel[0], "s_waitcnt lgkmcnt(0)", *kernel[1:]]
+        asm = f".amdgcn_target {target}\ng:\n" + "\n".join(expected)
+        asm += f"\n.Lfunc_end0:\n.amd_amdgpu_isa {target}\n"
+        self.assertEqual(verifier.added_bfe_output(asm, "g", run, True, expected), expected)
+        with self.assertRaisesRegex(ValueError, "unexpected BFE kernel"):
+            verifier.added_bfe_output(asm.replace("v1, s5", "v1, s4"), "g", run, True, expected)
         # Masking with 31 loses bit 5. Copying the low word twice
         # corrupts the upper half of the stored value.
         ops[0] = ops[0].replace(", 40", ", 8")
@@ -399,6 +407,31 @@ Name: .amdgpu.strtab (85)
         ]
         with self.assertRaisesRegex(ValueError, "width may differ at 32"):
             verifier.added(ir, ops)
+
+    def test_added_bfe_output(self):
+        text = """; RUN: llc -mtriple=amdgpu6.00 < %s | FileCheck %s
+; CHECK-LABEL: {{^}}f:
+; CHECK: v_bfe_i32 v0, v0, 8, 8
+define i32 @f(i32 %x) {
+  %r = call i32 @llvm.amdgcn.sbfe.i32(i32 %x, i32 72, i32 8)
+  ret i32 %r
+}"""
+        asm = """.amd_amdgpu_isa "amdgpu6.00-unknown-unknown-unknown-gfx600"
+f:
+  s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)
+  v_bfe_i32 v0, v0, 8, 8
+  s_setpc_b64 s[30:31]
+.Lfunc_end0:
+"""
+        (row,) = verifier.cases("", text, lambda _: [asm])
+        self.assertIsNotNone(row[3])
+        for bad in (
+            asm.replace("gfx600", "gfx802"),
+            asm.replace("8, 8", "9, 8"),
+            asm.replace("s_setpc", "v_mov_b32_e32 v0, 0\n  s_setpc"),
+            asm.replace("s[30:31]", "s[0:1]"),
+        ):
+            self.assertIsNone(next(verifier.cases("", text, lambda _: [bad]))[3])
 
     def test_bfe_width_witness(self):
         def kernel(sign, offset):

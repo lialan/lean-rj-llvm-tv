@@ -4778,6 +4778,39 @@ def kernel_field64(ir, b):
     )
 
 
+def added_bfe_output(text, fn, run, kernel, expected):
+    targets = {
+        "; RUN: llc -mtriple=amdgpu6.00 < %s": "amdgpu6.00-unknown-unknown-unknown-gfx600",
+        "; RUN: llc -mtriple=amdgpu8.02 -mattr=-flat-for-global < %s":
+            "amdgpu8.02-unknown-unknown-unknown-gfx802",
+        "; RUN: llc -global-isel -mtriple=amdgpu6.00-amd-amdpal -amdgpu-load-store-vectorizer=0 < %s":
+            "amdgpu6.00-amd-amdpal-unknown-gfx600",
+    }
+    target = targets.get(" ".join(run.split()))
+    require(target, "unsupported BFE target")
+    ops = function_output(text, fn, target)
+    if kernel:
+        require(
+            ops == expected
+            and ops[-1:] == ["s_endpgm"]
+            and [x for x in ops if x.startswith(("s_setpc", "s_waitcnt"))]
+            == ["s_waitcnt lgkmcnt(0)"],
+            "unexpected BFE kernel",
+        )
+    else:
+        # Handwritten checks can omit the entry wait and return.
+        require(
+            ops == [
+                "s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)",
+                *arithmetic(expected),
+                "s_setpc_b64 s[30:31]",
+            ]
+            and expected in (ops, ops[1:-1]),
+            "unexpected BFE function",
+        )
+    return ops
+
+
 def bfe_width_witness(ir, a, b):
     # InstCombine folds width 32 to zero. Scalar BFE retains bit 5 of
     # the width. Check both revisions at the same single-bit input.
@@ -7790,6 +7823,13 @@ def cases(before, after, output=None):
                         )
                     result = bfe_width_witness(ir, a, b)
                 elif kind != "changed":
+                    if output and kind == "added" and re.search(
+                        r"call i(?:32|64) @llvm\.amdgcn\.[su]bfe\.", body
+                    ):
+                        b = added_bfe_output(
+                            output(line)[-1], fn, runs[line][0],
+                            ir[0].startswith("define amdgpu_kernel "), b,
+                        )
                     result = added(body, b)
                 elif re.search(r"^define (?:amdgpu_ps )?i65 ", body, re.M):
                     result = wide_change(a, b)

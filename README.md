@@ -535,6 +535,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
 * `lds_output` requires GFX950 assembly from both revisions and compares
   ordered LDS read addresses computed from a shared input `v0`. It excludes
   read values, timing and memory validity.
+* For added i32 and i64 BFE tests, `--llc-output` checks the full head
+  assembly on GFX600 AMD PAL and bare GFX600 and GFX802 targets. A partial
+  function check may omit the standard entry wait and return. Both must
+  still appear in the output. The proof covers result words only.
 * `bfe_width` checks a width-32 witness against both GFX6 FileCheck sequences.
   With `--llc-output`, both revisions must match the full kernel instructions
   and declare GFX600 in both AMD PAL target directives.
