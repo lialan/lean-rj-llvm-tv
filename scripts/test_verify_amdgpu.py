@@ -1086,7 +1086,17 @@ ret <2 x i8> %r
         ]:
             with self.assertRaises(ValueError):
                 verifier.saturated_pack(ir, ops[:i] + [bad] + ops[i + 1 :])
-        self.check_proofs([verifier.saturated_pack(ir, ops)[-1]], [])
+        fp = verifier.saturated_pack(ir, ops)[-1]
+        bf = verifier.saturated_pack(
+            [x.replace("Float8E4M3FN", "Float8E5M2") for x in ir],
+            [x.replace("_fp8_", "_bf8_") for x in ops],
+        )[-1]
+        self.assertIn("Half.f16ToF32", fp[1][0])
+        self.assertIn("convert8 true", bf[1][0])
+        self.check_proofs(
+            [fp, bf],
+            [(32, fp[1], fp[2][::-1], "fp8"), (32, fp[1], bf[2], "fp8")],
+        )
 
     def test_mode_fields(self):
         mode = "s_setreg_imm32_b32 hwreg(HW_REG_MODE, "

@@ -25,6 +25,7 @@ import RjArith.Int.Carry
 import RjArith.Int.Mul
 import RjArith.Int.Mad64
 import RjArith.Int.MinMax
+import RjArith.Float.Half
 import RjArith.Float.Narrow
 import RjArith.Float.Round
 import RjArith.Scalar.Integer
@@ -43,6 +44,13 @@ set_option maxHeartbeats 2000000
 # Keep the verifier usable directly from stdin. Lean checks these supporting
 # lemmas against the pinned model together with the extracted goals.
 LEMMAS = """
+private def convert8 (bf8 saturate : Bool) (x : BitVec 32) : BitVec 8 :=
+  (Narrow.narrowFp8 bf8 .nearestEven x saturate .ocp).setWidth 8
+
+private theorem setOverflow (m : BitVec 32) :
+    modeFp16Ovfl (write m (field 23 1) 1) = true := by
+  simp [modeFp16Ovfl, write, field, RjIsa.Hwreg.insertField, RjIsa.Hwreg.decode]
+
 -- A step observes inputs and then copies words in parallel from the old state.
 -- Fresh instruction results occupy immutable slots beyond the register bank.
 -- Compare source slots first, then instantiate them with arbitrary words.
@@ -1673,7 +1681,10 @@ def saturated_pack(ir, b):
             == [op + "_e64 v0, v0"] + ["v_lshrrev_b16 v1, 8, v0"] * (n - 1),
             "unexpected half conversion",
         )
-        inputs = ["(v0 &&& 65535)", "(v0 >>> 16)"]
+        inputs = [
+            "(Half.f16ToF32 (v0.setWidth 16))",
+            "(Half.f16ToF32 ((v0 >>> 16).setWidth 16))",
+        ]
     elif n == 1:
         require(ops[1:-1] == [op + " v0, v0, v0"], "unexpected scalar conversion")
         inputs = ["v0", "v0"]
@@ -1694,10 +1705,12 @@ def saturated_pack(ir, b):
         )
         inputs = ["v0", "v1", "v2", "v3"]
     # The unused upper half of each packed result is arbitrary.
-    ref = tuple(f"((convert8 {x}).setWidth 32)" for x in inputs)
+    bf8 = str(fmt == "bf8").lower()
+    ref = tuple(f"((convert8 {bf8} true {x}).setWidth 32)" for x in inputs)
+    convert = f"convert8 {bf8} (modeFp16Ovfl (write mode (field 23 1) 1))"
 
     def pack(i):
-        return f"((s{i}.setWidth 16) ++ convert8 {inputs[i+1]} ++ convert8 {inputs[i]})"
+        return f"((s{i}.setWidth 16) ++ {convert} {inputs[i+1]} ++ {convert} {inputs[i]})"
 
     lo = pack(0)
     actual = [lo, f"({lo} >>> 8)"]
@@ -1707,7 +1720,7 @@ def saturated_pack(ir, b):
         word = f"(({lo} &&& {mask}) ||| ({hi} <<< 16))"
         actual = [word, f"({word} >>> 8)", f"({hi} &&& {mask})", f"({hi} >>> 8)"]
     result = tuple(f"(({x}.setWidth 8).setWidth 32)" for x in actual[:n])
-    return ir, b, f"{fmt} saturated result bytes", (32, ref[:n], result)
+    return ir, b, f"{fmt} saturated result bytes", (32, ref[:n], result, "fp8")
 
 
 def packed_bfloat(ir, ops):
@@ -5453,7 +5466,6 @@ theorem {name} :
             f" (nuw{i} : {h})" for i, h in enumerate(assumptions[0])
         )
     for fn, signature in (
-        ("convert8", "BitVec 32 → BitVec 8"),
         ("clampF", "BitVec 32 → BitVec 32"),
         ("addF", "BitVec 32 → BitVec 32 → BitVec 32"),
         ("cvtByte", "BitVec 8 → BitVec 32"),
@@ -5524,6 +5536,11 @@ theorem {name} :
   simp"""
         )
         proofs = ["  apply congrArg toHalf\n" + step]
+    if assumptions == ["fp8"]:
+        binder += " (mode : BitVec 32)"
+        goals.append("modeFp16Ovfl (write (write mode (field 23 1) 1) (field 23 1) 0) = false")
+        proofs.append("""  simp [modeFp16Ovfl, write, field, RjIsa.Hwreg.insertField,
+    RjIsa.Hwreg.decode]""")
     if assumptions == ["round"]:
         binder = "(v0 : BitVec 32)"
         proofs = [
@@ -5576,7 +5593,8 @@ def word_proof(width, lhs, rhs, mir=False):
     if re.fullmatch(r"\(v0 \+ \d+\) \+ \d+", lhs):
         return "  simp only [BitVec.add_assoc] <;> rfl"
     if "convert8 " in lhs:
-        return """  apply BitVec.eq_of_getLsbD_eq
+        return """  simp only [setOverflow]
+  apply BitVec.eq_of_getLsbD_eq
   intro i hi
   simp only [BitVec.getLsbD_setWidth, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ushiftRight,
     BitVec.getLsbD_or, BitVec.getLsbD_and, BitVec.getLsbD_allOnes, BitVec.getLsbD_append]
@@ -10535,7 +10553,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "fp8": (
             "FP8 and BF8 packs",
-            "We checked the GFX13 mode bracket and result bytes assuming the same saturated RNE conversions and MODE bit 23 clear at entry. Conversion semantics and software expansion are excluded.",
+            "We checked the GFX13 mode bracket and packed result bytes using OCP round-to-nearest-even with saturation controlled by MODE bit 23. We assume the bit starts clear and hardware implements this conversion.",
         ),
         "clamp": (
             "clamp selects",

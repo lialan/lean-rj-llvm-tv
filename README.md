@@ -607,8 +607,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   With `--llc-output`, both use the emitted head instructions in place of
   FileCheck expectations. The bare triples have no `.amdgcn_target`
   directive, so their targets are trusted. A proved disagreement is reported as `MISMATCH`.
-* `fp8` checks the GFX13 saturation mode bracket and packed result bytes assuming
-  shared saturated FP8 or BF8 conversions with round-to-nearest-even. `ovfl` and
+* `fp8` checks the GFX13 saturation mode bracket and packed result bytes.
+  Lean widens half inputs with `Half.f16ToF32` and compares saturated OCP
+  round-to-nearest-even with `Narrow.narrowFp8` controlled by MODE bit 23.
+  This assumes the hardware implements that policy. `ovfl` and
   `mir_ovfl` check MODE bit 23 at selected instructions, excluding data results.
   These checks assume a clear bit at entry. Calls may leave either value. MIR
   checks omit the return requirement for explicit mode writes and kernel exits.
