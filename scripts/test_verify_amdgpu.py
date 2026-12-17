@@ -2770,6 +2770,31 @@ define amdgpu_kernel void @f(i64 %a, i64 %b) {{
             ops = ["ds_load_b64 v[0:2], v3", "s_endpgm"]
             verifier.kernel_dataflow(ops, ops)
 
+    def test_cfs_image_waits(self):
+        load = "image_load v0, v0, s[0:7] dmask:0x1 dim:SQ_RSRC_IMG_1D cfs:CFS_128B"
+        gather = (
+            "image_gather4 v[4:7], [v4, v5], s[8:15], s[0:3] "
+            "dmask:0x1 dim:SQ_RSRC_IMG_2D cfs:CFS_64B"
+        )
+        store = "image_store v0, v1, s[0:7] dmask:0x1 dim:SQ_RSRC_IMG_1D cfs:CFS_32B"
+        use = "v_readfirstlane_b32 s1, v7"
+        vm, sample = "s_wait_loadcnt 0x0", "s_wait_samplecnt 0x0"
+        for wait, early in (
+            (sample, store),
+            (vm, use),
+            ("s_wait_loadcnt_dscnt 0x0", "v_mov_b32_e32 v5, 0"),
+            ("s_wait_xcnt 0x0", gather),
+        ):
+            with self.assertRaisesRegex(ValueError, "pending vector load"):
+                verifier.kernel_trace([load, gather, wait, early, "s_endpgm"], {})
+        verifier.kernel_trace([load, gather, vm, store, sample, use, "s_endpgm"], {})
+        verifier.kernel_trace([load, gather, sample, use, vm, store, "s_endpgm"], {})
+        with self.assertRaisesRegex(ValueError, "invalid vector load"):
+            verifier.kernel_trace([gather.replace("4:7", "4:6"), "s_endpgm"], {})
+        for op in (load + " tfe", load.replace("0x1", "0x3")):
+            with self.assertRaisesRegex(ValueError, "unsupported image result"):
+                verifier.kernel_trace([op, "s_endpgm"], {})
+
     def test_flat_load_waits(self):
         load = "flat_load_b128 v[0:3], v[0:1]"
         read = "v_readfirstlane_b32 s1, v3"

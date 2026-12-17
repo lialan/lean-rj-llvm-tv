@@ -3355,10 +3355,10 @@ def check_kernel_results(ops):
     # A partial wait retains the newest n outstanding results. Only count
     # later loads of the same kind as ordered successors, one per tuple.
     loads = {"global": [], "buffer": [], "tbuffer": []}
-    load_zero, ds_zero = set(), set()
+    load_zero, ds_zero, sample_zero = set(), set(), set()
     for line in ops:
         op = line.split()[0]
-        pending = load_zero | ds_zero
+        pending = load_zero | ds_zero | sample_zero
         for queue in loads.values():
             for dst in queue:
                 pending.update(dst)
@@ -3371,6 +3371,19 @@ def check_kernel_results(ops):
                 del queue[n:]
             if n == 0:
                 load_zero.clear()
+        elif line == "s_wait_samplecnt 0x0":
+            sample_zero.clear()
+        elif op in ("image_load", "image_gather4"):
+            # Only the single-component, unpacked CFS forms are modeled.
+            # A gather still returns one word per texel.
+            require(
+                re.search(r" dmask:0x1 dim:SQ_RSRC_IMG_[12]D cfs:CFS_(?:32|64|128)B$", line),
+                "unsupported image result",
+            )
+            if op == "image_load":
+                load_zero.update(vector_result(line, 1))
+            else:
+                sample_zero.update(vector_result(line, 4))
         elif op == "flat_load_b128":
             # The address can resolve to either global memory or LDS.
             dst = vector_result(line, 4)
