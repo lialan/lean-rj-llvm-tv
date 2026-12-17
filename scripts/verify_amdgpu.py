@@ -841,6 +841,7 @@ def instruction(line, regs):
         "v_alignbit_b32",
         "v_bitop3_b32",
         "v_and_or_b32",
+        "v_lshl_or_b32",
         "v_or3_b32",
         "v_xor3_b32",
     ):
@@ -851,6 +852,8 @@ def instruction(line, regs):
             expr = f"truthTable {a} {b} {c} {hex(t)}"
         elif op == "v_and_or_b32":
             expr = f"({a} &&& {b}) ||| {c}"
+        elif op == "v_lshl_or_b32":
+            expr = f"(shiftLane32 .left {b} {a}) ||| {c}"
         elif op in ("v_or3_b32", "v_xor3_b32"):
             expr = (" ||| " if op == "v_or3_b32" else " ^^^ ").join(xs)
         else:
@@ -5502,8 +5505,10 @@ def arithmetic(lines):
     return [s for s in lines if not s.startswith(("s_waitcnt ", "s_setpc_b64 "))]
 
 
-def outputs(lines, bank, count):
+def outputs(lines, bank, count, *, live_in=None):
     regs = execute(lines)
+    if live_in:
+        regs.setdefault(live_in, live_in)
     dst = tuple(f"{bank}{i}" for i in range(count))
     require(all(r in regs for r in dst), "missing output register")
     return tuple(regs[r] for r in dst)
@@ -5535,12 +5540,15 @@ def shader_words(a, b, count):
     return a, b, f"s[0:{count - 1}]", (32, unpack(a), unpack(b))
 
 
-def wide_change(a, b):
+def wide_change(a, b, *, live_in=None):
     a, b = arithmetic(a), arithmetic(b)
     require(a and b, "missing wide sequence")
     bank = a[0][0]
     require(bank in ("v", "s") and b[0][0] == bank, "mismatched wide results")
-    return a, b, f"{bank}[0:2]", (32, outputs(a, bank, 3), outputs(b, bank, 3))
+    # The low i65 word can pass through in v0. Compare it even if only
+    # one side writes the register.
+    lhs, rhs = (outputs(ops, bank, 3, live_in=live_in) for ops in (a, b))
+    return a, b, f"{bank}[0:2]", (32, lhs, rhs)
 
 
 def bfe(sign, bits, data, offset, width, scalar):
@@ -9790,7 +9798,8 @@ def cases(before, after, output=None):
                         )
                     result = added(body, b)
                 elif re.search(r"^define (?:amdgpu_ps )?i65 ", body, re.M):
-                    result = wide_change(a, b)
+                    arg = re.fullmatch(r"define i65 @\S+\(i65 %[-.\w]+\) \{", ir[0])
+                    result = wide_change(a, b, live_in="v0" if arg else None)
                 elif (
                     output
                     and any(x.startswith("ds_read_b64_tr_b16 ") for x in b)

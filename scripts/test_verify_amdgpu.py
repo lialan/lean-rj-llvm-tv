@@ -1091,6 +1091,23 @@ define {signature} @f(i16 %a, i16 %b, i16 %c) {{
                 row, = verifier.cases(before, after, lambda _: pair)
                 self.assertIsNone(row[3])
 
+    def test_wide_vector_field(self):
+        before = ["v_bfe_u32 v1, v1, 0, 10", "v_lshl_or_b32 v1, v2, 10, v1"]
+        after = ["v_lshlrev_b32_e32 v4, 10, v2", "v_and_or_b32 v1, v1, 0x3ff, v4"]
+        tail = ["v_ashrrev_i32_e32 v2, 31, v2"]
+
+        def pair(ops):
+            return verifier.wide_change(before + tail, ops + tail, live_in="v0")[-1]
+
+        good = pair(after)
+        self.assertEqual(good[1][0], "v0")
+        self.check_proofs(
+            [good],
+            [pair(after + ["v_mov_b32_e32 v0, 0"]), pair([after[0].replace("10", "9"), after[1]])],
+        )
+        with self.assertRaisesRegex(ValueError, "missing output"):
+            verifier.wide_change(before + tail, after + tail)
+
     def test_wide_scalar_field(self):
         def pair(mask="0x3fff"):
             before = ["s_bfe_u64 s[0:1], s[0:1], 0x2e0000"]
