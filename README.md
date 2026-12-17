@@ -791,10 +791,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   an active-lane broadcast. With `--llc-output`, supply the head MIR.
 * `wqm_vote` checks Wave32 and Wave64 pixel shader votes against the head IR.
   Lean proves that each lane reads only the four active-masked predicates in
-  its aligned quad. For straight-line votes, including nested votes and SCC
-  selects, it checks the exact 0.0 or 1.0 return word on each active lane
-  using the pinned U32 lane comparison and integer predicate model to
-  derive equality from the two input words for nonconstant votes and `kill`.
+  its aligned quad. It derives U32 equality and inequality masks from the
+  lane inputs using the pinned lane comparison and integer predicate model.
+  For straight-line votes, including nested votes and SCC selects,
+  it checks the exact 0.0 or 1.0 return word on each active lane.
   For conditional votes it checks the participating lanes in each arm and
   the restored EXEC. It checks each active lane's merged word, including
   the value retained on a bypass path or selected by the other arm.

@@ -677,6 +677,7 @@ end:
 
         self.assertIsNone(row(direct.replace("s_or_b32 exec_lo, exec_lo, s0", "s_or_b32 exec_lo, exec_lo, s1")))
         self.assertIsNone(row(direct.replace("[ 0.0, %entry ]", "[ 1.0, %entry ]")))
+        self.assertIsNone(row(direct.replace("vcc_lo, 0, v2", "vcc_lo, 0, v1")))
         self.assertIsNone(row(direct.replace("v2, 2.0, 1.0", "v0, 2.0, 1.0")))
         self.assertIsNone(row(inverted.replace("s[2:3], s[2:3], exec", "s[2:3], s[2:3], vcc")))
         self.assertIsNone(row(inverted.replace("vote(i1 %not.cond)", "vote(i1 %cond)")))
@@ -743,6 +744,7 @@ end:
         for pos in (text.index(mask), text.rindex(mask)):
             self.assertIsNone(row(text[:pos] + text[pos:].replace(mask, mask.replace("exec_lo", "s0"), 1)))
         self.assertIsNone(row(text.replace("s_and_not1_saveexec", "s_and_saveexec")))
+        self.assertIsNone(row(text.replace("v_cmp_ne_u32_e64", "v_cmp_eq_u32_e64")))
         self.assertIsNone(row(text.replace("4.0, 0x40400000", "4.0, 2.0")))
         self.assertIsNone(row(text.replace("%f2, %else", "%f1, %else")))
         self.assertIsNone(row(text.replace("v0, 2.0, 1.0", "v0, 1.0, 2.0")))

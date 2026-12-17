@@ -6243,16 +6243,16 @@ def vote_branch(fn, ir, ops, width):
             setup = [ops[0], f"v_cmp_ne_u32_e32 {cc}, 0, v0"]
             cond, saved, mask = lo, hi, lo
             inside = [f"s_and_b{width} {lo}, {cc}, {ex}"]
-            source = "(~~~cond &&& active)"
+            source = "(voteCmp true active z x)"
         else:
             setup = [f"v_cmp_eq_u32_e32 {cc}, 0, v0", f"s_mov_b{width} {hi}, {ex}"]
             cond, saved, mask = cc, lo, hi
             inside = [f"s_xor_b{width} {hi}, {cc}, {hi}", f"s_and_b{width} {hi}, {hi}, {ex}"]
-            source = "((cond &&& active) ^^^ active)"
+            source = "((voteCmp false active z x) ^^^ active)"
         setup.append(f"v_cndmask_b32_e64 v0, 1.0, 0, {cond}")
         dest, src, final = "v0", mask, "v_mul_f32_e32 v0, v0, v1"
         operand, pred = f"({source} &&& path.exec)", "~~~cond"
-        initial = "RjArith.Lane.cndmaskWord false 0 ((cond &&& active).getLsbD i) _old 0x3f800000 0"
+        initial = "RjArith.Lane.cndmaskWord false 0 ((voteCmp false active z x).getLsbD i) _old 0x3f800000 0"
         fallback = "0x3f800000"
     else:
         require(ir[0] == header + "(i32 %a, i32 %b, i32 %x) #1 {", "unsupported branch arguments")
@@ -6268,7 +6268,7 @@ def vote_branch(fn, ir, ops, width):
         cond, saved, mask = cc, lo, hi
         inside = [f"v_cmp_eq_u32_e32 {cc}, v0, v1"]
         dest, src, final = "v2", cc, "v_mov_b32_e32 v0, v2"
-        operand, pred = "(pred &&& path.exec)", "pred"
+        operand, pred = "(voteCmp false path.exec a b)", "irEqual a b"
         initial = fallback = "0"
     require(
         ir[1:] == [
@@ -6286,7 +6286,9 @@ def vote_branch(fn, ir, ops, width):
         ],
         "unmatched branch vote mask",
     )
-    return f"""let path := andSaveexec (cond &&& active) active
+    return f"""let z := Vector.replicate {width} (0 : BitVec 32)
+    let cond := irEqual z x
+    let path := andSaveexec (voteCmp false active z x) active
     let lanes := active &&& cond
     let actual := (wqm {operand}).1
     let expected := vote ({pred} &&& lanes)
@@ -7372,9 +7374,12 @@ theorem {name} (active : BitVec {width}) (v0 v1 : RjArith.Vgpr {width}) :
     if pair[0] == "wqm_both":
         width = pair[1]
         return f"""
-theorem {name} (active cond pred : BitVec {width}) :
-    let cc := pred &&& active
-    let no := andSaveexec (~~~cond &&& active) active
+theorem {name} (active : BitVec {width}) (a b x : RjArith.Vgpr {width}) :
+    let z := Vector.replicate {width} (0 : BitVec 32)
+    let cond := irEqual z x
+    let pred := irEqual a b
+    let cc := voteCmp false active a b
+    let no := andSaveexec (voteCmp true active z x) active
     let yes := andNot1Saveexec (xorB no.exec no.d).1 no.exec
     let left := active &&& ~~~cond
     let right := active &&& cond
@@ -7393,6 +7398,10 @@ theorem {name} (active cond pred : BitVec {width}) :
           else
             (if (vote (pred &&& left)).getLsbD i then 0x40400000 else 0x40800000) := by
   have h : {width} = 32 ∨ {width} = 64 := by decide
+  intro z
+  simp only [voteCmp_eq, Bool.false_eq_true, ↓reduceIte]
+  generalize irEqual z x = cond
+  generalize irEqual a b = pred
   have no : active &&& (~~~cond &&& active) = active &&& ~~~cond := by
     apply BitVec.eq_of_getLsbD_eq
     intro i hi
@@ -7424,11 +7433,14 @@ theorem {name} (active cond pred : BitVec {width}) :
 """
     if pair[0] == "wqm_branch":
         _, width, goal = pair
-        args = "active cond pred" if "pred" in goal else "active cond"
+        args = "a b x" if "irEqual a b" in goal else "x"
         return f"""
-theorem {name} ({args} : BitVec {width}) :
+theorem {name} (active : BitVec {width}) ({args} : RjArith.Vgpr {width}) :
     {goal} := by
   have h : {width} = 32 ∨ {width} = 64 := by decide
+  intro z
+  simp only [voteCmp_eq, Bool.false_eq_true, ↓reduceIte]
+  generalize irEqual z x = cond
   have path : active &&& (cond &&& active) = active &&& cond := by
     apply BitVec.eq_of_getLsbD_eq
     intro i hi
@@ -14472,7 +14484,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "wqm_vote": (
             "active quad votes",
-            "We checked the OR of active predicates in each group of four lanes against the head IR given the same comparison predicates. This includes straight-line return words, conditional phi words, conditional EXEC restoration, kill masks, survivor return words and lane selection for the post-kill swap where present. It excludes memory behavior, exports, scheduling and floating-point arithmetic.",
+            "We checked the OR of active predicates in each group of four lanes against the head IR, deriving U32 equality and inequality masks from lane inputs. This includes straight-line return words, conditional phi words, conditional EXEC restoration, kill masks, survivor return words and lane selection for the post-kill swap where present. It excludes memory behavior, exports, scheduling and floating-point arithmetic.",
         ),
         "ballot": (
             "ballot masks",
