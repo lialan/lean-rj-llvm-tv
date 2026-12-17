@@ -5482,8 +5482,16 @@ theorem {name} :
     if pair[0] == "wmma_scale":
         _, forms, old, new = pair
 
-        def operand(reg):
-            return "none" if reg is None else f"some {reg}"
+        def source(literal):
+            return "none" if literal is None else f"some {str(literal).lower()}"
+
+        def operand(scale):
+            if scale is None:
+                return "none"
+            reg, literal = scale
+            return f"some ({reg}, {str(literal).lower()})"
+
+        expected = ", ".join(f"({source(a)}, {source(b)})" for a, b in forms)
 
         def allocations(ops):
             return "[" + ", ".join(
@@ -5492,13 +5500,13 @@ theorem {name} :
 
         return f"""
 theorem {name} :
-    (let expected := {str(list(forms)).lower()}
-     let valid := fun (ops : List (Nat × Nat × Nat × Option Nat × Option Nat)) =>
-       (ops.map fun (_, _, _, a, b) => (a.isSome, b.isSome)).Perm expected ∧
+    (let expected : List (Option Bool × Option Bool) := [{expected}]
+     let valid := fun (ops : List (Nat × Nat × Nat × Option (Nat × Bool) × Option (Nat × Bool))) =>
+       (ops.map fun (_, _, _, a, b) => (a.map Prod.snd, b.map Prod.snd)).Perm expected ∧
        (ops.all fun (d, x, y, a, b) =>
          let separate := fun (r n : Nat) => d + 8 ≤ r || r + n ≤ d
          let matrix := fun r => r + 16 ≤ 512 && separate r 16
-         let scale := fun r => RjIsa.Encoding.scaleVgpr r && separate r 1
+         let scale := fun (r, _) => RjIsa.Encoding.scaleVgpr r && separate r 1
          d + 8 ≤ 512 && matrix x && matrix y && a.all scale && b.all scale) = true
      valid {allocations(old)} ∧ valid {allocations(new)}) := by decide
 #print axioms {name}
@@ -7204,6 +7212,53 @@ def tensor_cases(after, output):
             )
 
 
+def wmma_writes(line, assembly, sources):
+    # Track the literal and low TR8 word only. Any other definition kills
+    # the corresponding scale, including a write to part of a tuple.
+    if not assembly:
+        dst, _, op = line.partition(" = ")
+        require("implicit-def $vgpr" not in line, "implicit WMMA register write")
+        regs = [int(i) for i in re.findall(r"vgpr(\d+)", dst)] if op else []
+        copy = re.fullmatch(r"(?:lr-split )?COPY (?:killed )?renamable \$vgpr\d+(?:_vgpr\d+)*", op)
+        if copy:
+            src = [int(i) for i in re.findall(r"vgpr(\d+)", op)]
+            require(len(regs) == len(src), "invalid WMMA register copy")
+            return {d: sources.get(r) for d, r in zip(regs, src)}
+        literal = op == "V_MOV_B32_e32 2139062143, implicit $exec"
+        load = op.startswith("DS_LOAD_TR8_B64 ")
+    else:
+        code, _, args = line.partition(" ")
+        if code == "s_mov_b32" and args.startswith("exec_lo, "):
+            return dict.fromkeys(sources)
+        if code.startswith(("s_load_", "s_wait_", "v_cmp_o_", "buffer_store_")) or code in {
+            "s_mov_b32", "s_mov_b64", "s_setreg_imm32_b32", "s_clause", "s_sendmsg", "s_endpgm",
+            "v_nop", "global_prefetch_b8", "global_load_async_to_lds_b32", "ds_or_b32",
+        }:
+            return {}
+        require(
+            code.startswith("v_") or code in {"ds_load_tr8_b64", "ds_swizzle_b32"},
+            "unsupported WMMA instruction",
+        )
+        dst, _, src = args.partition(", ")
+        single = re.fullmatch(r"v(\d+)(?:\.[lh])?", dst)
+        if single:
+            regs = [int(single[1])]
+        else:
+            group = re.fullmatch(r"v\[(\d+):(\d+)\]", dst)
+            require(group and int(group[1]) <= int(group[2]) < 512, "invalid WMMA destination")
+            regs = list(range(int(group[1]), int(group[2]) + 1))
+        literal = code in {"v_dual_mov_b32", "v_mov_b32_e32"} and src == "0x7f7f7f7f"
+        load = code == "ds_load_tr8_b64"
+    writes = dict.fromkeys(regs)
+    if load:
+        require(len(regs) == 2 and regs[1] == regs[0] + 1, "invalid WMMA TR8 load")
+        writes[regs[0]] = False
+    elif literal:
+        require(len(regs) == 1, "invalid WMMA scale literal")
+        writes[regs[0]] = True
+    return writes
+
+
 def wmma_scales(text, fn, mode):
     if mode is None:
         require(
@@ -7212,7 +7267,6 @@ def wmma_scales(text, fn, mode):
             "unexpected WMMA scratch size or occupancy",
         )
         ops = kernel_output(text, fn, "amdgpu12.50-unknown-unknown-unknown-gfx1250")
-        lines = [x for x in ops if "wmma" in x]
         pattern = (
             r"v_wmma_scale_f32_16x16x128_f8f6f4 "
             r"(v\[\d+:\d+\]), (v\[\d+:\d+\]), (v\[\d+:\d+\]), 0, "
@@ -7229,14 +7283,14 @@ def wmma_scales(text, fn, mode):
             and ("can reassign:" in text) == mode,
             "incomplete or unexpected reassignment diagnostics",
         )
-        lines = [x for x in final.splitlines() if x.startswith("> ") and "WMMA" in x]
-        scale = r"(?:0|(?:killed )?\$vgpr(\d+))"
+        ops = [x for x in final.splitlines() if x.startswith("> ")]
+        scale_reg = r"(?:0|(?:killed )?\$vgpr(\d+))"
         group = r"(\$vgpr\d+(?:_vgpr\d+)*)"
         pattern = (
             rf"> early-clobber renamable {group} = "
             r"V_WMMA_SCALE_F32_16X16X128_F8F6F4_f8_f8_w32_threeaddr "
             rf"(?:killed )?{group}, (?:killed )?{group}, 8, 0, "
-            rf"{scale}, {scale}(?:, 0){{10}}, implicit \$exec"
+            rf"{scale_reg}, {scale_reg}(?:, 0){{10}}, implicit \$exec"
         )
 
     def start(token, width):
@@ -7248,13 +7302,27 @@ def wmma_scales(text, fn, mode):
         require(token == expected, "invalid WMMA register tuple")
         return first
 
-    allocations = []
-    for line in lines:
-        match = re.fullmatch(pattern, line)
-        require(match, "unexpected WMMA scale operands")
-        dst, lhs, rhs, a, b = match.groups()
-        scales = tuple(int(x) if x is not None else None for x in (a, b))
-        allocations.append((start(dst, 8), start(lhs, 16), start(rhs, 16), *scales))
+    def scale(token):
+        if token is None:
+            return None
+        reg = int(token)
+        require(sources.get(reg) is not None, "unknown WMMA scale producer")
+        return reg, sources[reg]
+
+    lines, allocations, sources = [], [], {}
+    for line in ops:
+        if "wmma" in line.lower():
+            match = re.fullmatch(pattern, line)
+            require(match, "unexpected WMMA scale operands")
+            dst, lhs, rhs, a, b = match.groups()
+            lines.append(line)
+            allocations.append((start(dst, 8), start(lhs, 16), start(rhs, 16), scale(a), scale(b)))
+        writes = {}
+        for op in line.split(" :: ") if mode is None else [line]:
+            update = wmma_writes(op, mode is None, sources)
+            require(writes.keys().isdisjoint(update), "overlapping WMMA dual writes")
+            writes.update(update)
+        sources.update(writes)
     require(any(x is not None for op in allocations for x in op[3:]), "no physical WMMA scales")
     return lines, tuple(allocations)
 
@@ -7271,12 +7339,25 @@ def wmma_scale_forms(ir):
         r"i32 0, <16 x i32> [^,]+, i16 0, <8 x float> zeroinitializer, "
         rf"i32 0, i32 0, {scale}, i32 0, i32 0, {scale}, i1 false, i1 false\)"
     )
+    # None denotes immediate zero. A register holds either the literal
+    # (true) or the low word of a TR8 load (false).
+    sources = {"0": None, "2139062143": True}
+    loads = set()
     forms = []
     for line in ir.splitlines():
+        load = re.fullmatch(
+            r"  (%[\w.]+) = tail call <2 x i32> @llvm\.amdgcn\.ds\.load\.tr8\.b64\.v2i32\(.*\)", line
+        )
+        if load:
+            loads.add(load[1])
+        extract = re.fullmatch(r"  (%[\w.]+) = extractelement <2 x i32> (%[\w.]+), i64 0", line)
+        if extract and extract[2] in loads:
+            sources[extract[1]] = False
         if call in line:
             match = re.fullmatch(pattern, line)
             require(match, "unsupported WMMA scale call")
-            forms.append((match[1] != "0", match[2] != "0"))
+            require(all(x in sources for x in match.groups()), "unknown IR scale producer")
+            forms.append((sources[match[1]], sources[match[2]]))
     return tuple(forms)
 
 

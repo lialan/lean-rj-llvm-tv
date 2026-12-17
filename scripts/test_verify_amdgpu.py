@@ -4187,7 +4187,9 @@ entry:
     def test_wmma_scales(self):
         asm = """.amd_amdgpu_isa "amdgpu12.50-unknown-unknown-unknown-gfx1250"
 f:
- v_wmma_scale_f32_16x16x128_f8f6f4 v[0:7], v[8:23], v[24:39], 0, v255, 0
+ ds_load_tr8_b64 v[254:255], v2
+ s_wait_dscnt 0x0
+ v_wmma_scale_f32_16x16x128_f8f6f4 v[0:7], v[8:23], v[24:39], 0, v254, 0
  s_endpgm
 .Lfunc_end0:
 ; ScratchSize: 0
@@ -4201,6 +4203,8 @@ f:
 can reassign: %43 from $vgpr1 to $vgpr2
 ********** REWRITE VIRTUAL REGISTERS **********
 ********** Function: f
+> renamable $vgpr2 = V_MOV_B32_e32 2139062143, implicit $exec
+> renamable $vgpr0 = lr-split COPY renamable $vgpr2
 > early-clobber renamable {group(16, 8)} = V_WMMA_SCALE_F32_16X16X128_F8F6F4_f8_f8_w32_threeaddr {group(24, 16)}, killed {group(24, 16)}, 8, 0, 0, killed $vgpr0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, implicit $exec
 > S_ENDPGM 0
 """
@@ -4217,13 +4221,19 @@ can reassign: %43 from $vgpr1 to $vgpr2
         other = call.replace("%v =", "%w =").replace("%.x", "0").replace(
             "0, i1 false", "2139062143, i1 false"
         )
-        forms = verifier.wmma_scale_forms(call + "\n" + other)
-        self.assertEqual(forms, ((True, False), (False, True)))
+        ir = (
+            "  %l = tail call <2 x i32> @llvm.amdgcn.ds.load.tr8.b64.v2i32(ptr addrspace(3) %p)\n"
+            "  %.x = extractelement <2 x i32> %l, i64 0\n" + call + "\n" + other
+        )
+        forms = verifier.wmma_scale_forms(ir)
+        self.assertEqual(forms, ((False, None), (None, True)))
+        with self.assertRaisesRegex(ValueError, "unknown IR scale"):
+            verifier.wmma_scale_forms(ir.replace("i64 0", "i64 1"))
         with self.assertRaisesRegex(ValueError, "unsupported WMMA"):
             verifier.wmma_scale_forms(call.replace("%.x", "undef"))
         left, right = scales(asm, None), scales(log, True)
-        self.assertEqual(left, ((0, 8, 24, 255, None),))
-        self.assertEqual(right, ((16, 24, 24, None, 0),))
+        self.assertEqual(left, ((0, 8, 24, (254, False), None),))
+        self.assertEqual(right, ((16, 24, 24, None, (0, True)),))
 
         def proof(ops):
             return "wmma_scale", forms, left + right, ops
@@ -4231,18 +4241,23 @@ can reassign: %43 from $vgpr1 to $vgpr2
         self.check_proofs(
             [proof(right + left)],
             [
-                proof(scales(asm.replace("v255", "v256"), None) + right),
-                proof(left + scales(log.replace("killed $vgpr0", "killed $vgpr300"), True)),
+                proof(((0, 8, 24, (256, False), None),) + right),
+                proof(left + ((16, 24, 24, None, (300, True)),)),
+                proof(((0, 8, 24, (254, True), None),) + right),
                 proof(left + ((16, 24, 24, None, None),)),
                 proof(left + left),
-                proof(((0, 8, 24, 255, 40), (16, 24, 24, None, None))),
-                proof(scales(asm.replace("v255", "v7"), None) + right),
+                proof(((0, 8, 24, (255, False), (40, True)), (16, 24, 24, None, None))),
+                proof(((0, 8, 24, (7, False), None),) + right),
                 proof(scales(asm.replace("8:23", "7:22"), None) + right),
                 proof(scales(asm.replace("24:39", "497:512"), None) + right),
-                proof(left + scales(log.replace("killed $vgpr0", "killed $vgpr16"), True)),
+                proof(left + ((16, 24, 24, None, (16, True)),)),
             ],
         )
         for text, mode in [
+            (asm.replace("v254", "v255"), None),
+            (asm.replace(" v_wmma", " v_mov_b32_e32 v254, 0\n v_wmma"), None),
+            (log.replace("2139062143", "2139062142"), True),
+            (log.replace("COPY renamable $vgpr2", "COPY renamable $vgpr3"), True),
             (asm.replace("0:7", "0:6"), None),
             (log.replace("early-clobber ", ""), True),
             (log.replace("_vgpr25_", "_vgpr26_", 1), True),
