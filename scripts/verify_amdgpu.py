@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 ROOT = "llvm/test/CodeGen/AMDGPU/"
-ISA = "364e354f0e72295c3d0ee483aec27fe4fc1efd72"
+ISA = "3a76af10706c68553bd8ede973a4e8940f8be17a"
 MODEL = "afb4a5be4ae515041daaa4c82c920bd57910aabb"
 REG = r"(?:s|v|ttmp)[0-9]+"
 IMPORTS = """import RjIsa.Machine.Compare
@@ -6027,17 +6027,35 @@ private theorem atomicBroadcastOk {w : Nat} (hw : w ≤ 64) (active : BitVec w) 
 private def rowStep (d : Nat) (xs : Nat → List Nat) (i : Nat) :=
   if i % 16 < d then xs i else xs (i - d) ++ xs i
 
-private def inclusive (i : Nat) :=
-  let rows := rowStep 8 (rowStep 4 (rowStep 2 (rowStep 1 (fun j => [j]))))
-  let pairs := fun j => if j / 16 % 2 = 1 then rows (j / 16 * 16 - 1) ++ rows j else rows j
-  if i / 16 ≥ 2 then pairs 31 ++ pairs i else pairs i
+private def readTag (w : Nat) (lane : BitVec 32) :=
+  let tags : RjArith.Vgpr w := Vector.ofFn fun i => BitVec.ofNat 32 i.val
+  RjArith.Lane.readLane 0 0 tags lane
 
-private def shifted (wave : Bool) (i : Nat) :=
+-- GFX8/9 use two row broadcasts. Later targets use PERMLANEX16
+-- with all-one selectors, then READLANE 31 for the upper half.
+private def inclusive (w : Nat) (legacy : Bool) (i : Nat) :=
+  let rows := rowStep 8 (rowStep 4 (rowStep 2 (rowStep 1 (fun j => [j]))))
+  let pairs := fun j =>
+    let src := if legacy then dppSource w 0x142 0xa 15 j
+      else (dppSource w 0xe4 0xa 15 j).map
+        (permlaneX16Source (BitVec.allOnes 32) (BitVec.allOnes 32))
+    match src with
+    | some k => rows k ++ rows j
+    | none => rows j
+  if w = 32 then pairs i else
+  let src := if legacy then dppSource w 0x143 0xc 15 i
+    else (dppSource w 0xe4 0xc 15 i).bind fun _ => (readTag w 31).toOption.map BitVec.toNat
+  match src with
+  | some k => pairs k ++ pairs i
+  | none => pairs i
+
+private def shifted (w : Nat) (wave : Bool) (i : Nat) :=
+  let sums := inclusive w wave
   if i == 0 then [] else
-  if wave || i % 16 != 0 then inclusive (i - 1)
-  else if i == 16 then inclusive 15
-  else if i == 32 then inclusive 31
-  else if i == 48 then inclusive 47
+  if wave || i % 16 != 0 then sums (i - 1)
+  else if i == 16 then sums 15
+  else if i == 32 then sums 31
+  else if i == 48 then sums 47
   else []
 
 private def scanSum (value : Nat → BitVec 32) (xs : List Nat) :=
@@ -7350,8 +7368,8 @@ theorem {name} (active : BitVec {width}) (old : BitVec 32) (x : Nat → BitVec 3
       scanStep ∧
       (∀ a b, scanSum value (a ++ b) =
         (carryLane .add false (scanSum value a) (scanSum value b) false).1) ∧
-      old + scanSum value (inclusive {width - 1}) = serialScan p x old {width} ∧
-      (carryLane .add false old (scanSum value (shifted {wave} i)) false).1 =
+      old + scanSum value (inclusive {width} {wave} {width - 1}) = serialScan p x old {width} ∧
+      (carryLane .add false old (scanSum value (shifted {width} {wave} i)) false).1 =
         serialScan p x old i := by
   have full : (orSaveexec (BitVec.allOnes {width}) active).exec = BitVec.allOnes {width} := by
     simp only [orSaveexec, storeExec, BitVec.or_allOnes]
@@ -7362,9 +7380,9 @@ theorem {name} (active : BitVec {width}) (old : BitVec 32) (x : Nat → BitVec 3
       BitVec.getLsbD_eq_getElem i.isLt, live, ↓reduceIte]
     rfl
   · simp [scanSum, List.sum_append, scanAdd]
-  · rw [show inclusive {width - 1} = List.range {width} by decide +kernel]
+  · rw [show inclusive {width} {wave} {width - 1} = List.range {width} by decide +kernel]
     simp only [serialScan_eq]
-  · have order : ∀ j : Fin {width}, shifted {wave} j = List.range j := by decide +kernel
+  · have order : ∀ j : Fin {width}, shifted {width} {wave} j = List.range j := by decide +kernel
     rw [order i]
     simp only [serialScan_eq, scanAdd]
 #print axioms {name}
