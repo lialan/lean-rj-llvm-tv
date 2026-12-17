@@ -574,6 +574,8 @@ main_body:
         good = row(text, asm)[-1]
         self.assertIsNone(row(text, asm.replace("gfx1010", "gfx1100")))
         self.assertIsNone(row(text, asm.replace("vcc_lo", "s1")))
+        self.assertIsNone(row(text.replace("v_cmp_eq_u32", "v_cmp_ne_u32")))
+        self.assertIsNone(row(text.replace("vcc_lo, v0, v1", "vcc_lo, v0, v0")))
         self.assertIsNone(row(text.replace("s_and_b32 s0, s0, exec_lo", "s_mov_b32 s0, s0")))
         self.assertIsNone(row(text.replace("i1 %n)", "i1 %c)")))
         self.assertIsNone(row(text.replace("v0, 0, 1.0", "v0, 1.0, 0")))

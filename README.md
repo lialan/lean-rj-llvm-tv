@@ -793,7 +793,8 @@ The `kind` column identifies the property proved. Each check has a limited scope
   Lean proves that each lane reads only the four active-masked predicates in
   its aligned quad. For straight-line votes, including nested votes and SCC
   selects, it checks the exact 0.0 or 1.0 return word on each active lane
-  given shared comparison predicates.
+  using the pinned U32 lane comparison and integer predicate model to
+  derive equality from the two input words for nonconstant votes and `kill`.
   For conditional votes it checks the participating lanes in each arm and
   the restored EXEC. It checks each active lane's merged word, including
   the value retained on a bypass path or selected by the other arm.

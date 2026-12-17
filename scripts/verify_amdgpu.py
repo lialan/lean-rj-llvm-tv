@@ -29,6 +29,7 @@ import RjArith.Core.Dpp
 import RjArith.Lane.Cndmask
 import RjArith.Lane.LaneTransfer
 import RjArith.Int.Carry
+import RjArith.Int.Compare
 import RjArith.Int.Mul
 import RjArith.Int.Mad
 import RjArith.Int.Mad64
@@ -6027,6 +6028,26 @@ private def scanSum (value : Nat → BitVec 32) (xs : List Nat) :=
 """
 
 VOTE_LEMMAS = """
+private def irEqual {w : Nat} (a b : RjArith.Vgpr w) : BitVec w :=
+  RjArith.laneMask fun i : Fin w => a[i] == b[i]
+
+-- Project the unmodified U32 compare onto the lanes of either wave size.
+private def voteCmp {w : Nat} (ne : Bool) (active : BitVec w) (a b : RjArith.Vgpr w) :=
+  let cmp := fun i : Fin w => laneCompare .b32 false 0 a[i] 0 b[i] 0
+  RjArith.integerCompareResult (if ne then .notEqual else .equal)
+    (RjArith.laneMask fun i => (cmp i).1) (RjArith.laneMask fun i => (cmp i).2) &&& active
+
+private theorem voteCmp_eq {w : Nat} (ne : Bool) (active : BitVec w) (a b : RjArith.Vgpr w) :
+    voteCmp ne active a b = (if ne then ~~~(irEqual a b) else irEqual a b) &&& active := by
+  have widen (x y : BitVec 32) : (x.setWidth 64 == y.setWidth 64) = (x == y) := by
+    rw [Bool.eq_iff_iff, beq_iff_eq, beq_iff_eq]
+    constructor
+    · intro h
+      simpa using congrArg (BitVec.setWidth 32) h
+    · exact congrArg (BitVec.setWidth 64)
+  cases ne <;> simp [voteCmp, RjArith.integerCompareResult, laneCompare, laneValue,
+    laneOperand, widen, irEqual]
+
 -- Avoid reducing the recursive laneMask at concrete wave widths during unification.
 @[irreducible] private def vote {w : Nat} (a : BitVec w) : BitVec w :=
   RjArith.laneMask fun i : Fin w => quadAny a i.val
@@ -6172,7 +6193,7 @@ def vote_return(fn, ir, ops, width):
         require(ir[0] == header + "(i32 %v0, i32 %v1) #1 {", "unsupported vote arguments")
         if ops == [cmp, f"{wqm} {lo}, {cc}", select]:
             body = [compare, f"%w = {call}(i1 %c)"]
-            expected, actual = "vote (pred &&& active)", "(wqm (pred &&& active)).1"
+            expected, actual = "vote (irEqual v0 v1 &&& active)", "(wqm (voteCmp false active v0 v1)).1"
         else:
             # Negation may flip all bits or only active bits. Either form
             # must be masked before the second vote.
@@ -6192,8 +6213,8 @@ def vote_return(fn, ir, ops, width):
             ]
             result = "%w2"
             rhs = "BitVec.allOnes _" if flip == "-1" else "active"
-            expected = "vote (~~~(vote (pred &&& active)) &&& active)"
-            actual = f"(wqm (((wqm (pred &&& active)).1 ^^^ {rhs}) &&& active)).1"
+            expected = "vote (~~~(vote (irEqual v0 v1 &&& active)) &&& active)"
+            actual = f"(wqm (((wqm (voteCmp false active v0 v1)).1 ^^^ {rhs}) &&& active)).1"
     require(
         ir[1:] == [
             "main_body:", *body, f"%r = select i1 {result}, float 1.0, float 0.0",
@@ -7329,11 +7350,11 @@ theorem {name} (active : BitVec 64) (b converted : Fin 64 → BitVec 32) :
     if pair[0] == "wqm_kill":
         width = pair[1]
         return f"""
-theorem {name} (active pred : BitVec {width}) (v0 : RjArith.Vgpr {width}) :
-    let mask := (wqm (pred &&& active)).1
+theorem {name} (active : BitVec {width}) (v0 v1 : RjArith.Vgpr {width}) :
+    let mask := (wqm (voteCmp false active v0 v1)).1
     let dead := (andNot1B active mask).1
     let live := andNot1B active dead
-    let expected := active &&& vote (pred &&& active)
+    let expected := active &&& vote (irEqual v0 v1 &&& active)
     let survivors := (andB active live.1).1
     let result := RjArith.Vgpr.mapExec survivors v0 (fun _ => 0)
     (live.2 = 0 ↔ expected = 0) ∧ survivors = expected ∧
@@ -7344,7 +7365,7 @@ theorem {name} (active pred : BitVec {width}) (v0 : RjArith.Vgpr {width}) :
     intro i hi
     simp [hi]
     grind
-  simp only [voteResult h, andNot1B, andB, withScc, keep, ← BitVec.and_assoc, BitVec.and_self]
+  simp only [voteCmp_eq, Bool.false_eq_true, ↓reduceIte, voteResult h, andNot1B, andB, withScc, keep, ← BitVec.and_assoc, BitVec.and_self]
   simp [scc, RjArith.Vgpr.mapExec]
 #print axioms {name}
 """
@@ -7432,7 +7453,7 @@ theorem {name} ({args} : BitVec {width}) :
 """
     if pair[0] == "wqm_vote":
         _, width, expected, actual, scalar = pair
-        args = "active pred" if "pred" in expected else "active"
+        args = f" (v0 v1 : RjArith.Vgpr {width})" if "irEqual" in expected else ""
         old = "" if scalar else " (old : BitVec 32)"
         if scalar:
             word = f"cselect (0x3f800000 : BitVec 32) 0 {actual}"
@@ -7440,7 +7461,7 @@ theorem {name} ({args} : BitVec {width}) :
             bit = f"({actual} : BitVec {width}).getLsbD i"
             word = f"RjArith.Lane.cndmaskWord false 0 ({bit}) old 0 0x3f800000"
         return f"""
-theorem {name} ({args} : BitVec {width}){old}
+theorem {name} (active : BitVec {width}){args}{old}
     (i : Nat) (ha : active.getLsbD i = true) :
     {word} =
       if ({expected} : BitVec {width}).getLsbD i then 0x3f800000 else 0 := by
@@ -7450,7 +7471,7 @@ theorem {name} ({args} : BitVec {width}){old}
   have nonempty : active ≠ 0 := by
     intro he
     simp [he] at ha
-  simp only [voteWord, voteResult h, voteFlip, voteScc h,
+  simp only [voteCmp_eq, Bool.false_eq_true, ↓reduceIte, voteWord, voteResult h, voteFlip, voteScc h,
     BitVec.xor_allOnes, live, votePacked h 0, bne_iff_ne.mpr nonempty]
   all_goals simp [cselect, scc, packedVote]
 #print axioms {name}
