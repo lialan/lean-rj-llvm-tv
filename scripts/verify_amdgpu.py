@@ -7408,8 +7408,12 @@ PAIRED_ASSEMBLY = {
 }
 
 ASSEMBLY_TARGETS = {
+    "amdgpu9.00": "amdgpu9.00-unknown-unknown-unknown-gfx900",
+    "amdgpu9.06": "amdgpu9.06-unknown-unknown-unknown-gfx906",
     "amdgpu9.50": "amdgpu9.50-unknown-unknown-unknown-gfx950",
     "amdgpu9.50--": "amdgpu9.50-unknown-unknown-unknown-gfx950",
+    "amdgpu10.10": "amdgpu10.10-unknown-unknown-unknown-gfx1010",
+    "amdgpu11.00": "amdgpu11.00-unknown-unknown-unknown-gfx1100",
     "amdgpu12.5": "amdgpu12.5-unknown-unknown-unknown-gfx12-5-generic",
     "amdgpu12.50": "amdgpu12.50-unknown-unknown-unknown-gfx1250",
     "amdgpu12.50--": "amdgpu12.50-unknown-unknown-unknown-gfx1250",
@@ -8312,12 +8316,13 @@ def cases(before, after, output=None):
                 )
                 shader_run = (ir[0].startswith("define amdgpu_ps ") or half_bitop) and re.fullmatch(
                     r"; RUN: llc (?:-global-isel(?:=[01])?|-O0) "
-                    r"-mtriple=(amdgpu(?:9\.50|12\.50)(?:--)?)"
-                    r"(?: -mattr=[+-]real-true16)? < %s",
+                    r"-mtriple=(amdgpu\d+\.\d+(?:--)?)"
+                    r"(?: -mattr=[+-]real-true16| -amdgpu-enable-delay-alu=0)? < %s",
                     runs[line][0].strip(),
                 )
                 paired_shader = shader_run and kind == "changed"
                 if output and shader_run and kind == "added":
+                    require(shader_run[1] in ASSEMBLY_TARGETS, "unsupported assembly target")
                     target = ASSEMBLY_TARGETS[shader_run[1]]
                     require(
                         function_output(output(line)[-1], fn, target, full=True)

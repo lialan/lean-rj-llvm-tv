@@ -943,6 +943,31 @@ define {signature} @f(i16 %a, i16 %b, i16 %c) {{
         with self.assertRaisesRegex(ValueError, "unsupported wide operand"):
             pair("s4")
 
+    def test_scalar_xnor_output(self):
+        for arch, gfx in (("9.00", "900"), ("9.06", "906"), ("10.10", "1010"), ("11.00", "1100")):
+            flag = " -amdgpu-enable-delay-alu=0" if arch == "11.00" else ""
+            after = f"""; RUN: llc -global-isel -mtriple=amdgpu{arch}{flag} < %s | FileCheck %s
+define amdgpu_ps i32 @f(<2 x i16> inreg %a, <2 x i16> inreg %b) {{
+; CHECK-LABEL: f:
+; CHECK-NEXT: s_xnor_b32 s0, s0, s1
+; CHECK-NEXT: ; return to shader part epilog
+  %x = xor <2 x i16> %a, %b
+  %n = xor <2 x i16> %x, splat (i16 -1)
+  %r = bitcast <2 x i16> %n to i32
+  ret i32 %r
+}}"""
+            before = after.replace(
+                "s_xnor_b32 s0, s0, s1",
+                "s_xor_b32 s0, s0, s1\n; CHECK-NEXT: s_xor_b32 s0, s0, -1",
+            )
+            target = f"amdgpu{arch}-unknown-unknown-unknown-gfx{gfx}"
+            left, right = (checked_assembly(s, target) for s in (before, after))
+            row, = verifier.cases(before, after, lambda _: (left, right))
+            self.assertIsNotNone(row[3], row[4])
+            for pair in (("", right), (left, right.replace("s1", "s2"))):
+                row, = verifier.cases(before, after, lambda _: pair)
+                self.assertIsNone(row[3])
+
     def test_packed_xnor(self):
         ir = """define amdgpu_ps float @f(<2 x i16> %a, <2 x i16> %b) {
   %x = xor <2 x i16> %a, %b
