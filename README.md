@@ -775,8 +775,11 @@ The `kind` column identifies the property proved. Each check has a limited scope
   of the other lanes' contents.
   This assumes a shared atomic address and a returning atomic add.
   For varying addends combined by DPP, the extractor checks the complete
-  instruction sequence apart from delays and NOPs. Lean tracks ordered
-  lists of input lanes through the four row shifts and cross-row broadcasts.
+  instruction sequence apart from delays and NOPs. Lean proves that
+  OR_SAVEEXEC enables all lanes and saves the original mask. CNDMASK
+  uses that mask to zero inactive inputs regardless of the previous
+  destination words. Lean tracks ordered lists of input lanes through
+  the four row shifts and cross-row broadcasts.
   It checks the total and each exclusive prefix for both the whole-wave shift
   and the row shift with boundary repairs. The pinned CNDMASK and wrapping
   add models give the same total and per-lane old words as a serial fold

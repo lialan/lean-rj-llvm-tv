@@ -856,6 +856,7 @@ s_endpgm"""
         for old, new in [
             ("v_cmp_eq_u32_e32 vcc_lo, 0, v0", "v_cmp_eq_u32_e32 vcc_lo, 1, v0"),
             ("s_and_saveexec_b32 s10, vcc_lo", "s_and_saveexec_b32 s10, s8"),
+            ("s_or_saveexec_b32 s10, -1", "s_or_saveexec_b32 s10, 1"),
             ("v1, 0, v0, s10", "v1, 0, v0, s8"),
             ("v1, 0, v0, s10", "v1, v0, 0, s10"),
             ("v_add_nc_u32_e32 v4, s4, v0", "v_add_nc_u32_e32 v4, s4, v1"),

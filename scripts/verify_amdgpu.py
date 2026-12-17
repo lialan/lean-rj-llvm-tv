@@ -6210,7 +6210,7 @@ private def atomicMasks {w : Nat} (active pred : BitVec w) : Prop :=
     let restored := (orB joined outer.d).1
     let second := (wqm restored).1
     let guard := andB (andB first second).1 restored
-    source = active ∧ (orSaveexec (BitVec.allOnes w) active).d = active ∧
+    source = active ∧
       outer.exec = active ∧ joined = active ∧ restored = active ∧
       (andB second restored).1 = active ∧ ((andB second restored).2 = 0 ↔ active = 0) ∧
       guard.1 = active ∧ (guard.2 = 0 ↔ active = 0)
@@ -6223,7 +6223,7 @@ private theorem atomicMasksOk {w : Nat} (h : w = 32 ∨ w = 64)
     intro i hi
     simp
     grind
-  simp only [orSaveexec, andSaveexec, storeExec, orB, andB, withScc,
+  simp only [andSaveexec, storeExec, orB, andB, withScc,
     ← BitVec.and_assoc, BitVec.and_self, BitVec.or_self, join, voteResult h, voteActive h]
   simp [scc]
 """
@@ -7338,9 +7338,13 @@ theorem {name} (active : BitVec 64) (x : BitVec 32) (i : Nat) (hi : i < 64) :
         wave = str(legacy).lower()
         return f"""
 theorem {name} (active : BitVec {width}) (old : BitVec 32) (x : Nat → BitVec 32)
-    (i : Fin {width}) :
+    (prior : RjArith.Vgpr {width}) (i : Fin {width}) :
     let p := active.getLsbD
-    let value := fun j => RjArith.Lane.cndmaskWord false 0 (p j) 0 0 (x j)
+    let wide := orSaveexec (BitVec.allOnes {width}) active
+    let value := fun j => if p j then x j else 0
+    let inputs := RjArith.Vgpr.mapExec wide.exec prior fun j =>
+      RjArith.Lane.cndmaskWord false 0 (wide.d.getLsbD j) prior[j] 0 (x j)
+    wide.d = active ∧ wide.exec = BitVec.allOnes {width} ∧ inputs[i] = value i ∧
     atomicMasks active (electionMask active) ∧ atomicBroadcast active old ∧
       (BitVec.ofNat 32 (laneRank p i) = 0 ↔ ∀ j < i.val, p j = false) ∧
       scanStep ∧
@@ -7349,14 +7353,20 @@ theorem {name} (active : BitVec {width}) (old : BitVec 32) (x : Nat → BitVec 3
       old + scanSum value (inclusive {width - 1}) = serialScan p x old {width} ∧
       (carryLane .add false old (scanSum value (shifted {wave} i)) false).1 =
         serialScan p x old i := by
-  refine ⟨atomicMasksOk (by decide) active _, atomicBroadcastOk (by decide) active old,
+  have full : (orSaveexec (BitVec.allOnes {width}) active).exec = BitVec.allOnes {width} := by
+    simp only [orSaveexec, storeExec, BitVec.or_allOnes]
+  refine ⟨rfl, full, ?_, atomicMasksOk (by decide) active _, atomicBroadcastOk (by decide) active old,
     rankZero (by decide) _ i, scanStepOk, ?_, ?_, ?_⟩
+  · have live := BitVec.getElem_allOnes i.val i.isLt
+    simp only [full, RjArith.Vgpr.mapExec, Fin.getElem_fin, Vector.getElem_ofFn, voteWord,
+      BitVec.getLsbD_eq_getElem i.isLt, live, ↓reduceIte]
+    rfl
   · simp [scanSum, List.sum_append, scanAdd]
   · rw [show inclusive {width - 1} = List.range {width} by decide +kernel]
-    simp only [voteWord, serialScan_eq]
+    simp only [serialScan_eq]
   · have order : ∀ j : Fin {width}, shifted {wave} j = List.range j := by decide +kernel
     rw [order i]
-    simp only [voteWord, serialScan_eq, scanAdd]
+    simp only [serialScan_eq, scanAdd]
 #print axioms {name}
 """
     if pair[0] in ("wqm_atomic", "wqm_constant"):
