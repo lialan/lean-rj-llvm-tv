@@ -8284,7 +8284,7 @@ def mir_clause(src, dst, limit):
     return "clause", source, tuple(flat), tuple(bundles), limit
 
 
-def checked_block(name, body, prefix, liveins=None):
+def checked_block(name, body, prefix, liveins=None, actual=None):
     raw = [
         s.strip()
         for s in body.splitlines()
@@ -8303,6 +8303,8 @@ def checked_block(name, body, prefix, liveins=None):
         "incomplete MIR checks",
     )
     dst = [op for _, op in checks[3:]]
+    if actual is not None:
+        require(mir_body(actual[name]) == raw[2:4] + dst, "llc differs from MIR checks")
     return raw[4:], dst
 
 
@@ -8732,7 +8734,7 @@ def ordered_cases(blocks, line, actual=None):
             yield name, line, "mir_ordered", (src, dst, label, pair), ""
 
 
-def wait_cases(after, blocks):
+def wait_cases(after, blocks, emitted):
     require(blocks, "missing wait tests")
     for line, text in enumerate(after.splitlines(), 1):
         if not text.startswith("# RUN: "):
@@ -8743,9 +8745,10 @@ def wait_cases(after, blocks):
             text,
         )
         require(run, "unsupported wait run")
+        actual = emitted(line, "amdgpu" + run[1], blocks)
         for name, body in blocks.items():
             try:
-                src, dst = checked_block(name, body, run[3])
+                src, dst = checked_block(name, body, run[3], actual=actual)
                 pair = mir_wait(src, dst, run[1], bool(run[2]))
             except ValueError as e:
                 yield name, line, "mir_wait", None, str(e)
@@ -9375,6 +9378,19 @@ def mir_cases(before, after, output=None):
     def runs(text):
         return re.findall(r"^# RUN: (.+)$", text, re.M)
 
+    def emitted(line, triple, blocks):
+        if not output:
+            return None
+        text = output(line)[-1]
+        require(
+            re.findall(r'^  target triple = "(.+)"$', text, re.M) == [triple]
+            and not re.search(r'"target-(cpu|features)"', after + text),
+            "unexpected MIR target",
+        )
+        actual = documents(text)
+        require(actual.keys() == blocks.keys(), "different MIR functions")
+        return actual
+
     commands = runs(after)
     if (
         not before
@@ -9440,7 +9456,7 @@ def mir_cases(before, after, output=None):
         and "INLINEASM " in after
         and any("-run-pass=si-insert-waitcnts " in cmd for cmd in commands)
     ):
-        yield from wait_cases(after, documents(after))
+        yield from wait_cases(after, documents(after), emitted)
         return
     if not before and any("si-insert-hard-clauses" in cmd for cmd in commands):
         yield from clause_cases(after, documents(after))
@@ -9544,16 +9560,8 @@ def mir_cases(before, after, output=None):
         for line, run in enumerate(after.splitlines(), 1):
             if not run.startswith("# RUN: "):
                 continue
-            text = output(line)[-1]
             triple = run.split("-mtriple=")[1].split()[0]
-            require(
-                re.findall(r'^  target triple = "(.+)"$', text, re.M) == [triple]
-                and not re.search(r'"target-(cpu|features)"', after + text),
-                "unexpected MODE target",
-            )
-            actual = documents(text)
-            require(actual.keys() == blocks.keys(), "different MIR functions")
-            mode_outputs.append(actual)
+            mode_outputs.append(emitted(line, triple, blocks))
     prefixes = set()
     for run in commands:
         require(run.startswith("llc ") and "| FileCheck " in run, "unsupported MIR run")

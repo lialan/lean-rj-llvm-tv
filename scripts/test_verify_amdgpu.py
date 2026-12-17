@@ -1267,7 +1267,7 @@ body: |
 
         self.assertEqual(emitted(output)[-1], extract(doc)[-1])
         self.assertIsNone(emitted(output.replace("killed $vgpr1_vgpr2", "$vgpr3_vgpr4")))
-        with self.assertRaisesRegex(ValueError, "MODE target"):
+        with self.assertRaisesRegex(ValueError, "MIR target"):
             emitted(output.replace("amdgpu9.00", "amdgpu13.10"))
         with self.assertRaisesRegex(ValueError, "different MIR functions"):
             emitted(output.replace("name: f", "name: g"))
@@ -4087,6 +4087,36 @@ body: |
         src[1] = valu.replace("$vgpr6", "$vgpr3")
         with self.assertRaisesRegex(ValueError, "interfering"):
             verifier.mir_wait(src, entry + src, "12.50", True)
+
+    def test_mir_wait_output(self):
+        run = "# RUN: llc -mtriple=amdgpu12.50 -amdgpu-expert-scheduling-mode -run-pass=si-insert-waitcnts %s -o - | FileCheck -check-prefix=GFX1250 %s"
+        header = "---\nname: f\nbody: |\n  bb.0:\n    liveins: $vgpr1, $vgpr4_vgpr5\n"
+        asm = 'INLINEASM &"v_sin_f32 $0, $1", sideeffect attdialect, regdef:VGPR_32, def $vgpr2, reguse:VGPR_32, $vgpr1'
+        store = "GLOBAL_STORE_DWORD $vgpr4_vgpr5, $vgpr2, 0, 0, implicit $exec"
+        wait = "S_WAITCNT_DEPCTR .VaVdst_0"
+        src = [asm, store, "S_ENDPGM 0"]
+        dst = [
+            "S_SETREG_IMM32_B32 2, 2074, implicit-def $mode, implicit $mode",
+            "S_WAIT_LOADCNT_DSCNT .Loadcnt_0_Dscnt_0",
+            "S_WAIT_KMCNT 0",
+            asm, wait, store, "S_ENDPGM 0",
+        ]
+        text = run + "\n" + header + "    ; GFX1250-LABEL: name: f\n"
+        text += "    ; GFX1250: liveins: $vgpr1, $vgpr4_vgpr5\n"
+        text += "".join(f"    ; GFX1250-NEXT: {op}\n" for op in ["{{  $}}", *dst])
+        text += "".join(f"    {op}\n" for op in src) + "...\n"
+        output = '  target triple = "amdgpu12.50"\n' + header
+        output += "".join(f"    {op}\n" for op in dst) + "...\n"
+
+        def emitted(body):
+            (row,) = verifier.mir_cases("", text, lambda _: [body])
+            return row[3]
+
+        self.assertIsNotNone(emitted(output))
+        self.assertIsNone(emitted(output.replace(wait, "")))
+        self.assertIsNone(emitted(output.replace("liveins: $vgpr1", "liveins: $vgpr0")))
+        with self.assertRaisesRegex(ValueError, "target"):
+            emitted(output.replace("12.50", "12.00"))
 
     def test_mir_clause(self):
         store = (
