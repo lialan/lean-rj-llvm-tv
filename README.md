@@ -546,6 +546,11 @@ The `kind` column identifies the property proved. Each check has a limited scope
   have live-ins in each block, including the branch successor.
   It assumes shared instruction results (including undefined values),
   the same active lanes and completed loads. This excludes hardware timing.
+* `loop_align` checks the GFX950 loop back edge and its alignment metadata.
+  For each possible word offset it verifies that the eight-byte multiply
+  fits a 32-byte fetch window and that explicit 64- or 128-byte requests
+  are honored. With `--llc-output` it checks the full head assembly.
+  This assumes standard `.p2align` semantics and excludes object layout.
 * `global_cfs` checks GFX1310 volatile i32 loads and stores and agent-scope
   acquire atomic adds. Lean checks the fill size, scope and return hint
   against the IR. The extractor checks adjacent waits and invalidation

@@ -1201,6 +1201,57 @@ ret <2 x i8> %r
                     ir, ops[:i] + [ops[i].replace(old, new)] + ops[i + 1 :]
                 )
 
+    def test_loop_alignment(self):
+        text = """; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa < %s | FileCheck %s
+define amdgpu_kernel void @f(double %x, i32 %n) {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0: ; %entry
+; CHECK-NEXT: .p2align 6
+; CHECK-NEXT: .LBB0_1: ; %body
+; CHECK-NEXT: ; =>This Inner Loop Header: Depth=1
+; CHECK-NEXT: v_mul_f64 v[0:1], v[0:1], v[0:1]
+; CHECK-NEXT: s_add_i32 s1, s1, 1
+; CHECK-NEXT: s_cmp_ge_i32 s1, s0
+; CHECK-NEXT: s_cbranch_scc0 .LBB0_1
+; CHECK-NEXT: s_endpgm
+entry:
+  br label %header
+header:
+  %i = phi i32 [ 0, %entry ], [ %i.next, %body ]
+  %acc = phi double [ %x, %entry ], [ %acc.next, %body ]
+  %cmp = icmp slt i32 %i, %n
+  br i1 %cmp, label %body, label %exit
+body:
+  %acc.next = fmul double %acc, %acc
+  %i.next = add i32 %i, 1
+  br label %header, !llvm.loop !0
+exit:
+  ret void
+}
+!0 = distinct !{!0, !1}
+!1 = !{!"llvm.loop.align", i32 64}
+"""
+        asm = '.amdgcn_target "amdgpu9.50-amd-amdhsa-unknown-gfx950"\nf:\n'
+        asm += "\n".join(verifier.checks(text, {"CHECK"}, full=True)) + "\n.Lfunc_end0:\n"
+
+        def extract(src, actual=None):
+            output = (lambda _: [actual]) if actual else None
+            (row,) = verifier.cases("", src, output)
+            self.assertEqual(row[2], "loop_align")
+            return row[3] and row[3][-1]
+
+        default = text.replace(", !llvm.loop !0", "").replace(".p2align 6", ".p2align 5, , 4")
+        self.assertIsNone(extract(text, asm.replace("align 6", "align 6, , 4")))
+        self.assertIsNone(extract(text.replace("align 6", "align 6, , 4")))
+        self.assertIsNone(extract(text.replace("!0, !1", "!0, !2")))
+        self.assertIsNone(extract(text.replace("i32 64", "i32 128")))
+        self.assertIsNone(extract(text.replace("scc0 .LBB0_1", "scc0 .LBB0_2")))
+        self.assertIsNone(extract(default.replace(", , 4", "")))
+        self.check_proofs(
+            [extract(text, asm.replace("align 6", "align\t6")), extract(default)],
+            [("loop_align", 64, 6, 4), ("loop_align", 0, 5, 0)],
+        )
+
     def test_xor_shuffle(self):
         source = """define i32 @f(i32 %val) {
 %lo = call i32 @llvm.amdgcn.mbcnt.lo(i32 -1, i32 0)

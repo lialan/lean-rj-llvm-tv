@@ -5800,6 +5800,21 @@ theorem {name} (initial : Nat → BitVec 32) :
   repeat' first | rfl | constructor
 #print axioms {name}
 """
+    if pair[0] == "loop_align":
+        _, requested, power, limit = pair
+        policy = (
+            f"start % {requested} = 0" if requested else "padding ≤ 4"
+        )
+        return f"""
+theorem {name} : ∀ word : Fin 32,
+    let pc := 4 * word.val
+    let alignment := 2 ^ {power}
+    let gap := (alignment - pc % alignment) % alignment
+    let padding := if gap ≤ {limit} then gap else 0
+    let start := pc + padding
+    {policy} ∧ start % 32 + 8 ≤ 32 := by decide +kernel
+#print axioms {name}
+"""
     if pair[0] == "shuffle":
         _, wave, lhs, rhs = pair
         return f"""
@@ -7832,6 +7847,66 @@ def wmma_cases(before, after, output):
             yield fn, line, "wmma_scale", (a, b, "scale VGPRs", proof), ""
 
 
+def loop_alignment(module, ir, ops):
+    # Match metadata on the back edge, not an unrelated alignment in the module.
+    require(
+        ir.count("header:") == ir.count("body:") == 1
+        and sum(op.startswith("br ") for op in ir) == 3,
+        "unsupported GFX950 loop",
+    )
+    body = ir.index("body:")
+    require(
+        body > ir.index("header:")
+        and ir[body - 1] == "br i1 %cmp, label %body, label %exit"
+        and ir[body + 1 : body + 3]
+        == [
+            "%acc.next = fmul double %acc, %acc",
+            "%i.next = add i32 %i, 1",
+        ]
+        and ir[body + 4 : body + 5] == ["exit:"],
+        "unsupported GFX950 loop body",
+    )
+    edge = re.fullmatch(r"br label %header(?:, !llvm\.loop !(\d+))?", ir[body + 3])
+    require(edge, "unsupported GFX950 back edge")
+
+    def metadata(index, pattern):
+        nodes = re.findall(rf"^!{index} = (.*)$", module, re.M)
+        match = len(nodes) == 1 and re.fullmatch(pattern, nodes[0])
+        require(match, "missing or ambiguous loop metadata")
+        return match[1]
+
+    requested = 0
+    if edge[1]:
+        node = metadata(edge[1], r"distinct !\{!" + edge[1] + r", !(\d+)\}")
+        requested = int(metadata(node, r'!\{!"llvm\.loop\.align", i32 (64|128)\}'))
+
+    directives = [i for i, op in enumerate(ops) if op.startswith(".p2align")]
+    require(len(directives) == 1, "missing or ambiguous loop alignment")
+    i = directives[0]
+    align = re.fullmatch(r"\.p2align ([567])(, , 4)?", ops[i])
+    require(
+        align
+        and i + 6 < len(ops)
+        and re.fullmatch(r"\.LBB\d+_\d+:", ops[i + 1])
+        and ops[i + 2] == "; =>This Inner Loop Header: Depth=1"
+        and re.fullmatch(
+            r"v_mul_f64 v\[\d+:\d+\], v\[\d+:\d+\], v\[\d+:\d+\]", ops[i + 3]
+        )
+        and ops[i + 4].startswith("s_add_i32 ")
+        and ops[i + 5].startswith("s_cmp_ge_i32 ")
+        and ops[i + 6] == "s_cbranch_scc0 " + ops[i + 1][:-1],
+        "unmatched GFX950 loop header or branch",
+    )
+    power = int(align[1])
+    require(
+        (2**power == requested and not align[2])
+        if requested
+        else (power == 5 and align[2]),
+        "wrong loop alignment or padding limit",
+    )
+    return "loop_align", requested, power, 4 if align[2] else 2**power
+
+
 def cases(before, after, output=None):
     if "-stress-regalloc=" in after and "@llvm.amdgcn.wmma.scale." in after:
         yield from wmma_cases(before, after, output)
@@ -8007,6 +8082,23 @@ def cases(before, after, output=None):
                 if "-debug-only=legalizedag " in runs[line][0]:
                     kind = "dag_mulhi"
                     result = dag_mulhi(ir, body, new)
+                elif (
+                    kind == "added"
+                    and ir[0].startswith("define amdgpu_kernel ")
+                    and any(op.startswith(".p2align ") for op in b)
+                    and runs[line][0].strip() == "; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa < %s"
+                ):
+                    kind = "loop_align"
+                    contiguous_checks(body, new, fn, loop=True)
+                    ops = checks(body, new, full=True)
+                    if output:
+                        target = "amdgpu9.50-amd-amdhsa-unknown-gfx950"
+                        actual = function_output(output(line)[-1], fn, target, full=True)
+                        require(
+                            [op.replace("\t", " ") for op in actual] == ops,
+                            "emitted loop disagrees with checks",
+                        )
+                    result = ir, ops, "loop padding", loop_alignment(after, ir, ops)
                 elif (
                     kind == "added"
                     and ir[0].startswith("define amdgpu_kernel ")
@@ -11662,6 +11754,10 @@ def render_comment(template, base, head, totals, revision):
         "mir_xcnt_values": (
             "XCNT allocation dataflow",
             "We compared register inputs at each operation and program exit, assuming shared instruction results, EXEC and completed loads. This excludes memory timing.",
+        ),
+        "loop_align": (
+            "GFX950 loop alignment",
+            "We checked the padding policy for an eight-byte loop header at every word offset, assuming standard .p2align semantics. This excludes final object layout and loop arithmetic.",
         ),
         "global_cfs": (
             "global cache policy",
