@@ -5105,6 +5105,14 @@ def added(body, b):
 
 
 def theorem(name, pair):
+    if pair[0] == "abi_flag":
+        _, merge, width, expected = pair
+        return f"""
+theorem {name} :
+    (if {merge} ≠ 1 then "MERGE" else if {width} ≠ 32 then "TYPE" else "OK") =
+      "{expected}" := by decide
+#print axioms {name}
+"""
     if pair[0] == "descriptor":
         _, expected, actual, uniform, guard = pair
         assumptions = [f"{x.replace('lane ', 'first ')} = {x}" for x in uniform]
@@ -9165,6 +9173,82 @@ def mir_range_errors(before, after):
                     yield f"{name}: {op} offset={x} width={n} out of range for s{bits}"
 
 
+def abi_tool(bindir, tool, args, data):
+    require(bindir, "ABI probes require --abi-bin from the head revision")
+    try:
+        return subprocess.run(
+            [bindir.resolve() / tool, *args],
+            input=data,
+            capture_output=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"cannot run {tool}: {exc}") from exc
+
+
+def abi_flags(text, bindir):
+    # Only pass isolated, fully parsed metadata to llvm-as. Never execute RUN text.
+    header, *parts = re.split(r"^;--- (\w+\.ll)\n", text, flags=re.M)
+    runs = {}
+    for line, raw in enumerate(header.splitlines(), 1):
+        if not raw.startswith("; RUN:") or raw == "; RUN: split-file %s %t":
+            continue
+        m = re.fullmatch(
+            r"; RUN: (not )?llvm-as --disable-output < %t/(\w+\.ll)"
+            r"(?: 2>&1 \| FileCheck %s --check-prefix=(MERGE|TYPE))?",
+            raw,
+        )
+        require(
+            m and bool(m[1]) == bool(m[3]) and m[2] not in runs, "unsupported ABI RUN"
+        )
+        runs[m[2]] = (line, m[3] or "OK")
+    require(
+        runs and len(parts) == 2 * len(runs) and set(parts[::2]) == runs.keys(),
+        "ABI split inputs do not match RUN lines",
+    )
+    diagnostics = {
+        "MERGE": "'amdgpu_abi_waves_per_eu' module flag must use 'error' merge behaviour",
+        "TYPE": "'amdgpu_abi_waves_per_eu' module flag must have a constant i32 value",
+    }
+    for name, module in zip(parts[::2], parts[1::2]):
+        line, expected = runs[name]
+        try:
+            m = re.fullmatch(
+                r"!llvm.module.flags = !\{!0\}\n"
+                r'!0 = !\{i32 ([17]), !"amdgpu_abi_waves_per_eu", '
+                r'(?:i([1-9][0-9]{0,2}) [0-9]{1,40}|!"[0-9]+")\}',
+                module.strip(),
+            )
+            require(m, "unsupported ABI module flag")
+            run = abi_tool(bindir, "llvm-as", ["--disable-output"], module.encode())
+            errors = run.stderr.decode().splitlines()
+            if expected == "OK":
+                require(run.returncode == 0 and not errors, "expected llvm-as success")
+            else:
+                diagnostic = diagnostics[expected]
+                require(
+                    f"; {expected}: {diagnostic}" in header.splitlines()
+                    and run.returncode == 1
+                    and errors[-1:] == [diagnostic],
+                    "unexpected ABI flag diagnostic",
+                )
+            pair = ("abi_flag", int(m[1]), int(m[2] or 0), expected)
+            yield (
+                name,
+                line,
+                "abi_flag",
+                (module.splitlines(), errors, expected, pair),
+                "",
+            )
+        except ValueError as e:
+            yield name, line, "abi_flag", None, str(e)
+
+
+ABI_TESTS = {
+    "llvm/test/Verifier/AMDGPU/module-flag-abi-waves-per-eu.ll": abi_flags,
+}
+
+
 def result_summary(totals):
     output = "\n".join(
         f"{kind} {status} {n}" for (kind, status), n in sorted(totals.items())
@@ -9537,6 +9621,11 @@ def main():
         type=Path,
         help="directory of trusted InstCombine IR by head revision, test name and RUN line",
     )
+    parser.add_argument(
+        "--abi-bin",
+        type=Path,
+        help="trusted LLVM head binary directory for AMDGPU ABI probes",
+    )
     parser.add_argument("--pr", type=int, help="llvm-project PR number")
     parser.add_argument("--base", help="full base commit hash")
     parser.add_argument("--head", help="full head commit hash")
@@ -9556,7 +9645,8 @@ def main():
             "llvm/test/Transforms/InstCombine/AMDGPU/wave-shuffle-patterns.ll",
             "llvm/test/Transforms/InstCombine/AMDGPU/wave-shuffle-patterns-wave64.ll",
         )
-        if not shuffle and not path.startswith(ROOT):
+        abi = ABI_TESTS.get(path)
+        if not abi and not shuffle and not path.startswith(ROOT):
             if item.get("previous_filename", "").startswith(ROOT):
                 rows.append(
                     (
@@ -9569,14 +9659,14 @@ def main():
                     )
                 )
             continue
-        label = Path(path).name if shuffle else path[len(ROOT) :]
+        label = Path(path).name if shuffle or abi else path[len(ROOT) :]
         try:
             require(
                 path.endswith((".ll", ".mir"))
                 and item["status"] in ("added", "modified"),
                 "unsupported file or change type",
             )
-            before = fetch(base, path) if item["status"] == "modified" else ""
+            before = fetch(base, path) if not abi and item["status"] == "modified" else ""
             after = fetch(head, path)
             extract = mir_cases if path.endswith(".mir") else cases
 
@@ -9598,7 +9688,9 @@ def main():
                 require(file.is_file(), f"missing opt output for RUN line {line}")
                 return file.read_text()
 
-            if shuffle:
+            if abi:
+                rows_for_file = abi(after, args.abi_bin)
+            elif shuffle:
                 rows_for_file = shuffle_cases(
                     before, after, read_opt if args.opt_output else None
                 )
@@ -9656,7 +9748,7 @@ def main():
             print(status, kind, label, fn, line, lemma, reason, sep="\t", file=log)
     output, exit_status = result_summary(totals)
     print(output or "No comparable AMDGPU test sequences")
-    if not args.llc_output and not args.opt_output:
+    if not args.llc_output and not args.opt_output and not args.abi_bin:
         comment(out, base, head, totals)
     return exit_status
 

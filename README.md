@@ -349,6 +349,12 @@ operations, including bitfields and high products of signed or unsigned 24-bit i
 The extractor and operand mapping are trusted. The verifier reads expected output
 without running `llc` or `opt`. It does not check whole functions.
 
+Use `--abi-bin DIR` to probe selected AMDGPU ABI tests with trusted tools
+built from the head revision. The verifier runs fixed commands on parsed inputs,
+never the test's RUN commands. Tool provenance is trusted. Missing tools or
+unexpected diagnostics leave the corresponding cases `UNKNOWN`. This mode
+skips PR comment generation.
+
 For incomplete LDS address or EXEC operand checks, pass `--llc-output DIR`.
 Save the unfiltered stdout of the corresponding `llc` command at each revision
 as `DIR/<full SHA>/<relative test path>.<RUN line>.txt`. Paths are relative to
@@ -364,6 +370,9 @@ names. Without this option the checks use FileCheck expectations alone.
 
 The `kind` column identifies the property proved. Each check has a limited scope.
 
+* `abi_flag` checks individual `amdgpu_abi_waves_per_eu` modules with
+  `llvm-as`. Lean checks the observed outcome against the Error merge and
+  constant i32 requirements. The IR flag does not impose an occupancy range.
 * `mir_descriptor` uses saved GFX1201 MIR after `si-fix-sgpr-copies`.
   It compares all four descriptor words and the offset against per-lane
   source values. Entry broadcasts require a direct scalar use and assume

@@ -8,6 +8,7 @@ from collections import Counter
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+from subprocess import CompletedProcess
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +28,42 @@ define i32 @f(i32 %x) {{
 
 
 class SliceTests(unittest.TestCase):
+    def test_abi_flags(self):
+        text = """; RUN: split-file %s %t
+; RUN: llvm-as --disable-output < %t/large.ll
+; RUN: not llvm-as --disable-output < %t/truncated.ll 2>&1 | FileCheck %s --check-prefix=TYPE
+; TYPE: 'amdgpu_abi_waves_per_eu' module flag must have a constant i32 value
+;--- large.ll
+!llvm.module.flags = !{!0}
+!0 = !{i32 1, !"amdgpu_abi_waves_per_eu", i32 999}
+;--- truncated.ll
+!llvm.module.flags = !{!0}
+!0 = !{i32 1, !"amdgpu_abi_waves_per_eu", i64 4294967298}
+"""
+        self.assertTrue(all(r[3] is None for r in verifier.abi_flags(text, None)))
+        with patch.object(verifier, "abi_tool") as tool:
+            tool.side_effect = [
+                CompletedProcess([], 0, stderr=b""),
+                CompletedProcess(
+                    [], 1, stderr=text.split("; TYPE: ")[1].splitlines()[0].encode()
+                ),
+            ]
+            rows = list(verifier.abi_flags(text, ROOT))
+            self.assertEqual(
+                [r[:2] for r in rows], [("large.ll", 2), ("truncated.ll", 3)]
+            )
+            self.assertIn(b"i64 4294967298", tool.call_args.args[-1])
+            tool.side_effect = None
+            tool.return_value = CompletedProcess([], 1, stderr=b"unrelated error")
+            self.assertTrue(all(r[3] is None for r in verifier.abi_flags(text, ROOT)))
+            with self.assertRaisesRegex(ValueError, "split"):
+                list(verifier.abi_flags(text.replace("large.ll", "absent.ll", 1), ROOT))
+        self.check_proofs(
+            [r[3][-1] for r in rows]
+            + [("abi_flag", 7, 32, "MERGE"), ("abi_flag", 1, 0, "TYPE")],
+            [("abi_flag", 1, 64, "OK")],
+        )
+
     def test_changed_configuration(self):
         before = fixture("v_mov_b32_e32 v0, v0")
         with self.assertRaisesRegex(ValueError, "RUN"):
