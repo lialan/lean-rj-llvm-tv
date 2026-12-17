@@ -472,6 +472,12 @@ The `kind` column identifies the property proved. Each check has a limited scope
   extractor checks the reported zero scratch size and occupancy of one in
   assembly, and whether local reassignment candidates appear in the final
   three runs. It does not prove allocator decisions or hardware occupancy.
+* `mir_ordered` checks GFX1250 DS dependencies assuming same-pipeline
+  completion order and ordered wide XDL writes. For a single wide matrix-scale
+  successor at `VA_VDST(2)`, Lean proves sufficiency if both decrements are
+  ordered and exhibits a pending dependency if only one must be ordered.
+  This row stays `UNKNOWN` because the counter model cannot establish
+  hardware ordering.
 * `mir_wait` checks the placement of GFX12 `VA_VDST(0)` immediately before a
   global load or store with a read-after-write, write-after-read or write-after-write
   conflict with inline assembly in expert scheduling mode. It checks absence for

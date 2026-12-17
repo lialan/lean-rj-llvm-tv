@@ -3338,6 +3338,34 @@ can reassign: %43 from $vgpr1 to $vgpr2
             with self.assertRaises(ValueError):
                 verifier.mir_lo256(src, bad)
 
+    def test_ordered_scale_wait(self):
+        regs = "$vgpr0_vgpr1_vgpr2_vgpr3_vgpr4_vgpr5_vgpr6_vgpr7"
+        scale = f"{regs} = V_WMMA_SCALE_F32_16X16X128_F8F6F4_f8_f8_w32_twoaddr {regs}, 0, implicit $exec"
+        mov = "$vgpr30 = V_MOV_B32_e32 $vgpr31, implicit $exec"
+        store = "DS_WRITE_B32_gfx9 $vgpr35, $vgpr30, 0, 0, implicit $exec"
+        wait = "S_WAITCNT_DEPCTR .VaVdst_2"
+        proofs = {}
+        for threshold in (1, 2, 3):
+            path = [mov, scale, wait.replace("_2", f"_{threshold}"), store]
+            with patch.object(verifier, "ordered_paths", return_value=([], [], [path])):
+                row = next(verifier.ordered_cases({"kernel": ""}, 1))
+            proofs[row[3][-1]] = f"case{threshold}"
+            self.assertEqual(bool(row[4]), threshold == 2)
+        with self.assertRaisesRegex(ValueError, "matrix-scale dependency"):
+            verifier.ordered_wait([mov, scale, wait, store.replace("vgpr30", "vgpr0")])
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(
+                verifier,
+                "prepare_model",
+                return_value=ROOT / ".lake/packages/lean-rj-arith",
+            ),
+        ):
+            self.assertEqual(
+                verifier.verify(Path(tmp), proofs),
+                {"case1": "PROVED", "case2": "UNKNOWN"},
+            )
+
     def test_ordered_wait(self):
         mov = "$vgpr30 = V_MOV_B32_e32 $vgpr31, implicit $exec"
         trans = "$vgpr32 = V_EXP_F32_e32 $vgpr29, implicit $mode, implicit $exec"

@@ -5327,6 +5327,20 @@ theorem {name} (other : BitVec {width}) :
   decide +kernel
 #print axioms {name}
 """
+    if pair[0] == "scale_order":
+        # The second decrement need not be ordered in the weaker model.
+        return f"""
+theorem {name} :
+    (∀ d first second other : Nat, d ≤ first → d ≤ second →
+      d + first + second + other ≤ {pair[1]} → d = 0) ∧
+    (∃ d first second other : Nat, d ≤ first ∧ second < d ∧
+      d + first + second + other ≤ {pair[1]} ∧ d ≠ 0) := by
+  constructor
+  · intros
+    omega
+  · exact ⟨1, 1, 0, 0, by decide⟩
+#print axioms {name}
+"""
     if pair[0] == "ordered":
         # Each variable is an outstanding count at a wait. A pending
         # dependency forces every ordered successor to remain pending.
@@ -5714,6 +5728,9 @@ def verify(out, proofs):
             single.write_text(IMPORTS + LEMMAS + theorem(name, pair))
             passed.update(check(model, single, out / f"{name}.log") or {})
     for pair, name in proofs.items():
+        if pair[0] == "scale_order" and passed.get(name) == "PROVED":
+            # A conditional bound cannot establish hardware ordering.
+            passed[name] = "UNKNOWN"
         mismatch = pair[0] in ("bfe_width", "mixed_ovfl") or (
             pair[0] in ("infinity", "bf8_constant") and pair[3] != pair[-1]
         )
@@ -8246,6 +8263,7 @@ def mir_wait(src, dst, arch, expert):
 # GFX1250 VA_VDST events. Check tuple widths before using destination size
 # to classify ordered XDLs. The F32-input WMMA uses the core pipeline.
 VALU_PIPES = {
+    "V_WMMA_SCALE_F32_16X16X128_F8F6F4_f8_f8_w32_twoaddr": ("scale", 8),
     "V_MOV_B32_e32": ("core", 1),
     "V_ADD_F32_e32": ("core", 1),
     "V_EXP_F32_e32": ("trans", 1),
@@ -8265,15 +8283,11 @@ def valu_event(op):
         rf"({vgpr}) = (\w+) ((?:(?:{vgpr}|[018]), )+)(?:implicit \$mode, )?implicit \$exec",
         op,
     )
-    require(
-        not (m and m[2].startswith("V_WMMA_SCALE_")),
-        "ordering of second matrix-scale increment unknown",
-    )
     require(m and m[2] in VALU_PIPES, "unsupported VA_VDST event")
     pipe, width = VALU_PIPES[m[2]]
     writes, reads = (set(map(int, re.findall(r"vgpr(\d+)", s))) for s in (m[1], m[3]))
     require(writes == set(range(min(writes), min(writes) + width)), "bad VALU tuple")
-    return pipe, pipe == "xdl" and width >= 8, reads, writes
+    return pipe, pipe in ("xdl", "scale") and width >= 8, reads, writes
 
 
 def ordered_wait(path):
@@ -8297,11 +8311,16 @@ def ordered_wait(path):
             for i, (pipe, _, reads, writes) in enumerate(events):
                 if not (writes & (uses | defs) or reads & defs):
                     continue
+                require(pipe != "scale", "unsupported matrix-scale dependency")
                 require(waited and waited[0] > i, "unwaited DS dependency")
                 end, threshold = waited
                 later = tuple(
                     p == pipe or fence for p, fence, *_ in events[i + 1 : end]
                 )
+                # A wide scale successor supplies one ordered decrement.
+                # Only use its second increment in a conditional bound.
+                if threshold == 2 and end == i + 2 and events[i + 1][0] == "scale":
+                    later = (True, None)
                 goals.append((threshold, later))
         elif op != "S_NOP 0":
             events.append(valu_event(op))
@@ -8406,15 +8425,17 @@ def ordered_cases(blocks, line):
             src, dst, paths = ordered_paths(name, body)
             goals = tuple(g for path in paths for g in ordered_wait(path))
             require(goals, "no DS dependencies")
+            conditional = any(None in later for _, later in goals)
+            require(not conditional or len(goals) == 1, "multiple scale dependencies")
         except ValueError as e:
             yield name, line, "mir_ordered", None, str(e)
         else:
             yield name, line, "mir_ordered", (
                 src,
                 dst,
-                "VA_VDST safety",
-                ("ordered", goals),
-            ), ""
+                "conditional VA_VDST bound" if conditional else "VA_VDST safety",
+                ("scale_order", goals[0][0]) if conditional else ("ordered", goals),
+            ), "ordering of second matrix-scale increment unknown" if conditional else ""
 
 
 def wait_cases(after, blocks):
