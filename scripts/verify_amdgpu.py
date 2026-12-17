@@ -6025,6 +6025,23 @@ private def shifted (wave : Bool) (i : Nat) :=
 
 private def scanSum (value : Nat → BitVec 32) (xs : List Nat) :=
   (xs.map value).sum
+
+private def serialScan (p : Nat → Bool) (x : Nat → BitVec 32) (old : BitVec 32) (n : Nat) :=
+  (List.range n).foldl (fun acc i => if p i then acc + x i else acc) old
+
+private theorem serialScan_eq (p : Nat → Bool) (x : Nat → BitVec 32) (old : BitVec 32) (n : Nat) :
+    serialScan p x old n = old + scanSum (fun i => if p i then x i else 0) (List.range n) := by
+  induction n with
+  | zero => simp [serialScan, scanSum]
+  | succ n ih =>
+    unfold serialScan scanSum at *
+    simp only [List.range_succ, List.foldl_append, ih, List.map_append, List.sum_append]
+    cases h : p n <;> simp [h, BitVec.add_assoc]
+
+private theorem scanAdd (a b : BitVec 32) : (carryLane .add false a b false).1 = a + b := by
+  change (a.setWidth 64 + b.setWidth 64 + 0#64).setWidth 32 = _
+  rw [BitVec.add_zero, BitVec.setWidth_add _ _ (by decide)]
+  simp
 """
 
 VOTE_COMPARE = """
@@ -7271,18 +7288,22 @@ theorem {name} (active : BitVec 64) (x : BitVec 32) (i : Nat) (hi : i < 64) :
 theorem {name} (active pred : BitVec {width}) (old : BitVec 32) (x : Nat → BitVec 32)
     (i : Fin {width}) :
     let p := active.getLsbD
-    let value := fun j => if p j then x j else 0
+    let value := fun j => RjArith.Lane.cndmaskWord false 0 (p j) 0 0 (x j)
     atomicMasks active pred ∧ atomicBroadcast active old ∧
       (BitVec.ofNat 32 (laneRank p i) = 0 ↔ ∀ j < i.val, p j = false) ∧
-      (∀ a b, scanSum value (a ++ b) = scanSum value a + scanSum value b) ∧
-      old + scanSum value (inclusive {width - 1}) = old + scanSum value (List.range {width}) ∧
-      old + scanSum value (shifted {wave} i) = old + scanSum value (List.range i) := by
+      (∀ a b, scanSum value (a ++ b) =
+        (carryLane .add false (scanSum value a) (scanSum value b) false).1) ∧
+      old + scanSum value (inclusive {width - 1}) = serialScan p x old {width} ∧
+      (carryLane .add false old (scanSum value (shifted {wave} i)) false).1 =
+        serialScan p x old i := by
   refine ⟨atomicMasksOk (by decide) active pred, atomicBroadcastOk (by decide) active old,
     rankZero (by decide) _ i, ?_, ?_, ?_⟩
-  · simp [scanSum, List.sum_append]
+  · simp [scanSum, List.sum_append, scanAdd]
   · rw [show inclusive {width - 1} = List.range {width} by decide +kernel]
+    simp only [voteWord, serialScan_eq]
   · have order : ∀ j : Fin {width}, shifted {wave} j = List.range j := by decide +kernel
     rw [order i]
+    simp only [voteWord, serialScan_eq, scanAdd]
 #print axioms {name}
 """
     if pair[0] in ("wqm_atomic", "wqm_constant"):

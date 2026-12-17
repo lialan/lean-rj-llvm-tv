@@ -853,6 +853,8 @@ buffer_store_dword v4, off, s[0:3], 0
 s_endpgm"""
         for old, new in [
             ("v1, 0, v0, s10", "v1, 0, v0, s8"),
+            ("v1, 0, v0, s10", "v1, v0, 0, s10"),
+            ("v_add_nc_u32_e32 v4, s4, v0", "v_add_nc_u32_e32 v4, s4, v1"),
             ("s_waitcnt vmcnt(0)", "s_waitcnt vmcnt(1)"),
             ("s_waitcnt_depctr depctr_vm_vsrc(0)", ""),
             ("row_shr:8", "row_shr:4"),
