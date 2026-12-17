@@ -3755,6 +3755,24 @@ define amdgpu_kernel void @f() {
             [loop([]), loop(["s_wait_xcnt 0x1"]), loop(["s_wait_loadcnt 0x0"])],
         )
 
+    def test_async_backedge_load_result(self):
+        ops = [
+            ".LBB2_1:",
+            "v_mov_b32_e32 v2, 0",
+            "global_load_b32 v2, v1, s[6:7]",
+            "s_cmp_lt_u32 s2, s3",
+            "s_cbranch_scc1 .LBB2_1",
+            "s_wait_loadcnt 0x0",
+            "s_endpgm",
+        ]
+        # The wait on exit cannot protect the next iteration.
+        for wait in ([], ["s_wait_xcnt 0x0"], ["s_wait_loadcnt 0x1"]):
+            loop = ops[:1] + wait + ops[1:]
+            with self.assertRaisesRegex(ValueError, "pending vector load"):
+                verifier.async_loop(loop, loop)
+        loop = ops[:1] + ["s_wait_loadcnt 0x0"] + ops[1:]
+        verifier.async_loop(loop, loop)
+
     def test_async_pipeline(self):
         start = ["s_load_b32 s11, s[4:5], 0x44 nv"]
         add = "s_add_co_u32 s6, s8, 8"
@@ -3777,6 +3795,7 @@ define amdgpu_kernel void @f() {
             "s_add_nc_u64 s[6:7], s[6:7], 4",
             "s_wait_xcnt 0x0",
             "s_cmp_lt_i32 s14, s11",
+            "s_wait_loadcnt 0x0",
             "s_cbranch_scc1 .LBB2_1",
             "s_endpgm",
         ]

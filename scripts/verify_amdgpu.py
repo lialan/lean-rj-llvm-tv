@@ -3492,11 +3492,11 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
         if loop is not None:
             if re.fullmatch(r"\.LBB\d+_\d+:", line):
                 require(not loop, "multiple loop headers")
-                loop.append((len(steps), len(events)))
+                loop.append((len(steps), len(events), i))
             if op.startswith("s_cbranch_"):
                 require(op == "s_cbranch_scc1", "unsupported conditional branch")
                 require(len(loop) == 1 and line.split()[-1] + ":" in ops, "bad backedge")
-                loop.append((len(steps), len(events)))
+                loop.append((len(steps), len(events), i))
             if form == "s_wait_xcnt 0x1":
                 require(len(loop) == 1, "expected loop wait")
                 events.append(".wait 1")
@@ -3764,10 +3764,11 @@ def async_loop(a, b):
         bounds = []
         shape, steps, events = kernel_trace(ops, slots, kernarg_xcnt=True, loop=bounds)
         require(len(bounds) == 2, "expected one backedge")
-        (start, first), (end, last) = bounds
+        (start, first, header), (end, last, branch) = bounds
         # Check both immediate exit and one taken backedge. The latter
         # carries pending addresses into writes before the next issue.
         repeated = events[:last] + events[first:]
+        check_kernel_results(ops[:branch] + ops[header:])
         written, live = set(), []
         for reads, copies in steps[start:]:
             live.extend(r for r in reads if r not in written)

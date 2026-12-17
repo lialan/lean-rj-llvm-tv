@@ -400,9 +400,9 @@ load result available. Async LDS transfers share the vector capture group
 but use ASYNCCNT for completion. Neither LOADCNT(0) nor STORECNT(0)
 releases these addresses. A global prefetch contributes only to XCNT.
 It stays in the vector queue across all completion waits.
-For `async_loop`, the check covers exit after one
-iteration and after one taken backedge, carrying pending addresses into
-the second iteration. The extractor supplies the events and counter classes.
+For `async_loop`, the check covers exit after one iteration and after one
+taken backedge, carrying pending addresses and vector load results into the
+second iteration. The extractor supplies the events and counter classes.
 
 For kernel dataflow checks, the extractor rejects reads and overwrites of
 pending global, buffer and typed buffer load results on the fallthrough
