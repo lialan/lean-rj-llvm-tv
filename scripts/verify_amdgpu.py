@@ -5889,6 +5889,191 @@ def kernel_field(ir, b):
     return ir, b, dst, (32, ref, (actual[dst],))
 
 
+VOTE_LEMMAS = """
+private def vote {w : Nat} (a : BitVec w) :=
+  let q := (a ||| (a >>> 1) ||| (a >>> 2) ||| (a >>> 3)) &&& 0x1111111111111111
+  q ||| (q <<< 1) ||| (q <<< 2) ||| (q <<< 3)
+
+private theorem voteResult {w : Nat}
+    (h : w = 32 ∨ w = 64) (a : BitVec w) :
+    (wqm a).1 = vote a := by
+  let m : BitVec w := 0x1111111111111111
+  let b := a ||| (a >>> 1) ||| (a >>> 2) ||| (a >>> 3)
+  let q := b &&& m
+  have disj (i j : Nat) (hij : i < j) (hj : j ≤ 3) :
+      (q <<< i) &&& (q <<< j) = 0 := by
+    have hm : (m <<< i) &&& (m <<< j) = 0 := by
+      have small : i = 0 ∨ i = 1 ∨ i = 2 := by omega
+      have big : j = 1 ∨ j = 2 ∨ j = 3 := by omega
+      rcases h with rfl|rfl <;> rcases small with rfl|rfl|rfl <;>
+        rcases big with rfl|rfl|rfl <;> first | decide +kernel | omega
+    apply BitVec.eq_of_getLsbD_eq
+    intro k hk
+    have := congrArg (fun x => BitVec.getLsbD x k) hm
+    simp [q, BitVec.getLsbD_shiftLeft] at this ⊢
+    grind
+  have mul : q * (15 : BitVec w) = q ||| (q <<< 1) ||| (q <<< 2) ||| (q <<< 3) := by
+    rw [show (15 : BitVec w) = BitVec.twoPow w 0 + BitVec.twoPow w 1 + BitVec.twoPow w 2 + BitVec.twoPow w 3 by
+          rcases h with rfl|rfl <;> decide +kernel]
+    simp only [BitVec.mul_add, BitVec.shiftLeft_zero, BitVec.mul_twoPow_eq_shiftLeft]
+    have base (j : Nat) (hj : 0 < j) (hle : j ≤ 3) : q &&& (q <<< j) = 0 := by
+      simpa using disj 0 j hj hle
+    rw [BitVec.add_eq_or_of_and_eq_zero q, BitVec.add_eq_or_of_and_eq_zero _ (q <<< 2),
+      BitVec.add_eq_or_of_and_eq_zero]
+    all_goals try simp only [BitVec.and_or_distrib_right, BitVec.or_eq_zero_iff]
+    all_goals repeat' first | apply And.intro | apply disj | apply base | decide
+  simp only [wqm, quad, Bool.not_false, withScc, vote, BitVec.ushiftRight_or_distrib,
+    BitVec.or_assoc]
+  simpa [q, b, m, BitVec.or_assoc] using mul
+
+private theorem voteActive {w : Nat}
+    (h : w = 32 ∨ w = 64) (a : BitVec w) : vote a &&& a = a := by
+  let m : BitVec w := 0x1111111111111111
+  have hm : m ||| (m <<< 1) ||| (m <<< 2) ||| (m <<< 3) = ~~~0 := by
+    rcases h with rfl|rfl <;> decide +kernel
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  have := congrArg (fun x => BitVec.getLsbD x i) hm
+  simp [vote, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ushiftRight, hi, m] at this ⊢
+  grind
+
+private theorem voteScc {w : Nat} (h : w = 32 ∨ w = 64) (a : BitVec w) :
+    (wqm a).2 = scc (a != 0) := by
+  change scc ((wqm a).1 != 0) = _
+  rw [voteResult h]
+  by_cases ha : a = 0#w
+  · simp [ha, vote]
+  · have hv : vote a ≠ 0#w := by
+      intro he
+      apply ha
+      simpa [he] using (voteActive h a).symm
+    rw [show (vote a != 0) = true from bne_iff_ne.mpr hv,
+        show (a != 0) = true from bne_iff_ne.mpr ha]
+
+private theorem voteFlip {w : Nat} (a b : BitVec w) :
+    (a ^^^ b) &&& b = ~~~a &&& b := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp [hi]
+  grind
+"""
+
+
+def vote_masks(fn, ir, ops, width):
+    ex, cc, lo, hi = (
+        ("exec", "vcc", "s[0:1]", "s[2:3]") if width == 64 else ("exec_lo", "vcc_lo", "s0", "s1")
+    )
+    call = "call i1 @llvm.amdgcn.wqm.vote"
+    cmp = f"v_cmp_eq_u32_e32 {cc}, v0, v1"
+    select = f"v_cndmask_b32_e64 v0, 0, 1.0, {lo}"
+    wqm = f"s_wqm_b{width}"
+    header = f"define amdgpu_ps float @{fn}"
+    compare = "%c = icmp eq i32 %v0, %v1"
+    result = "%w"
+    if ir[0] == header + "() #1 {":
+        value = ir[2] == f"%w = {call}(i1 true)"
+        body = [f"%w = {call}(i1 {str(value).lower()})"]
+        expected = "vote active" if value else "vote 0"
+        mask = f"{wqm} {lo}, {ex}" if value else f"s_mov_b{width} {lo}, 0"
+        if ops == [mask, select]:
+            actual = "(wqm active).1" if value else "0"
+        else:
+            flag = mask if value else f"s_cmp_lg_u{width} 0, 0"
+            require(
+                ops == [flag, "s_cselect_b32 s0, 1.0, 0", "v_mov_b32_e32 v0, s0"],
+                "unexpected scalar vote selection",
+            )
+            scc = "(wqm active).2" if value else f"(scc ((0 : BitVec {width}) != 0))"
+            actual = f"(if cselect (1 : BitVec 32) 0 {scc} = 1 then ~~~0 else 0)"
+    else:
+        require(ir[0] == header + "(i32 %v0, i32 %v1) #1 {", "unsupported vote arguments")
+        if ops == [cmp, f"{wqm} {lo}, {cc}", select]:
+            body = [compare, f"%w = {call}(i1 %c)"]
+            expected, actual = "vote (pred &&& active)", "(wqm (pred &&& active)).1"
+        else:
+            # Negation may flip all bits or only active bits. Either form
+            # must be masked before the second vote.
+            require(len(ops) == 6, "unsupported vote sequence")
+            first = lo if ops[1] == f"{wqm} {lo}, {cc}" else hi
+            flip = "-1" if first == lo else ex
+            require(
+                ops == [
+                    cmp, f"{wqm} {first}, {cc}", f"s_xor_b{width} {lo}, {first}, {flip}",
+                    f"s_and_b{width} {lo}, {lo}, {ex}", f"{wqm} {lo}, {lo}", select,
+                ],
+                "unmatched nested vote mask",
+            )
+            body = [
+                compare, f"%w1 = {call}(i1 %c)", "%n = xor i1 %w1, true",
+                f"%w2 = {call}(i1 %n)",
+            ]
+            result = "%w2"
+            rhs = "BitVec.allOnes _" if flip == "-1" else "active"
+            expected = "vote (~~~(vote (pred &&& active)) &&& active)"
+            actual = f"(wqm (((wqm (pred &&& active)).1 ^^^ {rhs}) &&& active)).1"
+    require(
+        ir[1:] == [
+            "main_body:", *body, f"%r = select i1 {result}, float 1.0, float 0.0",
+            "ret float %r", "}",
+        ],
+        "unsupported vote IR",
+    )
+    return f"({actual}) &&& active = ({expected}) &&& active"
+
+
+def vote_cases(before, after, output):
+    runs, blocks = parse(after)
+    prev, old = parse(before) if before else ({}, {})
+    require(not re.search(r'"target-(?:cpu|features)"', after), "vote target override")
+    # A default selector run was split into two explicit runs per target.
+    # Check both against the head IR without inferring the old selector.
+    configs = {}
+    for line, (cmd, prefixes) in runs.items():
+        m = re.fullmatch(
+            r"; RUN: llc -global-isel=([01]) -mtriple=(amdgpu(?:8\.02|10\.10|11\.00)) < %s ",
+            cmd,
+        )
+        require(m, "unsupported vote target")
+        configs[line] = (m[2], prefixes)
+    if prev:
+        require(
+            {cmd for cmd, _ in runs.values()} == {
+                cmd.replace("llc ", f"llc -global-isel={isel} ")
+                for cmd, _ in prev.values() for isel in (0, 1)
+            },
+            "unmatched vote targets",
+        )
+    for fn in sorted(old.keys() - blocks.keys()):
+        yield fn, 0, "removed", None, "removed test"
+    for fn, body in blocks.items():
+        ir = [s for x in body.splitlines() if (s := x.partition(";")[0].strip())]
+        for line, (triple, prefixes) in configs.items():
+            try:
+                require(
+                    ir[0].startswith(f"define amdgpu_ps float @{fn}(") and len(ir) >= 6,
+                    "unsupported vote shader",
+                )
+                checked = contiguous_checks(body, prefixes, fn, "; return to shader part epilog")
+                if output:
+                    actual = function_output(
+                        output(line, head_only=True)[-1], fn, ASSEMBLY_TARGETS[triple], full=True
+                    )
+                    require(actual == checked, "emitted vote disagrees with checks")
+                delays = {
+                    "s_delay_alu instid0(SALU_CYCLE_1)",
+                    "s_delay_alu instid0(SALU_CYCLE_1) | instskip(NEXT) | instid1(SALU_CYCLE_1)",
+                    "s_delay_alu instid0(VALU_DEP_1)",
+                    "s_waitcnt_depctr depctr_va_vdst(0)",
+                } if triple == "amdgpu11.00" else set()
+                ops = [x for x in checked[:-1] if x not in delays]
+                width = 64 if triple == "amdgpu8.02" else 32
+                goal = vote_masks(fn, ir, ops, width)
+                result = ir, checked, "active vote masks", ("wqm_vote", width, goal)
+                yield fn, line, "wqm_vote", result, ""
+            except ValueError as e:
+                yield fn, line, "wqm_vote", None, str(e)
+
+
 def ballot(ir, ops):
     # Abstract the vector comparison and uniform predicate after matching
     # the actual operands. VCC is already masked on the compare path.
@@ -6366,6 +6551,18 @@ private theorem dotPack (units grid : Int) (neg : Bool) :
 
 
 def theorem(name, pair):
+    if pair[0] == "wqm_vote":
+        _, width, goal = pair
+        args = "active pred" if "pred" in goal else "active"
+        return f"""
+theorem {name} ({args} : BitVec {width}) :
+    {goal} := by
+  have h : {width} = 32 ∨ {width} = 64 := by decide
+  try simp only [voteResult h, voteActive h, voteFlip, voteScc h, BitVec.xor_allOnes]
+  all_goals simp [vote, cselect, scc]
+  all_goals split <;> simp_all <;> exact BitVec.allOnes_and
+#print axioms {name}
+"""
     if pair[0] == "fdot2":
         if pair[1] == "9.50":
             return f"""
@@ -7302,6 +7499,8 @@ def verify(out, proofs):
     goals = {name: pair for pair, name in proofs.items()}
 
     prelude = IMPORTS + LEMMAS
+    if any(pair[0] == "wqm_vote" for pair in goals.values()):
+        prelude += VOTE_LEMMAS
     if any(pair[-1] in ("bit_select", "scalar_bit_select") for pair in goals.values()):
         prelude += BIT_SELECT_LEMMAS
     if any(pair[0] == "fdot2" for pair in goals.values()):
@@ -8135,6 +8334,7 @@ PAIRED_ASSEMBLY = {
 }
 
 ASSEMBLY_TARGETS = {
+    "amdgpu8.02": "amdgpu8.02-unknown-unknown-unknown-gfx802",
     "amdgpu6.00-amd-amdpal": "amdgpu6.00-amd-amdpal-unknown-gfx600",
     "amdgpu8.03-amd-amdpal": "amdgpu8.03-amd-amdpal-unknown-gfx803",
     "amdgpu9.00-amd-amdpal": "amdgpu9.00-amd-amdpal-unknown-gfx900",
@@ -8881,6 +9081,13 @@ def loop_alignment(module, ir, ops):
 
 
 def cases(before, after, output=None):
+    if (
+        "@llvm.amdgcn.wqm.vote(" in after
+        and "define amdgpu_ps float " in after
+        and "; RUN: llc -global-isel=" in after
+    ):
+        yield from vote_cases(before, after, output)
+        return
     if "codeLenInByte" in before and "s_wait_bvhcnt" in before:
         yield from bvh_size_cases(before, after, output)
         return
@@ -13266,6 +13473,10 @@ def render_comment(template, base, head, totals, revision):
         "offset": (
             "offset calculations",
             "We checked byte offsets on the listed path, assuming the same descriptor and selected lane, with IR no-wrap premises where used. This excludes access validity and load merging.",
+        ),
+        "wqm_vote": (
+            "active quad votes",
+            "We checked vote masks on active lanes against the head IR given the same comparison predicates. This excludes scheduling and floating-point arithmetic.",
         ),
         "ballot": (
             "ballot masks",

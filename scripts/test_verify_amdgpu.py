@@ -497,6 +497,65 @@ define amdgpu_kernel void @f(ptr addrspace(1) %out, i32 %x, i32 %w) {{
                 {"case1": "MISMATCH", "case2": "MISMATCH"},
             )
 
+    def test_wqm_vote(self):
+        text = """; RUN: llc -global-isel=0 -mtriple=amdgpu10.10 < %s | FileCheck %s
+define amdgpu_ps float @f(i32 %v0, i32 %v1) #1 {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0: ; %main_body
+; CHECK-NEXT: v_cmp_eq_u32_e32 vcc_lo, v0, v1
+; CHECK-NEXT: s_wqm_b32 s0, vcc_lo
+; CHECK-NEXT: s_xor_b32 s0, s0, -1
+; CHECK-NEXT: s_and_b32 s0, s0, exec_lo
+; CHECK-NEXT: s_wqm_b32 s0, s0
+; CHECK-NEXT: v_cndmask_b32_e64 v0, 0, 1.0, s0
+; CHECK-NEXT: ; return to shader part epilog
+main_body:
+  %c = icmp eq i32 %v0, %v1
+  %w1 = call i1 @llvm.amdgcn.wqm.vote(i1 %c)
+  %n = xor i1 %w1, true
+  %w2 = call i1 @llvm.amdgcn.wqm.vote(i1 %n)
+  %r = select i1 %w2, float 1.0, float 0.0
+  ret float %r
+}
+"""
+        def row(src, asm=None):
+            def output(line, *, head_only):
+                self.assertTrue(head_only)
+                return [asm]
+
+            return next(verifier.cases("", src, output if asm else None))[3]
+
+        target = verifier.ASSEMBLY_TARGETS["amdgpu10.10"]
+        asm = checked_assembly(text, target)
+        good = row(text, asm)[-1]
+        self.assertIsNone(row(text, asm.replace("gfx1010", "gfx1100")))
+        self.assertIsNone(row(text, asm.replace("vcc_lo", "s1")))
+        self.assertIsNone(row(text.replace("s_and_b32 s0, s0, exec_lo", "s_mov_b32 s0, s0")))
+        self.assertIsNone(row(text.replace("i1 %n)", "i1 %c)")))
+        self.assertIsNone(row(text.replace("v0, 0, 1.0", "v0, 1.0, 0")))
+        old = text.replace("-global-isel=0 ", "")
+        with self.assertRaisesRegex(ValueError, "unmatched vote targets"):
+            list(verifier.cases(old, text))
+        split = text.replace("define ", text.splitlines()[0].replace("isel=0", "isel=1") + "\ndefine ")
+        self.assertEqual([r[3][-1] for r in verifier.cases(old, split)], [good, good])
+        scalar = """; RUN: llc -global-isel=1 -mtriple=amdgpu8.02 < %s | FileCheck %s
+define amdgpu_ps float @f() #1 {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_wqm_b64 s[0:1], exec
+; CHECK-NEXT: s_cselect_b32 s0, 1.0, 0
+; CHECK-NEXT: v_mov_b32_e32 v0, s0
+; CHECK-NEXT: ; return to shader part epilog
+main_body:
+  %w = call i1 @llvm.amdgcn.wqm.vote(i1 true)
+  %r = select i1 %w, float 1.0, float 0.0
+  ret float %r
+}
+"""
+        self.assertIsNone(row(scalar.replace("], exec", "], vcc")))
+        self.assertIsNone(row(scalar.replace("i1 true", "i1 false")))
+        self.check_proofs([good, row(scalar)[-1]], [])
+
     def test_ballot(self):
         ir = """define amdgpu_cs i32 @f(i32 %x, i32 inreg %y) {
 %a = icmp ult i32 %x, 12
