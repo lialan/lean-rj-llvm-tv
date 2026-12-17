@@ -3453,6 +3453,37 @@ body: |
         ):
             self.assertIsNone(next(verifier.ordered_cases({"k": bad}, 2))[3])
 
+    def test_explicit_wait_preserved(self):
+        mov = "$vgpr30 = V_MOV_B32_e32 $vgpr95, implicit $exec"
+        exp = "$vgpr31 = V_EXP_F32_e32 $vgpr95, implicit $mode, implicit $exec"
+        wait = "S_WAITCNT_DEPCTR .VaVdst_1"
+        store = "DS_WRITE_B32_gfx9 $vgpr96, $vgpr97, 0, 0, implicit $exec"
+        src = [mov, exp, wait, store, "S_ENDPGM 0"]
+
+        def check(ops):
+            body = "\n".join(
+                [
+                    "name: k",
+                    "tracksRegLiveness: false",
+                    "body: |",
+                    "bb.0:",
+                    "; CHECK-LABEL: name: k",
+                    "; CHECK: S_SETREG_IMM32_B32 2, 2074, implicit-def $mode, implicit $mode",
+                    "; CHECK-NEXT: S_WAIT_LOADCNT_DSCNT .Loadcnt_0_Dscnt_0",
+                    "; CHECK-NEXT: S_WAIT_KMCNT 0",
+                    *("; CHECK-NEXT: " + op for op in ops),
+                    *src,
+                ]
+            )
+            return next(verifier.ordered_cases({"k": body}, 2))[3]
+
+        self.assertEqual(
+            check(src)[-1], ("explicit_wait", (2, 1), (2, 1), 2, (30, 31), (96, 97))
+        )
+        self.assertIsNone(check([mov, exp, *src[3:]]))
+        self.assertIsNone(check([mov, wait, exp, *src[3:]]))
+        self.assertIsNone(check([mov, exp, wait[:-1] + "0", *src[3:]]))
+
     def test_ordered_cfg(self):
         mov = "$vgpr30 = V_MOV_B32_e32 $vgpr95, implicit $exec"
         extra = mov.replace("vgpr30", "vgpr33")

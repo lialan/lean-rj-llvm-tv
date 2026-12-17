@@ -5351,6 +5351,15 @@ theorem {name} :
   · exact ⟨1, 1, 0, 0, by decide⟩
 #print axioms {name}
 """
+    if pair[0] == "explicit_wait":
+        _, before, after, issued, writes, uses = pair
+        return f"""
+theorem {name} :
+    ({before} : Nat × Nat) = {after} ∧
+    {before[1]} < {issued} ∧
+    (∀ r ∈ ({list(uses)} : List Nat), r ∉ ({list(writes)} : List Nat)) := by decide
+#print axioms {name}
+"""
     if pair[0] == "ordered":
         # Each variable is an outstanding count at a wait. A pending
         # dependency forces every ordered successor to remain pending.
@@ -8506,23 +8515,50 @@ def ordered_paths(name, body):
     )
 
 
+def explicit_wait(src, path):
+    # With no DS conflict an explicit wait can still constrain execution.
+    # Check its position and threshold, and count both scale increments.
+    def position(ops):
+        require(
+            len(ops) >= 3 and ops[-1].startswith("DS_WRITE_B32_gfx9 "), "missing store"
+        )
+        wait = re.fullmatch(r"S_WAITCNT_DEPCTR \.VaVdst_(\d+)", ops[-2])
+        require(wait, "missing explicit wait")
+        return len(ops) - 2, int(wait[1])
+
+    before, after = position(src[:-1]), position(path)
+    events = [valu_event(op) for op in path[:-2]]
+    issued = sum(2 if pipe == "scale" else 1 for pipe, *_ in events)
+    writes = tuple(sorted(set().union(*(e[3] for e in events))))
+    uses = tuple(map(int, re.findall(r"vgpr(\d+)", path[-1])))
+    return "explicit_wait", before, after, issued, writes, uses
+
+
 def ordered_cases(blocks, line):
     for name, body in blocks.items():
         try:
             src, dst, paths = ordered_paths(name, body)
             goals = tuple(g for path in paths for g in ordered_wait(path))
-            require(goals, "no DS dependencies")
-            conditional = any(None in later for _, later in goals)
-            require(not conditional or len(goals) == 1, "multiple scale dependencies")
+            reason = ""
+            if not goals:
+                require(
+                    len(paths) == 1 and src == paths[0] + ["S_ENDPGM 0"],
+                    "no DS dependencies",
+                )
+                pair = explicit_wait(src, paths[0])
+                label = "explicit VA_VDST preservation"
+            elif any(None in later for _, later in goals):
+                require(len(goals) == 1, "multiple scale dependencies")
+                pair = "scale_order", goals[0][0]
+                label = "conditional VA_VDST bound"
+                reason = "ordering of second matrix-scale increment unknown"
+            else:
+                pair = "ordered", goals
+                label = "VA_VDST safety"
         except ValueError as e:
             yield name, line, "mir_ordered", None, str(e)
         else:
-            yield name, line, "mir_ordered", (
-                src,
-                dst,
-                "conditional VA_VDST bound" if conditional else "VA_VDST safety",
-                ("scale_order", goals[0][0]) if conditional else ("ordered", goals),
-            ), "ordering of second matrix-scale increment unknown" if conditional else ""
+            yield name, line, "mir_ordered", (src, dst, label, pair), reason
 
 
 def wait_cases(after, blocks):
