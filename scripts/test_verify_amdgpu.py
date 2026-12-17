@@ -4719,6 +4719,42 @@ body: |
         loop[4] = mov
         self.assertIsNone(check(loop))
 
+    def test_ordered_loop_header(self):
+        mov = "$vgpr30 = V_MOV_B32_e32 $vgpr95, implicit $exec"
+        exp = "$vgpr31 = V_EXP_F32_e32 $vgpr95, implicit $mode, implicit $exec"
+        wait = "S_WAITCNT_DEPCTR .VaVdst_1"
+        store = "DS_WRITE_B32_gfx9 $vgpr96, $vgpr97, 0, 0, implicit $exec"
+        src = [
+            "bb.0:",
+            "successors: %bb.1",
+            mov,
+            exp,
+            wait,
+            "bb.1:",
+            "successors: %bb.1, %bb.2",
+            "S_WAITCNT_DEPCTR .VmVsrc_0",
+            wait,
+            store,
+            exp.replace("31", "32"),
+            mov.replace("30", "33"),
+            "S_CBRANCH_SCC1 %bb.1, implicit undef $scc",
+            "bb.2:",
+            "S_ENDPGM 0",
+        ]
+        merged = src[:7] + [wait + "_VmVsrc_0"] + src[9:]
+        for bad in (src[:7] + src[9:], src[:7] + [store, wait] + src[10:]):
+            with self.assertRaises(ValueError):
+                verifier.loop_wait(src, bad)
+        dependent = [op.replace("vgpr97", "vgpr33") for op in src]
+        self.check_proofs(
+            [verifier.loop_wait(src, merged)],
+            [
+                verifier.loop_wait(src, merged[:7] + [wait] + merged[8:]),
+                verifier.loop_wait(src, src[:8] + [wait[:-1] + "2"] + src[9:]),
+                verifier.loop_wait(dependent, dependent),
+            ],
+        )
+
     def test_ordered_loop_exit_load(self):
         # The final core move orders the entry move, but not the loop's EXP.
         live = "liveins: $vgpr30, $vgpr31, $vgpr95"

@@ -5701,6 +5701,15 @@ theorem {name} :
       [{", ".join(prior)}] [{", ".join(post)}] = true := by decide
 #print axioms {name}
 """
+    if pair[0] == "loop_wait":
+        _, before, after, entry, backedge, uses = pair
+        return f"""
+theorem {name} :
+    ({before} : Nat × Nat × Nat) = {after} ∧
+    explicitWait {lean_events(entry)} {after[0]} {list(uses)} = true ∧
+    explicitWait {lean_events(backedge)} {after[1]} {list(uses)} = true := by decide
+#print axioms {name}
+"""
     if pair[0] == "explicit_wait":
         _, before, after, events, uses = pair
         return f"""
@@ -9340,6 +9349,12 @@ ORDERED_RUN = (
 
 
 ORDERED_RUNS = {
+    ORDERED_RUN.replace("12.50", "12.00") + " --check-prefix=GFX12": (
+        "amdgpu12.00",
+        None,
+        "GFX12",
+    ),
+    ORDERED_RUN + " --check-prefix=GFX1250": ("amdgpu12.50", None, "GFX1250"),
     ORDERED_RUN: ("amdgpu12.50", "gfx1250", "CHECK"),
     ORDERED_RUN.replace("12.50", "12.51"): ("amdgpu12.51", "gfx1251", "CHECK"),
     **{
@@ -9356,7 +9371,7 @@ ORDERED_RUNS = {
 }
 
 
-def ordered_paths(name, body, emitted=None):
+def ordered_paths(name, body, emitted=None, header=None):
     raw = [
         s.strip()
         for s in body.splitlines()
@@ -9413,15 +9428,23 @@ def ordered_paths(name, body, emitted=None):
         "S_WAIT_LOADCNT_DSCNT .Loadcnt_0_Dscnt_0",
         "S_WAIT_KMCNT 0",
     ]
+    if header == "GFX12":
+        entry[2:2] = ["S_WAIT_EXPCNT 0", "S_WAIT_SAMPLECNT 0", "S_WAIT_BVHCNT 0"]
     start = 2 if "bb.1:" in raw else 0
-    require(dst[start : start + 3] == entry, "missing expert mode setup")
-    ops = [s.removeprefix("early-clobber ") for s in dst[:start] + dst[start + 3 :]]
+    end = start + len(entry)
+    require(dst[start:end] == entry, "missing expert mode setup")
+    ops = dst[:start] + dst[end:]
+    if not header:
+        ops = [s.removeprefix("early-clobber ") for s in ops]
     if start and untracked:
         # Keep explicit successor lists in place when comparing the MIR.
         ops = [
             re.sub(r"\(0x[0-9a-fA-F]+\)", "", s) if s.startswith("successors:") else s
             for s in ops
         ]
+    if header:
+        require(start and untracked, "expected loop header")
+        return src, dst, [ops]
     if not start and any("GLOBAL_" in op or "BUFFER_" in op for op in src):
         require(
             not any(op.startswith("S_WAIT") for op in src)
@@ -9526,12 +9549,81 @@ def explicit_wait(src, path, target):
     return "explicit_wait", before, after, events, uses
 
 
+def loop_wait(src, dst):
+    # These explicit waits constrain the loop even when the DS store reads
+    # independent registers. Check both incoming edges, including side fields.
+    def split(ops):
+        require(
+            ops[:2] == ["bb.0:", "successors: %bb.1"]
+            and ops[5:7] == ["bb.1:", "successors: %bb.1, %bb.2"]
+            and ops[-3:]
+            == ["S_CBRANCH_SCC1 %bb.1, implicit undef $scc", "bb.2:", "S_ENDPGM 0"],
+            "unsupported wait loop",
+        )
+        first = re.fullmatch(r"S_WAITCNT_DEPCTR \.VaVdst_(\d+)", ops[4])
+        waits = ops[7:-6]
+        if waits[:1] == ["S_WAITCNT_DEPCTR .VmVsrc_0"]:
+            waits = waits[1:]
+            side = "VmVsrc_0"
+        else:
+            side = None
+        require(first and len(waits) == 1, "missing loop wait")
+        wait = re.fullmatch(
+            r"S_WAITCNT_DEPCTR \.VaVdst_(\d+)(?:_(VmVsrc_0|SaSdst_0))?", waits[0]
+        )
+        require(wait and not (side and wait[2]), "unsupported loop wait fields")
+        fields = (None, "VmVsrc_0", "SaSdst_0").index(side or wait[2])
+        return (int(first[1]), int(wait[1]), fields), ops[2:4] + ops[-6:-3]
+
+    before, original = split(src)
+    after, ops = split(dst)
+    require(original == ops, "changed loop instructions")
+    store = re.fullmatch(
+        r"DS_WRITE_B32_gfx9 \$vgpr(\d+), \$vgpr(\d+), 0, 0, implicit \$exec", ops[2]
+    )
+    require(store, "missing loop store")
+
+    def events(path):
+        result = tuple(valu_event(op) for op in path)
+        require(
+            all(op in ("mov32", "exp32") for op, _, _ in result),
+            "unsupported loop producer",
+        )
+        return result
+
+    return (
+        "loop_wait",
+        before,
+        after,
+        events(ops[:2]),
+        events(ops[3:]),
+        tuple(map(int, store.groups())),
+    )
+
+
 def ordered_cases(blocks, line, actual=None, target="gfx1250", prefix="CHECK"):
     for name, body in blocks.items():
         try:
             emitted = actual[name] if actual is not None else None
+            if target is None:
+                # Header runs select a single prefix, without common CHECK lines.
+                require(
+                    not re.search(r"^ *; CHECK[-:]", body, re.M),
+                    "ambiguous loop checks",
+                )
             if prefix != "CHECK":
                 body = re.sub(rf"^( *; ){prefix}(?=[-:])", r"\1CHECK", body, flags=re.M)
+            if target is None:
+                src, dst, paths = ordered_paths(name, body, emitted, header=prefix)
+                pair = loop_wait(src, paths[0])
+                yield (
+                    name,
+                    line,
+                    "mir_ordered",
+                    (src, dst, "loop wait preservation", pair),
+                    "",
+                )
+                continue
             src, dst, paths = ordered_paths(name, body, emitted)
             if (
                 len(paths) == 1

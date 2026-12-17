@@ -553,7 +553,9 @@ The `kind` column identifies the property proved. Each check has a limited scope
   WMMA requires GFX1251 and contributes a DP event. It checks
   both paths of supported joins and requires loop bodies to preserve
   the relevant register dependencies. It checks explicit wait positions
-  and thresholds even for independent DS stores. For immediate moves
+  and thresholds even for independent DS stores. For GFX12 and GFX1250
+  self-loops it checks the entry and backedge separately, including
+  preservation of VM_VSRC and SA_SDST fields in merged waits. For immediate moves
   around VMEM accesses it checks XCNT and VM_VSRC waits before overwriting
   address or data operands and VA_VDST before consuming the move result.
   These checks cover MIR expectations, excluding hardware timing, memory
