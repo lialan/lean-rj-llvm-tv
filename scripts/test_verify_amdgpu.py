@@ -524,7 +524,9 @@ ret i32 33
             "s_branch .LBB1_3",
             ".LBB1_3:",
         ]
-        verifier.ballot(ir, ops)
+        pair = verifier.ballot(ir, ops)[-1]
+        self.assertIn("activeMask", pair[2])
+        self.check_proofs([pair], [(32, pair[1], "(xorB (activeMask v0 v1) s0).1")])
         for index, bad in [(4, "s_mov_b32 vcc_lo, s0"), (5, "s_cbranch_vccz .LBB1_3")]:
             with self.assertRaises(ValueError):
                 verifier.ballot(ir, ops[:index] + [bad] + ops[index + 1 :])
@@ -6003,7 +6005,12 @@ body: |
             "S_ENDPGM 0",
         ]
         keep = ["$sgpr6_sgpr7 = S_MOV_B64 $exec"] + dst
-        verifier.mir_exec(src + live, keep + live, "")
+        pair = verifier.mir_exec(src + live, keep + live, "")
+        self.assertEqual(pair[0], 64)
+        self.assertIn("andSaveexec", pair[1][0])
+        self.assertIn("activeMask", pair[2][0])
+        # The saved value must be the incoming mask, even on inactive lanes.
+        self.check_proofs([pair], [(64, pair[1], (pair[2][0], pair[2][0]))])
         with self.assertRaisesRegex(ValueError, "wave size"):
             verifier.mir_exec(src + live, keep + live, "", wave=32)
         for bad in (
@@ -6029,7 +6036,10 @@ body: |
         ]
         keep = ["$sgpr1 = S_MOV_B32 $exec_lo", cmpx]
         live = ["S_ENDPGM 0, implicit $sgpr1"]
-        verifier.mir_exec(src + live, keep + live, "")
+        pair = verifier.mir_exec(src + live, keep + live, "")
+        self.assertEqual(pair[0], 32)
+        self.assertIn("andB", pair[1][0])
+        self.check_proofs([pair], [(32, pair[1], ("v1", "v0"))])
         for reg in ("$sgpr0", "$sgpr2"):
             use = [f"S_ENDPGM 0, implicit {reg}"]
             with self.assertRaisesRegex(ValueError, "live EXEC"):

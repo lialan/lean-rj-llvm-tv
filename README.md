@@ -703,7 +703,9 @@ The `kind` column identifies the property proved. Each check has a limited scope
   For `liveness`, Python extracts explicit SGPR reads before overwrite or exit from
   the listed instructions on both branch paths. Lean checks that the EXEC save
   preserves those bits. `mir_exec` compares EXEC and any retained, unmodified
-  saved mask for a shared predicate. It rejects later reads of a removed
+  saved mask for a shared predicate. Both checks use the ISA active-lane
+  mask and observe only the wave width. The MIR proof distinguishes
+  AND_SAVEEXEC from a copy followed by AND. It rejects later reads of a removed
   predicate or AND result. With `--llc-output`, each RUN needs head MIR with the
   matching target, wave size and complete body, including successor blocks.
   This excludes other flags and unlisted register uses.
@@ -820,7 +822,7 @@ to reject divergent model pins.
 | Dependency | Revision | Role |
 |---|---|---|
 | Lean 4 | `leanprover/lean4:v4.36.0` (`lean-toolchain`) | prover and kernel; install with [elan](https://github.com/leanprover/elan) |
-| [lialan/lean-rj-isa](https://github.com/lialan/lean-rj-isa) | `2d909f5bc003` | gfx1250 decoder, machine model and its asynchronous mode, memory lifting, the generic per-lane lifting in `RjIsa/Logic/Cdna5/Lift/`, and (frozen) the ELF loader |
+| [lialan/lean-rj-isa](https://github.com/lialan/lean-rj-isa) | `364e354f0e72` | gfx1250 decoder, machine model and its asynchronous mode, memory lifting, the generic per-lane lifting in `RjIsa/Logic/Cdna5/Lift/`, and (frozen) the ELF loader |
 | [lialan/lean-rj-arith](https://github.com/lialan/lean-rj-arith) | `afb4a5be4ae5` | arithmetic library, through lean-rj-isa (one copy) |
 | lean-nano-llvm | `67c0badcc046`, branch `vendor/lean-nano-llvm-fork` of this repository | LLVM IR parser and semantics; port of [arco-compilers/lean-nano-llvm](https://github.com/arco-compilers/lean-nano-llvm) `ae86a936` from Lean v4.28 to v4.36, plus the work-item intrinsics, the prefetch intrinsics and the AMDGPU raw buffer intrinsics (`docs/port.md`) |
 | rocjitsu | `e74d2436` | reference semantics that lean-rj-isa follows; not a build dependency |

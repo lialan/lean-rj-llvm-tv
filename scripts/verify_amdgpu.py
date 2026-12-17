@@ -14,10 +14,11 @@ from pathlib import Path
 from urllib.parse import quote
 
 ROOT = "llvm/test/CodeGen/AMDGPU/"
-ISA = "2d909f5bc00307f16b124f7e17dfecef1c701ece"
+ISA = "364e354f0e72295c3d0ee483aec27fe4fc1efd72"
 MODEL = "afb4a5be4ae515041daaa4c82c920bd57910aabb"
 REG = r"(?:s|v|ttmp)[0-9]+"
-IMPORTS = """import RjIsa.Machine.Dependencies
+IMPORTS = """import RjIsa.Machine.Compare
+import RjIsa.Machine.Dependencies
 import RjIsa.Machine.Mode
 import RjIsa.Machine.Routing
 import RjIsa.Encoding
@@ -39,6 +40,7 @@ import RjArith.Scalar.Field
 import RjArith.Int.Bitfield
 import RjArith.Int.Shift
 import RjArith.Int.Bitop3
+open RjIsa.Machine.Compare
 open RjIsa.Machine.Mode RjIsa.Machine.Routing RjIsa.Glue.Vfp
 open RjArith.Int RjArith.Scalar RjArith.Float RjIsa.Machine.Dependencies
 set_option linter.unusedSimpArgs false
@@ -3063,7 +3065,7 @@ def buffer_loop_inputs(ops):
         )
         label = tail[1][:-1]
         tail = tail[:1]
-        source, vcc = "s1", "(v100 &&& v101)"
+        source, vcc = "s1", "(andB v100 v101).1"
     else:
         source, vcc = "vcc_lo", "v101"
     update = re.fullmatch(rf"s_or_b32 (s[046]), {source}, \1", ops[-4])
@@ -3148,8 +3150,8 @@ def buffer_loop_inputs(ops):
     inputs.extend([read("v0"), read(mask)])
     # Check the entry step and a step with an arbitrary shared prior mask.
     for prior in (read(mask), "v102"):
-        updated = f"({vcc} ||| {prior})"
-        inputs.extend([updated, f"(v100 &&& ~~~{updated})"])
+        updated = f"(orB {vcc} {prior}).1"
+        inputs.extend([updated, f"(andNot1B v100 {updated}).1"])
     return shape, tuple(inputs), events
 
 
@@ -5349,7 +5351,7 @@ def ballot(ir, ops):
         "unmatched ballot mask or branch targets",
     )
     ref = "v0 &&& (v1 ^^^ s0)"
-    actual = "(andB v0 (xorB (v0 &&& v1) s0).1).1"
+    actual = "(andB v0 (xorB (activeMask v0 v1) s0).1).1"
     return ir, ops, "VCC_LO, zero branch", (32, ref, actual)
 
 
@@ -6452,13 +6454,15 @@ def word_proof(width, lhs, rhs, mir=False):
   | simp only [Exact.sub, Exact.fma, Exact.mul, Exact.abs, Exact.negate]
     try rw [addComm]
     cases h : v0.neg <;> cases k : v1.neg <;> rfl"""
-    if rhs == "(andB v0 (xorB (v0 &&& v1) s0).1).1":
-        return """  simp only [andB, xorB, withScc]
-  have h : (v0 &&& (v1 ^^^ s0)) = (v0 &&& ((v0 &&& v1) ^^^ s0)) := by
-    ext i hi
-    simp
-    cases v0[i] <;> simp
-  rw [h]"""
+    if rhs.startswith("(andB v0 (xorB (activeMask "):
+        return """  simp only [activeMask_eq, andB, xorB, withScc]
+  ext i hi
+  simp
+  cases v0[i] <;> simp"""
+    if rhs == "activeMask v0 v1":
+        return "  simp only [save_activeMask, and_activeMask]"
+    if lhs.startswith("(andSaveexec "):
+        return "  rfl"
     vs = sorted(set(re.findall(rf"\b{REG}\b", lhs + " " + rhs)))
     if not vs:
         return "  decide +kernel"
@@ -9274,14 +9278,20 @@ def mir_exec(src, dst, body, *, wave=None):
         ),
         "live or untracked save dropped",
     )
-    mask = f"(BitVec.allOnes {bits}).setWidth 64"
-    goals = [(f"(v0 &&& (v0 &&& v1)) &&& {mask}", f"(v0 &&& v1) &&& {mask}")]
+    # Observe only the wave's lane bits. CMP and CMPX share the predicate.
+    cmpx = "activeMask v0 v1"
+    if tmp:
+        update, saved_value = f"(andB v0 ({cmpx})).1", "v0"
+    else:
+        result = f"(andSaveexec ({cmpx}) v0)"
+        update, saved_value = result + ".exec", result + ".d"
+    goals = [(update, cmpx)]
     # An in-place AND overwrites the original save. Only EXEC is shared
     # when the old output still contains a dead copy of the unmasked value.
     if retained and not saved_words & removed:
-        goals.append((f"v0 &&& {mask}", f"(v0.setWidth {bits}).setWidth 64"))
+        goals.append((saved_value, "v0"))
     lhs, rhs = zip(*goals)
-    return 64, lhs, rhs, "mir"
+    return bits, lhs, rhs
 
 
 def mode_trace(required, events):
