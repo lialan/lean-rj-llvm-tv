@@ -593,6 +593,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   fill flags on both memory operands, unchanged addresses and the expected
   XCNT, SAMPLECNT and LOADCNT waits. Lean checks the full policy immediate
   including system scope. Cache behavior and wait sufficiency are excluded.
+* `lds_shift` checks GFX950 LDS writes under both selectors. Lean compares
+  the computed byte offset with four times the X workitem ID, assuming
+  a zero LDS base and the ID in the low ten bits of v0. The extractor checks
+  the HSA argument load, wait and store operands. Access validity is excluded.
 * `mir_shift_add` checks GFX950 operand folds through the epilog use.
   Lean compares the active-lane `V_LSHL_ADD_U32` and `V_LSHLREV_B32`
   results for any count and proves the addend must be zero. This excludes

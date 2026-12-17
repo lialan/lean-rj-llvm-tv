@@ -5443,6 +5443,45 @@ body: |
         (row,) = verifier.mir_cases("", source, lambda line: [output.replace("152", "24")])
         self.assertIsNone(row[3])
 
+    def test_lds_shift(self):
+        text = """; RUN: llc -mtriple=amdgpu9.50-amd-amdhsa -global-isel=0 < %s | FileCheck %s
+@lds = external addrspace(3) global [0 x i32], align 4
+define amdgpu_kernel void @f(i32 %value) {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_load_dword s0, s[4:5], 0x0
+; CHECK-NEXT: v_and_b32_e32 v0, 0x3ff, v0
+; CHECK-NEXT: v_lshlrev_b32_e32 v0, 2, v0
+; CHECK-NEXT: s_waitcnt lgkmcnt(0)
+; CHECK-NEXT: v_mov_b32_e32 v1, s0
+; CHECK-NEXT: ds_write_b32 v0, v1
+; CHECK-NEXT: s_endpgm
+  %id = call i32 @llvm.amdgcn.workitem.id.x()
+  %p = getelementptr [0 x i32], ptr addrspace(3) @lds, i32 0, i32 %id
+  store volatile i32 %value, ptr addrspace(3) %p, align 4
+  ret void
+}
+"""
+        def check(src, asm=None):
+            output = checked_assembly(asm or src, "amdgpu9.50-amd-amdhsa-unknown-gfx950").replace(
+                ".amd_amdgpu_isa", ".amdgcn_target"
+            )
+            (row,) = verifier.cases("", src, lambda line: [output])
+            return row[3]
+
+        gisel = text.replace("isel=0", "isel=1 -global-isel-abort=1").replace(
+            "; CHECK-NEXT: s_wait", "; CHECK-NEXT: v_add_u32_e32 v0, 0, v0\n; CHECK-NEXT: s_wait"
+        )
+        self.assertEqual(check(text)[-1], check(gisel)[-1])
+        self.assertIsNone(check(text, gisel))
+        self.assertIsNone(check(text.replace("i32 %id", "i32 0")))
+        self.assertIsNone(check(text.replace("v1, s0", "v1, s1")))
+        self.check_proofs([check(text)[-1]], [
+            check(text.replace("0x3ff", "0x1ff"))[-1],
+            check(text.replace("v0, 2,", "v0, 3,"))[-1],
+            check(gisel.replace("v0, 0,", "v0, 1,"))[-1],
+        ])
+
     def test_mir_shift_add(self):
         text = """# RUN: llc -mtriple=amdgpu9.50 -run-pass=si-fold-operands -o - %s | FileCheck %s
 ---

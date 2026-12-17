@@ -3271,6 +3271,31 @@ def async_events(block, prefixes, fn, *, loop=False):
     ]
 
 
+def lds_shift(module, fn, ir, ops):
+    require(
+        re.findall(r"^@lds\b.*", module, re.M)
+        == ["@lds = external addrspace(3) global [0 x i32], align 4"]
+        and ir == [
+            f"define amdgpu_kernel void @{fn}(i32 %value) {{",
+            "%id = call i32 @llvm.amdgcn.workitem.id.x()",
+            "%p = getelementptr [0 x i32], ptr addrspace(3) @lds, i32 0, i32 %id",
+            "store volatile i32 %value, ptr addrspace(3) %p, align 4",
+            "ret void", "}",
+        ],
+        "unsupported LDS workitem store",
+    )
+    match = re.fullmatch(
+        r"s_load_dword s0, s\[4:5\], 0x0\n"
+        r"v_and_b32_e32 v0, (0x[0-9a-f]{1,8}), v0\n"
+        r"v_lshlrev_b32_e32 v0, (\d{1,2}), v0\n"
+        r"(?:v_add_u32_e32 v0, (\d{1,2}), v0\n)?"
+        r"s_waitcnt lgkmcnt\(0\)\nv_mov_b32_e32 v1, s0\nds_write_b32 v0, v1\ns_endpgm",
+        "\n".join(ops),
+    )
+    require(match, "unsupported LDS shift and store sequence")
+    return "lds_shift", int(match[1], 16), int(match[2]), int(match[3] or 0)
+
+
 def select_loop(block, prefixes, fn):
     # The inline asm is a comment in the assembly. Keep its tuple and
     # delimiters, which the normal instruction-only extractor drops.
@@ -6378,6 +6403,23 @@ theorem {name} :
     ({load_size}, {store_size}) = ((256 : Nat) >>> {read}, (256 : Nat) >>> {write}) := by decide
 #print axioms {name}
 """
+    if pair[0] == "lds_shift":
+        _, mask, count, addend = pair
+        return f"""
+theorem {name} (v0 : BitVec 32) :
+    {addend}#32 + shiftLane32 .left {count} (v0 &&& {mask}#32) =
+      ((v0.setWidth 10).setWidth 32) * 4 := by
+  rw [BitVec.zero_add, show (4 : BitVec 32) = BitVec.twoPow 32 2 by rfl,
+    BitVec.mul_twoPow_eq_shiftLeft]
+  have h : v0 &&& 1023#32 = (v0.setWidth 10).setWidth 32 := by
+    apply BitVec.toNat_inj.mp
+    rw [BitVec.toNat_and, show (1023#32).toNat = 2^10-1 by rfl,
+      Nat.and_two_pow_sub_one_eq_mod, BitVec.toNat_setWidth, BitVec.toNat_setWidth]
+    omega
+  rw [h]
+  rfl
+#print axioms {name}
+"""
     if pair[0] == "mir_shift_add":
         return f"""
 theorem {name} (x count addend : BitVec 32) :
@@ -8845,6 +8887,26 @@ def cases(before, after, output=None):
                     kind = "bvh_wait"
                     require(not target_override, "function overrides BVH subtarget")
                     result = bvh_removal(runs[line][0], fn, old[fn], base, body, new)
+                elif (
+                    kind == "added" and "@llvm.amdgcn.workitem.id.x()" in body
+                    and "ptr addrspace(3) @lds," in body and "ds_write_b32 v0, v1" in b
+                ):
+                    kind = "lds_shift"
+                    require(
+                        not target_override and re.fullmatch(
+                            r"; RUN: llc -mtriple=amdgpu9\.50-amd-amdhsa "
+                            r"-global-isel=(?:0|1 -global-isel-abort=1) < %s", runs[line][0].strip()
+                        ),
+                        "unsupported LDS shift target",
+                    )
+                    ops = contiguous_checks(body, new, fn)
+                    if output:
+                        target = "amdgpu9.50-amd-amdhsa-unknown-gfx950"
+                        require(
+                            function_output(output(line)[-1], fn, target, full=True) == ops,
+                            "emitted LDS store disagrees with checks",
+                        )
+                    result = ir, ops, "LDS byte offset", lds_shift(after, fn, ir, ops)
                 elif "-debug-only=legalizedag " in runs[line][0]:
                     kind = "dag_mulhi"
                     result = dag_mulhi(ir, body, new)
@@ -12726,6 +12788,10 @@ def render_comment(template, base, head, totals, revision):
         "mir_cfs": (
             "volatile LDS DMA cache policy",
             "We checked the GFX13 volatile LDS DMA policy and wait sequence against the two memory operands. This excludes cache behavior and memory ordering.",
+        ),
+        "lds_shift": (
+            "GFX950 LDS store offsets",
+            "We checked the byte offset assuming a zero LDS base, the X workitem ID in the low ten bits of v0 and the HSA argument layout. This excludes access validity and memory effects.",
         ),
         "mir_shift_add": (
             "GFX950 shift-add folds",
