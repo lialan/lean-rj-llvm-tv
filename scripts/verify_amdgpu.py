@@ -5207,7 +5207,17 @@ theorem {name} (arg : Nat → BitVec 32) (vm : Nat → Nat → BitVec 32)
     (packedId : Nat → BitVec 32) (_flatId : BitVec 4)
     (first lane : Nat) (uniform : ∀ i, vm i first = vm i lane) :
     [{", ".join(pair[1])}] = [{", ".join(pair[2])}] := by
-  simp only [uniform, BitVec.add_comm]
+  have index (mask id : BitVec 32) : truthTable mask id 0 0x40 = id &&& mask := by
+    ext i hi
+    have all : (4294967295#32)[i] = true := BitVec.getElem_allOnes i hi
+    simp [truthTable, truthTableWords, tableWords, all]
+    all_goals grind
+  have mix (a b c : BitVec 32) : truthTable a b c 0x78 = a ^^^ (b &&& c) := by
+    ext i hi
+    have all : (4294967295#32)[i] = true := BitVec.getElem_allOnes i hi
+    simp [truthTable, truthTableWords, tableWords, all]
+    cases a[i] <;> cases b[i] <;> cases c[i] <;> decide
+  simp only [index, mix, uniform, BitVec.add_comm]
 #print axioms {name}
 """
     if pair[0] == "scheduled":
@@ -6670,7 +6680,7 @@ def tensor_words(ops, mixed):
             require(re.fullmatch(r"v\d+", dst), "unexpected XOR destination")
             check_write([dst])
             saw_xor = True
-            regs[dst] = f"({get(src[0])} ^^^ ({get(src[1])} &&& 0x3ff#32))"
+            regs[dst] = f"(truthTable ({get(src[0])}) ({get(src[1])}) 0x3ff#32 0x78)"
             continue
         if op == "v_dual_mov_b32":
             dual = re.fullmatch(
@@ -6680,7 +6690,7 @@ def tensor_words(ops, mixed):
             require(dual and dual[1] != dual[2], "unsupported dual operation")
             check_write([dual[1], dual[2]])
             # The dual instructions read the old packed work-item ID together.
-            index = f"({get('v0')} &&& {get(dual[3])})"
+            index = f"(truthTable ({get(dual[3])}) ({get('v0')}) 0 0x40)"
             regs[dual[1]] = "0"
             regs[dual[2]] = index
             continue

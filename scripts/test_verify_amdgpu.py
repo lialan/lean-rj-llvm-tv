@@ -1924,6 +1924,8 @@ body: |
         ]
         words = verifier.tensor_words
         with self.assertRaises(ValueError):
+            words([op.replace("bitop3:0x78", "bitop3:0x7a") for op in mixed], True)
+        with self.assertRaises(ValueError):
             words(mixed[:-2] + ["s_endpgm"], True)
         with self.assertRaises(ValueError):
             words([op.replace(" scale_offset", "") for op in mixed], True)
@@ -1948,6 +1950,7 @@ body: |
             ],
         )
         for old, new in (
+            ("bitop3:0x40", "bitop3:0x44"),
             ("s_wait_kmcnt 0x0", "s_wait_kmcnt 0x1"),
             ("s_wait_loadcnt 0x0", "s_wait_kmcnt 0x0"),
             ("s_wait_loadcnt 0x0", "v_mov_b32_e32 v2, s14\ns_wait_loadcnt 0x0"),
