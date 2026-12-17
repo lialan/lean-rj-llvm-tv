@@ -6049,14 +6049,23 @@ private def inclusive (w : Nat) (legacy : Bool) (i : Nat) :=
   | some k => pairs k ++ pairs i
   | none => pairs i
 
-private def shifted (w : Nat) (wave : Bool) (i : Nat) :=
-  let sums := inclusive w wave
-  if i == 0 then [] else
-  if wave || i % 16 != 0 then sums (i - 1)
-  else if i == 16 then sums 15
-  else if i == 32 then sums 31
-  else if i == 48 then sums 47
-  else []
+-- The DPP move starts with a zero destination. Tag w denotes this
+-- untouched word. Newer targets repair the row starts with lane transfers.
+private def shiftTags (w : Nat) (wave : Bool) : Except RjArith.RjError (RjArith.Vgpr w) := do
+  let tags : RjArith.Vgpr w := Vector.ofFn fun i =>
+    BitVec.ofNat 32 ((dppSource w (if wave then 0x138 else 0x111) 15 15 i).getD w)
+  if wave then return tags
+  let tags ← RjArith.Lane.writeLane 0 0 tags (← readTag w 15) 16
+  if w = 32 then return tags
+  let tags ← RjArith.Lane.writeLane 0 0 tags (← readTag w 31) 32
+  RjArith.Lane.writeLane 0 0 tags (← readTag w 47) 48
+
+private def shifted (w : Nat) (wave : Bool) (i : Fin w) :=
+  match shiftTags w wave with
+  | .ok tags =>
+    let j := tags[i].toNat
+    if j = w then [] else inclusive w wave j
+  | .error _ => [w]
 
 private def scanSum (value : Nat → BitVec 32) (xs : List Nat) :=
   (xs.map value).sum

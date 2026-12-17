@@ -787,7 +787,9 @@ The `kind` column identifies the property proved. Each check has a limited scope
   adds against `Dpp.dpp16Source` for every lane of a fully enabled
   32-lane half, including zero fill at row boundaries. Cross-row
   broadcasts use the ISA DPP plan, PERMLANEX16 selectors and the
-  arithmetic library’s READLANE model. The final shift still uses local indices.
+  READLANE model. Lean checks the final DPP move from a zero destination
+  using lane tags, including READLANE and WRITELANE repairs at lanes
+  16, 32 and 48 where present.
   On the uncombined GFX6 path, given each lane's atomic return word,
   Lean checks that the single vote guards exactly the source lanes and
   that v0 carries their returned words while inactive lanes retain their inputs.
