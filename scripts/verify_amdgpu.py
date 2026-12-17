@@ -4352,7 +4352,75 @@ def zero_wait(ir, ops, fn):
     return "zero_wait", tuple(fields.get(c, c) for c in counters)
 
 
-def bvh_removal(cmd, fn, old, base, body, new):
+def bvh_size_cases(before, after, output):
+    # These checks follow the closing brace of the corresponding function.
+    suffix = r"^}\n\n; GFX1250: codeLenInByte = (\d+)\n; GFX13: codeLenInByte = (\d+)$"
+
+    def extract(text):
+        sizes = re.findall(suffix, text, re.M)
+        runs, blocks = parse(re.sub(suffix, "}\n\n", text, flags=re.M))
+        require(len(sizes) == len(blocks), "missing function sizes")
+        return runs, blocks, dict(zip(blocks, sizes))
+
+    prev, old, sizes = extract(before)
+    runs, blocks, current = extract(after)
+    require(
+        prev == runs and old.keys() == blocks.keys()
+        and any("GFX13" in prefixes for _, prefixes in runs.values())
+        and not re.search(r'"target-(cpu|features)"', before + after)
+        and all(sizes[fn][0] == current[fn][0] for fn in blocks),
+        "changed encoding runs, targets or GFX1250 sizes",
+    )
+    for line, (cmd, prefixes) in runs.items():
+        if "GFX13" not in prefixes:
+            require(
+                all(
+                    checks(old[fn], prefixes, full=True) == checks(blocks[fn], prefixes, full=True)
+                    for fn in blocks
+                ),
+                "changed unrelated encoding checks",
+            )
+            continue
+        require(
+            re.fullmatch(
+                r"; RUN: llc -mtriple=amdgpu13\.10 -show-mc-encoding -mattr=[+-]real-true16 < %s",
+                cmd.strip(),
+            ),
+            "unsupported encoding target",
+        )
+        for fn, body in blocks.items():
+            try:
+                result = bvh_removal(cmd, fn, old[fn], prefixes, body, prefixes, encoded=True)
+                lengths = [sizes[fn][1], current[fn][1]]
+                for ops, length in zip(result[:2], lengths):
+                    size = 0
+                    for op in ops:
+                        encoding = re.fullmatch(
+                            r"[^;]+ ; encoding: \[(0x[0-9a-f]{2}(?:,0x[0-9a-f]{2})*)\]", op
+                        )
+                        require(encoding, "missing literal instruction bytes")
+                        width = encoding[1].count(",") + 1
+                        require(width in (4, 8, 12), "unexpected instruction width")
+                        size += width
+                    require(str(size) == length, "instruction bytes disagree with code length")
+                if output:
+                    pair = output(line)
+                    match_assembly(pair, cmd, fn, old[fn], prefixes, body, prefixes)
+                    for text, length in zip(pair, lengths):
+                        info = re.split(r"^[ \t]*\.size\s+" + re.escape(fn) + ",", text, flags=re.M)
+                        require(len(info) == 2, "missing or ambiguous function size")
+                        suffix_info = info[1].split(".globl")[0]
+                        require(
+                            re.findall(r"^; codeLenInByte = (\d+)$", suffix_info, re.M) == [length],
+                            "emitted code length disagrees with checks",
+                        )
+            except ValueError as e:
+                yield fn, line, "bvh_wait", None, str(e)
+            else:
+                yield fn, line, "bvh_wait", result, ""
+
+
+def bvh_removal(cmd, fn, old, base, body, new, *, encoded=False):
     # Do not infer BVH availability from image support. Accept only the
     # default GFX1310 subtarget and known unrelated selector options.
     flags = {
@@ -4360,6 +4428,8 @@ def bvh_removal(cmd, fn, old, base, body, new):
         "-amdgpu-load-store-vectorizer=0", "-amdgpu-enable-delay-alu=0",
         "-mattr=+real-true16", "-mattr=-real-true16", "-mattr=+cumode", "-mattr=-flat-for-global",
     }
+    if encoded:
+        flags.add("-show-mc-encoding")
     args = cmd.split()
     targets = [arg for arg in args if arg.startswith("-mtriple=")]
     require(
@@ -4376,8 +4446,10 @@ def bvh_removal(cmd, fn, old, base, body, new):
     )
     a, b = checks(old, base, full=True), checks(body, new, full=True)
     wait = "s_wait_bvhcnt 0x0"
+    if encoded:
+        wait += " ; encoding: [0x00,0x00,0xc3,0xbf]"
     require(
-        b and b[-1] in ("s_endpgm", "s_set_pc_i64 s[30:31]")
+        b and b[-1].partition(" ; encoding:")[0] in ("s_endpgm", "s_set_pc_i64 s[30:31]")
         and a.count(wait) == 1 and [op for op in a if op != wait] == b
         and not any(re.search(r"bvh|\{\{|\[\[", op, re.I) for op in b),
         "expected only a zero BVH wait removal",
@@ -8534,6 +8606,9 @@ def loop_alignment(module, ir, ops):
 
 
 def cases(before, after, output=None):
+    if "codeLenInByte" in before and "s_wait_bvhcnt" in before:
+        yield from bvh_size_cases(before, after, output)
+        return
     if "-stress-regalloc=" in after and "@llvm.amdgcn.wmma.scale." in after:
         yield from wmma_cases(before, after, output)
         return

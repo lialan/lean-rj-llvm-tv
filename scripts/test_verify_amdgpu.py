@@ -3326,6 +3326,36 @@ define i32 @f(i32 %x) {
         for asm in (pair[:1] * 2, pair[1:] * 2, [pair[0], pair[1].replace("gfx1310", "gfx1200")]):
             self.assertIsNone(next(verifier.cases(old, new, lambda line: asm))[3])
 
+    def test_bvh_size(self):
+        old = """; RUN: llc -mtriple=amdgpu13.10 -show-mc-encoding -mattr=+real-true16 < %s | FileCheck -check-prefix=GFX13 %s
+define void @f() {
+; GFX13-LABEL: f:
+; GFX13: ; %bb.0:
+; GFX13-NEXT: s_wait_bvhcnt 0x0 ; encoding: [0x00,0x00,0xc3,0xbf]
+; GFX13-NEXT: s_set_pc_i64 s[30:31] ; encoding: [0x1e,0x20,0x80,0xbe]
+  ret void
+}
+
+; GFX1250: codeLenInByte = 4
+; GFX13: codeLenInByte = 8
+"""
+        new = "".join(line for line in old.splitlines(True) if "s_wait_bvhcnt" not in line)
+        new = new.replace("codeLenInByte = 8", "codeLenInByte = 4")
+        target = verifier.ASSEMBLY_TARGETS["amdgpu13.10"]
+
+        def asm(text, length):
+            return checked_assembly(text.replace("GFX13", "CHECK"), target) + (
+                f"\n.size f, .Lfunc_end0-f\n; codeLenInByte = {length}\n"
+            )
+
+        base, head = asm(old, 8), asm(new, 4)
+        self.assertTrue(next(verifier.cases(old, new, lambda line: [base, head]))[3])
+        for bad in (head.replace("Byte = 4", "Byte = 8"), head.replace("0x80", "0x81")):
+            self.assertIsNone(next(verifier.cases(old, new, lambda line: [base, bad]))[3])
+        for bad in (old.replace("0xc3", "0xc2"), old.replace("Byte = 8", "Byte = 7")):
+            self.assertIsNone(next(verifier.cases(bad, new))[3])
+        self.assertIsNone(next(verifier.cases(old, new.replace("0x80", "0x81")))[3])
+
     def test_bvh_with_opt(self):
         old = """; RUN: llc -mtriple=amdgpu13.10-amd-amdhsa < %s | FileCheck --check-prefixes=LLC %s
 ; RUN: opt -S -mtriple=amdgpu-amd-amdhsa -passes=amdgpu-promote-alloca < %s | FileCheck --check-prefixes=OPT %s
