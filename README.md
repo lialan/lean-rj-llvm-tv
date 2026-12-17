@@ -780,7 +780,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   It checks the total and each exclusive prefix for both the whole-wave shift
   and the row shift with boundary repairs. The pinned CNDMASK and wrapping
   add models give the same total and per-lane old words as a serial fold
-  over active lanes in ascending order. This uses a local model of lane routing.
+  over active lanes in ascending order. Lean checks the four row-shift
+  adds against `Dpp.dpp16Source` for every lane of a fully enabled
+  32-lane half, including zero fill at row boundaries. Cross-row
+  broadcasts and the final exclusive shift use a local routing model.
   On the uncombined GFX6 path, given each lane's atomic return word,
   Lean checks that the single vote guards exactly the source lanes and
   that v0 carries their returned words while inactive lanes retain their inputs.

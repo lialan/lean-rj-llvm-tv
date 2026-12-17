@@ -862,6 +862,8 @@ s_endpgm"""
             ("s_waitcnt vmcnt(0)", "s_waitcnt vmcnt(1)"),
             ("s_waitcnt_depctr depctr_vm_vsrc(0)", ""),
             ("row_shr:8", "row_shr:4"),
+            ("bound_ctrl:1", "bound_ctrl:0"),
+            ("bank_mask:0xf", "bank_mask:0x7"),
             ("row_mask:0xa", "row_mask:0xc"),
             ("s12, v1, 31", "s12, v1, 15"),
             ("v3, s11, 16", "v3, s11, 17"),

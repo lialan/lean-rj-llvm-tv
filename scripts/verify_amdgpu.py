@@ -6059,6 +6059,41 @@ private theorem scanAdd (a b : BitVec 32) : (carryLane .add false a b false).1 =
   change (a.setWidth 64 + b.setWidth 64 + 0#64).setWidth 32 = _
   rw [BitVec.add_zero, BitVec.setWidth_add _ _ (by decide)]
   simp
+
+-- The same row controls run on each 32-lane half. BOUND_CTRL writes
+-- zero for an out-of-row source, so the add keeps the unshifted sum.
+private def scanControl (k : Fin 4) : BitVec 64 :=
+  RjArith.dpp16 ||| RjArith.dppBoundCtrl ||| RjArith.dppRowMask ||| RjArith.dppBankMask |||
+    (BitVec.ofNat 64 (0x110 + 2 ^ k.val) <<< RjArith.dppCtrlShift)
+
+private def scanStep : Prop :=
+  ∀ (k : Fin 4) (i : Fin 32) (value : Nat → BitVec 32) (xs : Nat → List Nat),
+    let a := Vector.ofFn fun j : Fin 32 => scanSum value (xs j)
+    let r := RjArith.Dpp.dpp16Source (BitVec.allOnes 32) (scanControl k) a
+    RjArith.Dpp.valid (scanControl k) ∧ r.2 = BitVec.allOnes 32 ∧
+      (carryLane .add false r.1[i.val] a[i.val] false).1 = scanSum value (rowStep (2 ^ k.val) xs i)
+
+private theorem scanStepOk : scanStep := by
+  intro k i value xs a r
+  have controls : ∀ t : Fin 4, RjArith.Dpp.valid (scanControl t) ∧
+      RjArith.Dpp.dpp16Destinations (scanControl t) = BitVec.allOnes 32 ∧
+      scanControl t &&& RjArith.dppBoundCtrl ≠ 0 := by decide +kernel
+  obtain ⟨valid, dest, bound⟩ := controls k
+  refine ⟨valid, ?_, ?_⟩
+  · simp only [r, RjArith.Dpp.dpp16Source, dest, bne_iff_ne.mpr bound, ↓reduceIte, BitVec.and_self]
+  have lanes : ∀ (t : Fin 4) (j : Fin 32),
+      let c := RjArith.dppCtrl (scanControl t)
+      let src := (RjArith.Dpp.dpp16Lane c (BitVec.ofNat 5 j)).toNat
+      (RjArith.Dpp.dpp16ValidRow c).getLsbD (j.val % 16) = decide (2 ^ t.val ≤ j.val % 16) ∧
+        (2 ^ t.val ≤ j.val % 16 → src = j.val - 2 ^ t.val) := by decide +kernel
+  obtain ⟨read, index⟩ := lanes k i
+  simp only [scanAdd, r, RjArith.Dpp.dpp16Source, Vector.getElem_ofFn, rowStep]
+  rw [read]
+  by_cases h : i.val % 16 < 2 ^ k.val
+  · simp [h, Nat.not_le.mpr h, a]
+  · have lt : i.val - 2 ^ k.val < 32 := by omega
+    rw [index (Nat.le_of_not_lt h), BitVec.getLsbD_eq_getElem lt, BitVec.getElem_allOnes]
+    simp [h, Nat.le_of_not_lt h, RjArith.Vgpr.lane, lt, a, scanSum, List.sum_append]
 """
 
 VOTE_COMPARE = """
@@ -7308,13 +7343,14 @@ theorem {name} (active : BitVec {width}) (old : BitVec 32) (x : Nat → BitVec 3
     let value := fun j => RjArith.Lane.cndmaskWord false 0 (p j) 0 0 (x j)
     atomicMasks active (electionMask active) ∧ atomicBroadcast active old ∧
       (BitVec.ofNat 32 (laneRank p i) = 0 ↔ ∀ j < i.val, p j = false) ∧
+      scanStep ∧
       (∀ a b, scanSum value (a ++ b) =
         (carryLane .add false (scanSum value a) (scanSum value b) false).1) ∧
       old + scanSum value (inclusive {width - 1}) = serialScan p x old {width} ∧
       (carryLane .add false old (scanSum value (shifted {wave} i)) false).1 =
         serialScan p x old i := by
   refine ⟨atomicMasksOk (by decide) active _, atomicBroadcastOk (by decide) active old,
-    rankZero (by decide) _ i, ?_, ?_, ?_⟩
+    rankZero (by decide) _ i, scanStepOk, ?_, ?_, ?_⟩
   · simp [scanSum, List.sum_append, scanAdd]
   · rw [show inclusive {width - 1} = List.range {width} by decide +kernel]
     simp only [voteWord, serialScan_eq]
