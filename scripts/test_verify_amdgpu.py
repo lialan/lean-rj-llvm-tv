@@ -1832,6 +1832,40 @@ define amdgpu_kernel void @f() {{
         with self.assertRaisesRegex(ValueError, "not a scalar rename"):
             verifier.scalar_rename(ops("s0", "s0"), changed, shader=True)
 
+    bit_load = [
+        "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1",
+        "s_mov_b64 s[64:65], 0",
+        "v_nop",
+        "global_prefetch_b8 v0, s[64:65] scope:SCOPE_SE",
+        "s_load_b128 s[0:3], s[4:5], 0x24 nv",
+        "s_wait_kmcnt 0x0",
+        "s_load_b64 s[2:3], s[2:3], 0x0 nv",
+        "s_wait_kmcnt 0x0",
+    ]
+
+    def test_expanded_bit_stores(self):
+        first = "s_bfe_u32 s4, s3, 0x10014"
+        second = "s_bfe_u32 s5, s3, 0x10015"
+        tail = [
+            "v_dual_mov_b32 v3, 0 :: v_dual_mov_b32 v2, s4",
+            "v_dual_mov_b32 v4, s5 :: v_dual_mov_b32 v5, v3",
+            "global_store_b128 v3, v[2:5], s[0:1] offset:416",
+            "s_endpgm",
+        ]
+
+        def expand(ops):
+            return verifier.expanded_bit_stores(self.bit_load + ops + tail)
+
+        shape, words = expand([first, second])
+        self.assertEqual(shape, expand([second, first])[0])
+        good = (32, words, expand([second, first])[1])
+        bad = (32, words, expand([second, first.replace("s3", "s2")])[1])
+        self.check_proofs([good], [bad])
+        with self.assertRaisesRegex(ValueError, "invalid bit destination"):
+            expand([first, second, "s_mov_b32 s1, 0"])
+        with self.assertRaisesRegex(ValueError, "undefined bit expansion input"):
+            expand([second])
+
     def test_tensor_barrier(self):
         prefix = [
             "s_mov_b32 s4, exec_lo",

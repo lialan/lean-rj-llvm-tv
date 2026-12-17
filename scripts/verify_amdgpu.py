@@ -3013,6 +3013,69 @@ def cfs_dataflow(ir, a, b):
     return kernel_dataflow(a, b)
 
 
+def expanded_bit_stores(ops):
+    # After the two loads s[0:1] is the output pointer and s[2:3] holds
+    # the packed bits. Preserve the vector schedule and compare store words.
+    prefix = [
+        "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1",
+        "s_mov_b64 s[64:65], 0",
+        "v_nop",
+        "global_prefetch_b8 v0, s[64:65] scope:SCOPE_SE",
+        "s_load_b128 s[0:3], s[4:5], 0x24 nv",
+        "s_wait_kmcnt 0x0",
+        "s_load_b64 s[2:3], s[2:3], 0x0 nv",
+        "s_wait_kmcnt 0x0",
+    ]
+    require(
+        ops[: len(prefix)] == prefix and ops[-1:] == ["s_endpgm"], "changed bit load"
+    )
+    regs = {"s2": "s2", "s3": "s3", "0": "0"}
+    shape, stores = [], []
+
+    def read(r):
+        require(r in regs, "undefined bit expansion input")
+        return regs[r]
+
+    for line in ops[len(prefix) : -1]:
+        if re.fullmatch(
+            r"s_(?:mov_b32 s\d+, (?:s\d+|0)|bfe_u32 s\d+, s\d+, 0x100[01][\da-f]"
+            r"|lshr_b32 s\d+, s\d+, 31|and_b32 s\d+, s\d+, 1"
+            r"|and_b64 s\[\d+:\d+\], s\[\d+:\d+\], 1)",
+            line,
+        ):
+            dst, src, *_ = line.split(" ", 1)[1].split(", ")
+            for r in register_words(src) if src != "0" else []:
+                read(r)
+            require(
+                all(2 <= int(r[1:]) < 106 for r in register_words(dst)),
+                "invalid bit destination",
+            )
+            regs.update(instruction(line, regs))
+        elif line.startswith(("v_mov_", "v_dual_")):
+            halves = line.split(" :: ")
+            require(len(halves) in (1, 2), "invalid bit copies")
+            op = "v_dual_mov_b32" if len(halves) == 2 else "v_mov_b32_e32"
+            updates = {}
+            for half in halves:
+                m = re.fullmatch(rf"{op} (v\d+), ([sv]\d+|0)", half)
+                require(m and m[1] not in updates, "invalid bit copy")
+                updates[m[1]] = read(m[2])
+            shape.append(tuple(updates))
+            regs.update(updates)
+        elif m := re.fullmatch(
+            r"global_store_b128 (v\d+), (v\[\d+:\d+\]), s\[0:1\](?: offset:\d+)?", line
+        ):
+            data = register_words(m[2])
+            require(len(data) == 4 and read(m[1]) == "0", "invalid bit store")
+            shape.append(line)
+            stores.extend(read(r) for r in data)
+        else:
+            require(line == "s_wait_xcnt 0x0", "unsupported bit expansion")
+            shape.append(line)
+    require(stores, "missing bit stores")
+    return shape, tuple(stores)
+
+
 def scalar_trace(ops, *, shader=False):
     # Keep vector destinations, operands and instruction order fixed. Record
     # each scalar read before installing the new words of a load or lane read.
@@ -5784,6 +5847,20 @@ def cases(before, after, output=None):
                 elif (
                     kind == "changed"
                     and ir[0].startswith("define amdgpu_kernel ")
+                    and "-mtriple=amdgpu12.50 " in runs[line][0]
+                    and any(" = load <64 x i1>, ptr addrspace(4)" in x for x in ir)
+                    and any(" = zext <64 x i1> " in x and x.endswith(" to <64 x i64>") for x in ir)
+                ):
+                    kind = "bit_stores"
+                    contiguous_checks(old[fn], base, fn)
+                    contiguous_checks(body, new, fn)
+                    left, src = expanded_bit_stores(a)
+                    right, dst = expanded_bit_stores(b)
+                    require(left == right, "changed bit store schedule")
+                    result = a, b, "expanded bit stores", (32, src, dst)
+                elif (
+                    kind == "changed"
+                    and ir[0].startswith("define amdgpu_kernel ")
                     # A deleted EXEC save belongs to the liveness check.
                     and len(a) == len(b)
                     and any(x.startswith("global_store_b") for x in b)
@@ -7826,6 +7903,10 @@ def render_comment(template, base, head, totals, revision):
         "shader_words": (
             "shader unpack results",
             "We compared all scalar return words after an identical load prefix and KMCNT wait. This assumes shared input words and excludes the shader ABI and memory timing.",
+        ),
+        "bit_stores": (
+            "expanded bit stores",
+            "We compared the words written at each offset for shared packed input bits and an active lane. This excludes load validity and hardware timing.",
         ),
         "sgpr_rename": (
             "scalar register renames",
