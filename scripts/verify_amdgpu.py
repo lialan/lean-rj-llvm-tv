@@ -502,6 +502,29 @@ private theorem eightUnsigned (x : BitVec 32) :
   simp
   grind
 
+private theorem selectBit (x y : BitVec 32) (i : Nat) (hi : i < 32) :
+    (if x &&& BitVec.twoPow 32 i = 0 then 0 else y) =
+    bitfieldLane .extractSigned x (BitVec.ofNat 32 i) 1 &&& y := by
+  have offset : BitVec.ofNat 32 i &&& 31 = BitVec.ofNat 32 i := by
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_and, show (31 : BitVec 32).toNat = 2^5 - 1 by rfl, Nat.and_two_pow_sub_one_eq_mod]
+    simp
+    omega
+  have sign : x >>> 31 = (BitVec.ofBool (x.getLsbD 31)).setWidth 32 := by
+    ext j hj
+    by_cases h : j = 0
+    · simp [h]
+    · simp [h, BitVec.getElem_ushiftRight, BitVec.getLsbD_of_ge _ _ (show 32 ≤ 31 + j by omega)]
+  have nz : BitVec.twoPow 32 i ≠ 0#32 := by
+    intro h
+    simpa [hi] using congrArg (fun z => BitVec.getLsbD z i) h
+  simp only [BitVec.and_twoPow, bitfieldLane, offset, sign]
+  have ones : (4294967295#32)[i] = true := BitVec.getElem_allOnes i hi
+  cases x.getLsbD 31 <;> simp [BitVec.and_one_eq_setWidth_ofBool_getLsbD, BitVec.getLsbD_ushiftRight,
+    Nat.mod_eq_of_lt (show i < 2^32 by omega), hi, nz, ones]
+  all_goals cases x[i] <;> simp
+  all_goals exact BitVec.allOnes_and.symm
+
 private theorem oneSigned (x : BitVec 32) :
     bitfieldLane .extractSigned x 0 1 = (x.setWidth 1).signExtend 32 := by
   simp [bitfieldLane,BitVec.xor_assoc]
@@ -3295,6 +3318,56 @@ def lds_shift(module, fn, ir, ops):
     )
     require(match, "unsupported LDS shift and store sequence")
     return "lds_shift", int(match[1], 16), int(match[2]), int(match[3] or 0)
+
+
+def bit_select(ir, fn, ops):
+    vector = ir[0] == f"define <2 x i32> @{fn}(<2 x i32> %g, <2 x i32> %v) {{"
+    start = 1 if vector else 3
+    if not vector:
+        require(
+            ir[:3] == [
+                f"define i32 @{fn}(i32 %g, <2 x i32> %v) {{",
+                "%ins = insertelement <2 x i32> poison, i32 %g, i64 0",
+                "%splat = shufflevector <2 x i32> %ins, <2 x i32> poison, <2 x i32> zeroinitializer",
+            ],
+            "unsupported bit test splat",
+        )
+    source = "%g" if vector else "%splat"
+    masks = re.fullmatch(
+        rf"%and = and <2 x i32> {source}, <i32 (-?\d+), i32 (-?\d+)>", ir[start]
+    )
+    require(
+        masks and ir[start + 1 : start + 3] in (
+            ["%cmp = icmp eq <2 x i32> %and, zeroinitializer",
+             "%sel = select <2 x i1> %cmp, <2 x i32> zeroinitializer, <2 x i32> %v"],
+            ["%cmp = icmp ne <2 x i32> %and, zeroinitializer",
+             "%sel = select <2 x i1> %cmp, <2 x i32> %v, <2 x i32> zeroinitializer"],
+        ),
+        "unsupported masked select",
+    )
+    tail = ["ret <2 x i32> %sel", "}"] if vector else [
+        "%e0 = extractelement <2 x i32> %sel, i64 0",
+        "%e1 = extractelement <2 x i32> %sel, i64 1",
+        "%xor = xor i32 %e0, %e1",
+        "ret i32 %xor", "}",
+    ]
+    require(ir[start + 3 :] == tail, "unsupported bit test result")
+    lanes = []
+    for i, token in enumerate(masks.groups()):
+        mask = int(value(token), 0)
+        require(mask.bit_count() == 1, "expected single-bit mask")
+        bit = mask.bit_length() - 1
+        x, y = (f"v{i}", f"v{i+2}") if vector else ("v0", f"v{i+1}")
+        lanes.append(f"(if {x} &&& BitVec.twoPow 32 {bit} = 0 then 0 else {y})")
+    require(
+        ops[:1] == ["s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)"]
+        and all(op.startswith(("v_bfe_i32 ", "v_and_b32_e32 ", "v_xor_b32_e32 ")) for op in ops[1:-1]),
+        "unsupported bit test operations",
+    )
+    regs = execute(ops[1:-1])
+    lhs = tuple(lanes) if vector else (" ^^^ ".join(lanes),)
+    rhs = tuple(regs.get(f"v{i}", f"v{i}") for i in range(len(lhs)))
+    return 32, lhs, rhs, "bit_select"
 
 
 def select_vector_ir(body, fn):
@@ -6818,6 +6891,8 @@ theorem {name} :
     ty = width if isinstance(width, str) else f"BitVec {width}"
     goals = [f"({a} : {ty}) = {b}" for a, b in zip(lhs, rhs)]
     proofs = [word_proof(width, a, b, assumptions == ["mir"]) for a, b in zip(lhs, rhs)]
+    if assumptions == ["bit_select"]:
+        proofs = ["  simp (disch := decide) only [selectBit] <;> rfl"] * len(goals)
     if assumptions in (["group_size"], ["uniform"], ["partial"]):
         ids = "gid count" if assumptions == ["group_size"] else "gid count grid"
         binder = f"({ids} : BitVec 32) (full rem : BitVec 16)"
@@ -9074,6 +9149,24 @@ def cases(before, after, output=None):
                     contiguous_checks(old[fn], base, fn)
                     contiguous_checks(body, new, fn)
                     result = barrier_call(a, b)
+                elif (
+                    "select <2 x i1>" in body
+                    and any(op.startswith("v_bfe_i32 ") for op in b)
+                ):
+                    kind = "bit_select"
+                    run = re.fullmatch(
+                        r"; RUN: llc -mtriple=amdgpu(9\.42|11\.00)-amd-amdhsa < %s",
+                        runs[line][0].strip(),
+                    )
+                    require(run and not target_override, "unsupported bit test target")
+                    ops = contiguous_checks(body, new, fn, "s_setpc_b64 s[30:31]")
+                    if output:
+                        target = f"amdgpu{run[1]}-amd-amdhsa-unknown-gfx{run[1].replace('.', '')}"
+                        require(
+                            function_output(output(line, head_only=True)[-1], fn, target, full=True) == ops,
+                            "emitted bit test disagrees with checks",
+                        )
+                    result = ir, ops, "selected result words", bit_select(ir, fn, b)
                 elif inline_select and kind == "added":
                     kind = "select_vector"
                     require(
@@ -12799,6 +12892,10 @@ def render_comment(template, base, head, totals, revision):
         "mqsad": (
             "MQSAD operand copies",
             "We compared load addresses, inline asm register uses, MQSAD inputs and store operands for an active lane. This assumes shared load and MQSAD results and excludes timing and IR constraints.",
+        ),
+        "bit_select": (
+            "single-bit vector selects",
+            "We compared both selected words or their XOR with the IR for defined inputs in the expected VGPRs. This excludes scheduling and poison behavior.",
         ),
         "select_vector": (
             "vector select lowering",

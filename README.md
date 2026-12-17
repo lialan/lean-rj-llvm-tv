@@ -597,6 +597,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   the computed byte offset with four times the X workitem ID, assuming
   a zero LDS base and the ID in the low ten bits of v0. The extractor checks
   the HSA argument load, wait and store operands. Access validity is excluded.
+* `bit_select` checks GFX942 and GFX1100 single-bit tests on two i32
+  elements. For defined VGPR arguments it compares both returned words or
+  their XOR to the IR select. With `--llc-output` it checks the full head
+  assembly. Scheduling and poison semantics are excluded.
 * `select_vector` compares a GFX1250 IR vector select with the four scalar
   words passed to inline assembly for an arbitrary loop index. It assumes
   defined inputs and the kernel argument mapping. With `--llc-output` the

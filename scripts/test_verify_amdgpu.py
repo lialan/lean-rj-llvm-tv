@@ -599,6 +599,64 @@ ret <4 x bfloat> %r
                 {f"case{i}": "PROVED" for i in range(len(good))},
             )
 
+    def test_bit_select(self):
+        vector = """; RUN: llc -mtriple=amdgpu11.00-amd-amdhsa < %s | FileCheck %s
+define <2 x i32> @f(<2 x i32> %g, <2 x i32> %v) {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)
+; CHECK-NEXT: v_bfe_i32 v0, v0, 4, 1
+; CHECK-NEXT: v_bfe_i32 v1, v1, 31, 1
+; CHECK-NEXT: v_and_b32_e32 v0, v0, v2
+; CHECK-NEXT: v_and_b32_e32 v1, v1, v3
+; CHECK-NEXT: s_setpc_b64 s[30:31]
+  %and = and <2 x i32> %g, <i32 16, i32 -2147483648>
+  %cmp = icmp eq <2 x i32> %and, zeroinitializer
+  %sel = select <2 x i1> %cmp, <2 x i32> zeroinitializer, <2 x i32> %v
+  ret <2 x i32> %sel
+}
+"""
+        splat = """; RUN: llc -mtriple=amdgpu9.42-amd-amdhsa < %s | FileCheck %s
+define i32 @f(i32 %g, <2 x i32> %v) {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)
+; CHECK-NEXT: v_bfe_i32 v3, v0, 3, 1
+; CHECK-NEXT: v_bfe_i32 v0, v0, 30, 1
+; CHECK-NEXT: v_and_b32_e32 v2, v3, v2
+; CHECK-NEXT: v_and_b32_e32 v0, v0, v1
+; CHECK-NEXT: v_xor_b32_e32 v0, v0, v2
+; CHECK-NEXT: s_setpc_b64 s[30:31]
+  %ins = insertelement <2 x i32> poison, i32 %g, i64 0
+  %splat = shufflevector <2 x i32> %ins, <2 x i32> poison, <2 x i32> zeroinitializer
+  %and = and <2 x i32> %splat, <i32 1073741824, i32 8>
+  %cmp = icmp ne <2 x i32> %and, zeroinitializer
+  %sel = select <2 x i1> %cmp, <2 x i32> %v, <2 x i32> zeroinitializer
+  %e0 = extractelement <2 x i32> %sel, i64 0
+  %e1 = extractelement <2 x i32> %sel, i64 1
+  %xor = xor i32 %e0, %e1
+  ret i32 %xor
+}
+"""
+        def check(text, asm=None):
+            old = text.replace("v_bfe_i32", "v_bfe_u32")
+            output = (lambda line, *, head_only: [asm]) if asm else None
+            row, = verifier.cases(old, text, output)
+            self.assertEqual(row[2], "bit_select")
+            return row[3]
+
+        asm = checked_assembly(vector, "amdgpu11.00-amd-amdhsa-unknown-gfx1100")
+        asm = asm.replace(".amd_amdgpu_isa", ".amdgcn_target")
+        self.assertIsNone(check(vector, asm.replace("31, 1", "30, 1")))
+        self.assertIsNone(check(vector.replace("i32 16,", "i32 17,")))
+        self.assertIsNone(check(splat.replace("icmp ne", "icmp eq")))
+        self.assertIsNone(check(splat.replace("%sel, i64 1", "%sel, i64 0")))
+        self.check_proofs(
+            [check(vector, asm)[-1], check(splat)[-1]],
+            [check(vector.replace("v1, v1, v3", "v1, v1, v2"))[-1],
+             check(splat.replace("30, 1", "29, 1"))[-1]],
+        )
+
     def select_loop_fixture(self):
         return """; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
 define amdgpu_kernel void @f(i1 %c, <4 x i32> %a, <4 x i32> %b) {
