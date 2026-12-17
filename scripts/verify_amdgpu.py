@@ -5273,6 +5273,14 @@ theorem {name} : ({hex(actual)} : BitVec {width}) {relation} ({ref}) ∧
     ({ref}) = ({hex(expected)} : BitVec {width}) := by decide +kernel
 #print axioms {name}
 """
+    if pair[0] == "mixed_ovfl":
+        _, requested, actual = pair
+        return f"""
+theorem {name} :
+    ({requested} : List (BitVec 1)) = [1, 1] ∧
+    {actual} = [0, 1] ∧ ({requested} : List (BitVec 1)) ≠ {actual} := by decide +kernel
+#print axioms {name}
+"""
     if pair[0] == "infinity":
         _, width, fmt, code, nan, limit = pair
         bf8 = str(fmt == "bf8").lower()
@@ -5682,7 +5690,7 @@ def verify(out, proofs):
             single.write_text(IMPORTS + LEMMAS + theorem(name, pair))
             passed.update(check(model, single, out / f"{name}.log") or {})
     for pair, name in proofs.items():
-        mismatch = pair[0] == "bfe_width" or (
+        mismatch = pair[0] in ("bfe_width", "mixed_ovfl") or (
             pair[0] in ("infinity", "bf8_constant") and pair[3] != pair[-1]
         )
         if mismatch and passed.get(name) == "PROVED":
@@ -7671,6 +7679,17 @@ def mir_ovfl(src, dst, owns):
         )
     require(owns or src == dst, "changed mode sequence without saturating operations")
 
+    # In the unsupported mixed case, compare the bit requested by the
+    # explicit write at the builtin with the bit the output actually reads.
+    mixed = (
+        len(src) == 4
+        and src[0] == "S_SETREG_IMM32_B32 1, 1473, implicit-def $mode, implicit $mode"
+        and " = V_CVT_PK_" in src[1] and "_sat_" not in src[1]
+        and " = V_CVT_PK_" in src[2] and "_sat_" in src[2]
+        and all("implicit $mode" in line for line in src[1:3])
+        and src[3].startswith("S_SETPC_B64_return ")
+    )
+
     def trace(lines, source):
         require(
             lines[-1].startswith(("S_SETPC_B64_return ", "S_ENDPGM ")),
@@ -7698,7 +7717,7 @@ def mir_ovfl(src, dst, owns):
             if cvt:
                 require(source or not cvt[3], "saturating pseudo still present")
                 require(
-                    not source or not owns or cvt[3],
+                    not source or not owns or cvt[3] or mixed,
                     "mixed builtin and saturating conversions",
                 )
                 bit = "1" if cvt[3] else manual
@@ -7725,9 +7744,12 @@ def mir_ovfl(src, dst, owns):
         return ops, required, events
 
     old, required, _ = trace(src, True)
-    new, _, events = trace(dst, False)
+    new, observed, events = trace(dst, False)
     require(old == new, "changed MIR operands or instructions")
-    return mode_trace(required, events)
+    pair = mode_trace(required, events)
+    if mixed and observed == ["0", "1"]:
+        return ("mixed_ovfl", *pair)
+    return pair
 
 
 def mode_paths(raw, expected):
@@ -7763,6 +7785,9 @@ def mode_paths(raw, expected):
     require(len(src) == len(dst), "changed mode CFG")
     owns = any("_sat_" in line for line in raw)
     pairs = [mir_ovfl(a, b, owns) for a, b in zip(src, dst)]
+    if any(pair[0] == "mixed_ovfl" for pair in pairs):
+        require(len(pairs) == 1, "mixed mode CFG")
+        return pairs[0]
     return ("List (BitVec 1)", *map(tuple, zip(*pairs)))
 
 
@@ -9437,6 +9462,9 @@ def render_comment(template, base, head, totals, revision):
         summary += f". Lean proved a mismatch for both signs of infinity in {mismatches} software {noun}. This comparison alone does not establish a regression"
     if count := totals.get(("bf8_constant", "MISMATCH")):
         summary += f". Lean proved {count} BF8 constant mismatches"
+    if count := totals.get(("mir_ovfl", "MISMATCH")):
+        noun = "case" if count == 1 else "cases"
+        summary += f". Lean found a changed MODE bit at the builtin in {count} unsupported mixed conversion {noun}"
     if count := totals.get(("bfe_width", "MISMATCH")):
         summary += f". Lean proved {count} BFE width mismatches present in both revisions"
     excluded = "\nCoverage gaps include " + " and ".join(gaps) + "." if gaps else ""
@@ -9616,6 +9644,8 @@ def main():
             if status == "MISMATCH" and kind == "bf8_constant":
                 _, _, _, actual, expected = by_name[lemma]
                 reason = f"BF8 constant returned {actual:#x}, expected {expected:#x}"
+            elif status == "MISMATCH" and kind == "mir_ovfl":
+                reason = "unsupported mixed conversions: builtin MODE[23] changed from 1 to 0"
             elif status == "MISMATCH" and kind == "bfe_width":
                 data = by_name[lemma][1]
                 reason = f"data={data:#x} width=32: both revisions store nonzero, masked intrinsic returns zero"

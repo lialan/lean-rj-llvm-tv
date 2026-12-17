@@ -929,11 +929,21 @@ ret <2 x i8> %r
 
         with self.assertRaisesRegex(ValueError, "operands"):
             trace([on, real.replace("$vgpr0", "$vgpr1"), off, ret])
+        mixed = [on, real, cvt, ret]
+        changed = [on, off, real, on, real, ret]
         with self.assertRaisesRegex(ValueError, "mixed builtin"):
-            verifier.mode_paths([on, real, cvt, ret], [on, off, real, on, real, ret])
+            verifier.mode_paths(mixed[1:], changed)
+        with self.assertRaisesRegex(ValueError, "operands"):
+            verifier.mode_paths(mixed, changed[:2] + [real.replace("$vgpr0", "$vgpr1")] + changed[3:])
+        witness = verifier.mode_paths(mixed, changed)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            verifier, "prepare_model", return_value=ROOT / ".lake/packages/lean-rj-arith"
+        ):
+            self.assertEqual(verifier.verify(Path(tmp), {witness: "case1"}), {"case1": "MISMATCH"})
         self.check_proofs(
-            [trace([on, real, off, ret])],
-            [trace([real, off, ret]), trace([on, real, ret])],
+            [trace([on, real, off, ret]), verifier.mode_paths(mixed, [on, real, real, ret])],
+            [trace([real, off, ret]), trace([on, real, ret]),
+             verifier.mode_paths(mixed, [on, off, real, real, ret])],
         )
 
     def test_software_fp8_multiply(self):

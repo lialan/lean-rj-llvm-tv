@@ -525,6 +525,9 @@ The `kind` column identifies the property proved. Each check has a limited scope
   `mir_ovfl` check MODE bit 23 at selected instructions, excluding data results.
   These checks assume a clear bit at entry. Calls may leave either value. MIR
   checks omit the return requirement for explicit mode writes and kernel exits.
+  For an explicit set followed by a builtin and a saturating conversion,
+  `MISMATCH` identifies a changed bit at the builtin. LLVM marks this mix
+  unsupported, so the observation alone does not establish a compiler bug.
 * `contract` compares exact sums for contracted legacy FMA and MAD. `magnitude`
   compares absolute products and any following subtraction. Both assume normal
   inputs and exclude rounding, flushing and exceptional values.
