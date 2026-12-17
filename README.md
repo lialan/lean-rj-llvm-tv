@@ -551,7 +551,9 @@ The `kind` column identifies the property proved. Each check has a limited scope
   bound. For out-of-range constant inputs, Lean checks the violated
   precondition, the expected offset modulo the source size and whether
   the resulting field fits. These diagnostics stay `UNKNOWN` for equivalence.
-  Target intrinsic count masks do not apply to generic MIR.
+  Target intrinsic count masks do not apply to generic MIR. With
+  `--llc-output`, each post-legalizer combiner RUN needs matching head MIR,
+  including for the out-of-range diagnostics.
 * `offset` compares byte offsets for a common descriptor and selected lane on the listed
   path. The IR arithmetic wraps at 32 bits. The final instruction immediate is added
   without wrapping. Any required IR `nuw` hypotheses appear in the theorem. The check

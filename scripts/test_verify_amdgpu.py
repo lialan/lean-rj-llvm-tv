@@ -1549,6 +1549,52 @@ body: |
         with self.assertRaisesRegex(ValueError, "undefined"):
             verifier.mir_operations(["$vgpr0 = COPY [[UNBOUND]](i32)"])
 
+    def test_mir_field_output(self):
+        runs = "".join(
+            f"# RUN: llc -mtriple=amdgpu{gpu}-amd-amdhsa -run-pass=amdgpu-postlegalizer-combiner %s -o - | FileCheck --check-prefix=GCN %s\n"
+            for gpu in ("9.00", "10.10")
+        )
+        body = """---
+name: f
+body: |
+  bb.0.entry:
+    liveins: $vgpr0
+    ; GCN-LABEL: name: f
+    ; GCN: liveins: $vgpr0
+    ; GCN-NEXT: {{  $}}
+    ; GCN-NEXT: [[X:%[0-9]+]]:_(i32) = COPY $vgpr0
+    ; GCN-NEXT: $vgpr0 = COPY [[X]](i32)
+    %0:_(i32) = COPY $vgpr0
+    %1:_(i32) = G_CONSTANT i32 0
+    %2:_(i32) = G_CONSTANT i32 32
+    %3:_(i32) = G_UBFX %0, %1(i32), %2
+    $vgpr0 = COPY %3(i32)
+...
+"""
+        first = """  target triple = "amdgpu9.00-amd-amdhsa"
+---
+name: f
+body: |
+  bb.0.entry:
+    liveins: $vgpr0
+    %3:_(i32) = COPY $vgpr0
+    $vgpr0 = COPY %3(i32)
+...
+"""
+        second = first.replace("9.00", "10.10")
+
+        def emitted(other):
+            (row,) = verifier.mir_cases(
+                runs, runs + body, lambda n: [first if n == 1 else other]
+            )
+            return row[3]
+
+        self.assertIsNotNone(emitted(second))
+        self.assertIsNone(emitted(second.replace("COPY $vgpr0", "COPY $vgpr1")))
+        self.assertIsNone(emitted(second.replace("...", "    S_ENDPGM 0\n...")))
+        with self.assertRaisesRegex(ValueError, "target"):
+            emitted(first)
+
     def test_scalar_width_wrap(self):
         # InstCombine masks the intrinsic width. A direct scalar descriptor
         # retains bit 5, so the same input word gives two distinct answers.

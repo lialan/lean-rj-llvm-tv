@@ -9623,6 +9623,18 @@ def mir_cases(before, after, output=None):
         if output:
             line = after.splitlines().index("# RUN: " + commands[1]) + 1
             generic_outputs.append(emitted(line, "amdgpu8.03-mesa-mesa3d", blocks))
+    elif output and re.search(r"\bG_[US]BFX ", after):
+        for line, run in enumerate(after.splitlines(), 1):
+            if not run.startswith("# RUN: "):
+                continue
+            match = re.fullmatch(
+                r"# RUN: llc -mtriple=(amdgpu(?:9\.00|10\.10)-amd-amdhsa) "
+                r"-(?:passes|run-pass)=amdgpu-postlegalizer-combiner %s -o - "
+                r"\| FileCheck (?:--check-prefix=GCN )?%s",
+                run,
+            )
+            require(match, "unsupported field run")
+            generic_outputs.append(emitted(line, match[1], blocks))
     require(len(prefixes) == 1, "multiple MIR check prefixes")
     prefix = prefixes.pop()
     require(
@@ -9741,6 +9753,17 @@ def mir_cases(before, after, output=None):
                     and any("G_UBFX " in x or "G_SBFX " in x for x in src),
                     "unsupported MIR property",
                 )
+                for actual in generic_outputs:
+                    require(
+                        raw[0] in ("bb.0:", "bb.0.entry:")
+                        and raw[1].startswith("liveins: ")
+                        and raw[2:] == src
+                        and expected[:2] == [raw[1], "{{ $}}"]
+                        and len(expected) == len(dst) + 2
+                        and all(k == "-NEXT" for k, _ in checks[2:]),
+                        "incomplete field checks",
+                    )
+                    check_generic_body(actual[name], raw[:2], dst)
                 if errors:
                     pair = mir_field(src, dst, diagnose=True)
                     _, bits, _, width, folded = pair
@@ -10459,6 +10482,7 @@ def main():
                             "si-mode-register " in run
                             or "-run-pass=legalizer " in run
                             or "print<gisel-value-tracking>" in run
+                            or "amdgpu-postlegalizer-combiner " in run
                         )
                     )
                 )
