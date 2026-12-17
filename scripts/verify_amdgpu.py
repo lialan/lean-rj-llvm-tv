@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 ROOT = "llvm/test/CodeGen/AMDGPU/"
-ISA = "163deaa3730c44798a8835e958f1bae61b137061"
+ISA = "676a0ca85bf0e64033597923947907746d46193f"
 MODEL = "afb4a5be4ae515041daaa4c82c920bd57910aabb"
 REG = r"(?:s|v|ttmp)[0-9]+"
 IMPORTS = """import RjIsa.Machine.Dependencies
@@ -5506,13 +5506,11 @@ theorem {name} :
 theorem {name} :
     (let Scale := Bool × Nat
      let expected : List (Option Scale × Option Scale) := [{expected}]
-     let valid := fun (ops : List (Nat × Nat × Nat × Option (Nat × Scale) × Option (Nat × Scale))) =>
+     let Group := Nat × Nat
+     let valid := fun (ops : List (Group × Group × Group × Option (Nat × Scale) × Option (Nat × Scale))) =>
        (ops.map fun (_, _, _, a, b) => (a.map Prod.snd, b.map Prod.snd)).Perm expected ∧
        (ops.all fun (d, x, y, a, b) =>
-         let separate := fun (r n : Nat) => d + 8 ≤ r || r + n ≤ d
-         let matrix := fun r => r + 16 ≤ 512 && separate r 16
-         let scale := fun (r, _) => RjIsa.Encoding.scaleVgpr r && separate r 1
-         d + 8 ≤ 512 && matrix x && matrix y && a.all scale && b.all scale) = true
+         RjIsa.Encoding.wmmaScaleF8 512 d x y (a.map Prod.fst) (b.map Prod.fst)) = true
      valid {allocations(old)} ∧ valid {allocations(new)}) := by decide
 #print axioms {name}
 """
@@ -5528,7 +5526,7 @@ theorem {name} (initial : Nat → BitVec 32) :
     let added := fun r => if r = {low} then saved 32 + saved 33 else saved r
     let final := starts.tail.foldl (fun regs dst => copy regs dst {wide[0]}) added
     ({low} < limit ∧
-     (∀ v ∈ starts, v + 32 ≤ 512 ∧ ({low} < v ∨ v + 32 ≤ {low})) ∧
+     (∀ v ∈ starts, RjIsa.Encoding.vgprGroup 512 v 32 = true ∧ ({low} < v ∨ v + 32 ≤ {low})) ∧
      starts.Pairwise (fun a b => a + 32 ≤ b ∨ b + 32 ≤ a) ∧
      (starts.any (limit ≤ ·)) = true) ∧
     final {low} = initial 32 + initial 33 ∧
@@ -7310,14 +7308,14 @@ def wmma_scales(text, fn, mode):
             rf"{scale_reg}, {scale_reg}(?:, 0){{10}}, implicit \$exec"
         )
 
-    def start(token, width):
-        first = int(re.search(r"\d+", token)[0])
+    def tuple_bounds(token):
+        regs = list(map(int, re.findall(r"\d+", token)))
         if mode is None:
-            expected = f"v[{first}:{first + width - 1}]"
-        else:
-            expected = "$" + "_".join(f"vgpr{i}" for i in range(first, first + width))
-        require(token == expected, "invalid WMMA register tuple")
-        return first
+            first, last = regs
+            require(first <= last, "invalid WMMA register tuple")
+            return first, last - first + 1
+        require(regs == list(range(regs[0], regs[0] + len(regs))), "invalid WMMA register tuple")
+        return regs[0], len(regs)
 
     def scale(token):
         if token is None:
@@ -7374,7 +7372,7 @@ def wmma_scales(text, fn, mode):
             require(match, "unexpected WMMA scale operands")
             dst, lhs, rhs, a, b = match.groups()
             lines.append(line)
-            allocations.append((start(dst, 8), start(lhs, 16), start(rhs, 16), scale(a), scale(b)))
+            allocations.append((tuple_bounds(dst), tuple_bounds(lhs), tuple_bounds(rhs), scale(a), scale(b)))
         writes = {}
         for op in line.split(" :: ") if mode is None else [line]:
             update = wmma_writes(op, mode is None, sources)

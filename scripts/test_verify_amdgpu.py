@@ -4240,8 +4240,8 @@ can reassign: %43 from $vgpr1 to $vgpr2
         with self.assertRaisesRegex(ValueError, "unsupported WMMA"):
             verifier.wmma_scale_forms(call.replace("%.x", "undef"))
         left, right = scales(asm, None), scales(log, True)
-        self.assertEqual(left, ((0, 8, 24, (254, load), None),))
-        self.assertEqual(right, ((16, 24, 24, None, (0, literal)),))
+        self.assertEqual(left, (((0, 8), (8, 16), (24, 16), (254, load), None),))
+        self.assertEqual(right, (((16, 8), (24, 16), (24, 16), None, (0, literal)),))
 
         def proof(ops):
             return "wmma_scale", forms, left + right, ops
@@ -4249,17 +4249,20 @@ can reassign: %43 from $vgpr1 to $vgpr2
         self.check_proofs(
             [proof(right + left)],
             [
-                proof(((0, 8, 24, (256, load), None),) + right),
-                proof(left + ((16, 24, 24, None, (300, literal)),)),
-                proof(((0, 8, 24, (254, literal), None),) + right),
-                proof(left + ((16, 24, 24, None, None),)),
+                proof((((0, 8), (8, 16), (24, 16), (256, load), None),) + right),
+                proof(left + (((16, 8), (24, 16), (24, 16), None, (300, literal)),)),
+                proof((((0, 8), (8, 16), (24, 16), (254, literal), None),) + right),
+                proof(left + (((16, 8), (24, 16), (24, 16), None, None),)),
                 proof(left + left),
                 proof(scales(asm.replace("0x125e0", "0"), None) + right),
-                proof(((0, 8, 24, (255, load), (40, literal)), (16, 24, 24, None, None))),
-                proof(((0, 8, 24, (7, load), None),) + right),
+                proof((((0, 8), (8, 16), (24, 16), (255, load), (40, literal)), ((16, 8), (24, 16), (24, 16), None, None))),
+                proof((((0, 8), (8, 16), (24, 16), (7, load), None),) + right),
+                proof(scales(asm.replace("0:7", "0:6"), None) + right),
+                proof(scales(asm.replace("8:23", "8:24"), None) + right),
+                proof(left + scales(log.replace(group(16, 8), group(16, 7)), True)),
                 proof(scales(asm.replace("8:23", "7:22"), None) + right),
                 proof(scales(asm.replace("24:39", "497:512"), None) + right),
-                proof(left + ((16, 24, 24, None, (16, literal)),)),
+                proof(left + (((16, 8), (24, 16), (24, 16), None, (16, literal)),)),
             ],
         )
         for text, mode in [
@@ -4271,7 +4274,7 @@ can reassign: %43 from $vgpr1 to $vgpr2
             (asm.replace(" v_wmma", " v_mov_b32_e32 v254, 0\n v_wmma"), None),
             (log.replace("2139062143", "2139062142"), True),
             (log.replace("COPY renamable $vgpr2", "COPY renamable $vgpr3"), True),
-            (asm.replace("0:7", "0:6"), None),
+            (asm.replace("0:7", "7:0"), None),
             (log.replace("early-clobber ", ""), True),
             (log.replace("_vgpr25_", "_vgpr26_", 1), True),
             (asm.replace("ScratchSize: 0", "ScratchSize: 4"), None),

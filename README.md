@@ -536,10 +536,11 @@ The `kind` column identifies the property proved. Each check has a limited scope
   In ordinary assembly it rejects accesses to pending TR8 and DS swizzle
   results, assuming ordered DS completion. The allocation logs precede wait
   insertion. The checks allow scheduling changes and do not identify
-  individual calls or verify LDS contents. The extractor checks that the
-  8 output words and 16 words of each matrix input occupy contiguous groups.
-  Lean checks that the groups fit within 512 VGPRs and the early-clobber
-  destination overlaps neither matrix nor scale inputs.
+  individual calls or verify LDS contents. The extractor records contiguous
+  groups. The ISA predicate checks the 8-word destination, each 16-word
+  matrix input and early-clobber separation from all inputs. Both allocation
+  checks pass a 512-word test limit to the ISA model. The gfx1250 model
+  supports up to 1024 addressable VGPRs with bank selection.
   The extractor checks the reported zero scratch size and occupancy of one
   in assembly, and whether local reassignment candidates appear in the final
   three runs. It does not prove allocator decisions or hardware occupancy.
@@ -735,7 +736,7 @@ to reject divergent model pins.
 | Dependency | Revision | Role |
 |---|---|---|
 | Lean 4 | `leanprover/lean4:v4.36.0` (`lean-toolchain`) | prover and kernel; install with [elan](https://github.com/leanprover/elan) |
-| [lialan/lean-rj-isa](https://github.com/lialan/lean-rj-isa) | `163deaa3730c` | gfx1250 decoder, machine model and its asynchronous mode, memory lifting, the generic per-lane lifting in `RjIsa/Logic/Cdna5/Lift/`, and (frozen) the ELF loader |
+| [lialan/lean-rj-isa](https://github.com/lialan/lean-rj-isa) | `676a0ca85bf0` | gfx1250 decoder, machine model and its asynchronous mode, memory lifting, the generic per-lane lifting in `RjIsa/Logic/Cdna5/Lift/`, and (frozen) the ELF loader |
 | [lialan/lean-rj-arith](https://github.com/lialan/lean-rj-arith) | `afb4a5be4ae5` | arithmetic library, through lean-rj-isa (one copy) |
 | lean-nano-llvm | `67c0badcc046`, branch `vendor/lean-nano-llvm-fork` of this repository | LLVM IR parser and semantics; port of [arco-compilers/lean-nano-llvm](https://github.com/arco-compilers/lean-nano-llvm) `ae86a936` from Lean v4.28 to v4.36, plus the work-item intrinsics, the prefetch intrinsics and the AMDGPU raw buffer intrinsics (`docs/port.md`) |
 | rocjitsu | `e74d2436` | reference semantics that lean-rj-isa follows; not a build dependency |
