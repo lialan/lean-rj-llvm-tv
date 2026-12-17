@@ -2605,6 +2605,12 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
     ops = list(ops)
     order_minima(ops)
     for i in range(len(ops) - 1):
+        # S_MUL_I32 leaves SCC unchanged. Move it across an independent
+        # workgroup field extract only if it cannot read or clobber the field.
+        field = re.fullmatch(r"s_bfe_u32 (s\d+), ttmp6, 0x400[\da-f]{2}", ops[i])
+        mul = re.fullmatch(r"s_mul_i32 (s\d+), (s\d+), (s\d+)", ops[i + 1])
+        if field and mul and field[1] not in mul.groups():
+            ops[i], ops[i + 1] = ops[i + 1], ops[i]
         x, y = [re.fullmatch(r"v_mov_b32_e32 (v\d+), s\d+", s) for s in ops[i : i + 2]]
         if x and y and x[1] > y[1]:
             ops[i], ops[i + 1] = ops[i + 1], ops[i]
@@ -2690,7 +2696,8 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
             r"|s_(?:and|or)_b64 s<2>, .+|s_or_b32 s<1>, .+"
             r"|s_(?:mul_u64|add_nc_u64) s<2>, s<2>, (?:s<2>|0x[\da-f]+)"
             r"|s_lshl_b64 s<2>, s<2>, s<1>|s_add_co_i32 s<1>, s<1>, s<1>"
-            r"|s_bfe_u32 s<1>, s<1>, 0x[\da-f]+"
+            r"|s_bfe_u32 s<1>, (?:s<1>|ttmp[67]), 0x[\da-f]+"
+            r"|s_getreg_b32 s<1>, hwreg\(HW_REG_IB_STS2, 6, 4\)"
             r"|s_load_(?:b32|[iu]8|[iu]16) s<1>, s<2>, 0x[024](?: nv)?"
             r"|s_load_b128 s<4>, s<2>, 0x0|s_load_b64 s<2>, s<2>, 0x0 nv"
             r"|s_load_b96 s<3>, s<2>, 0x8 nv"

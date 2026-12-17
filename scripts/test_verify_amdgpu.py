@@ -1755,6 +1755,23 @@ define amdgpu_kernel void @f() {{
         for flag in ("+wait-xcnt", "-wait-xcnt,+wait-xcnt"):
             self.assertEqual(compare(flag)[4], "pending kernarg address")
 
+    def test_workgroup_fields(self):
+        field = "s_bfe_u32 s11, ttmp6, 0x40010"
+        mul = "s_mul_i32 s9, s8, s9"
+        tail = [
+            "s_getreg_b32 s10, hwreg(HW_REG_IB_STS2, 6, 4)",
+            "s_cmp_eq_u32 s10, 0",
+            "s_cselect_b32 s6, s11, s9",
+            "s_endpgm",
+        ]
+        old, new = [mul, field, *tail], [field, mul, *tail]
+        good = verifier.arithmetic_dataflow(old, new, True)
+        bad = verifier.kernel_dataflow(old, [field, mul.replace("s8", "s7"), *tail])
+        self.check_proofs([good[-1]], [bad[-1]])
+        for reg in ("s8", "s9"):
+            with self.assertRaisesRegex(ValueError, "different kernel operations"):
+                verifier.kernel_dataflow(old, [field.replace("s11", reg), mul, *tail])
+
     def test_prefetch_address(self):
         def body(dst, use, wait="", high=1):
             return f"""; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
