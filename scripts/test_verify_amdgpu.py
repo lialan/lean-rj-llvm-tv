@@ -1492,6 +1492,53 @@ define amdgpu_kernel void @f(<4 x i32> %src, i32 %off) {{
         with self.assertRaisesRegex(ValueError, "CFS policy"):
             verifier.cfs_dataflow([load, store.replace("i32 3", "i32 1")], ops, ops)
 
+    def test_bf16_insert_flow(self):
+        def kernel(dst, use, half="h"):
+            return f"""; RUN: llc -mtriple=amdgpu12.50-amd-amdhsa -mattr=+real-true16 < %s | FileCheck %s
+define amdgpu_kernel void @f(<4 x bfloat> %v, bfloat %x) {{
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_load_b128 s[0:3], s[4:5], 0x0 nv
+; CHECK-NEXT: s_wait_xcnt 0x0
+; CHECK-NEXT: s_load_b32 s{dst}, s[4:5], 0x10 nv
+; CHECK-NEXT: s_wait_kmcnt 0x0
+; CHECK-NEXT: global_load_b64 v[0:1], v2, s[2:3] scale_offset
+; CHECK-NEXT: s_wait_loadcnt 0x0
+; CHECK-NEXT: v_mov_b16_e32 v0.{half}, s{use}
+; CHECK-NEXT: global_store_b64 v2, v[0:1], s[0:1] scale_offset
+; CHECK-NEXT: s_endpgm
+  %r = insertelement <4 x bfloat> %v, bfloat %x, i32 1
+  ret void
+}}"""
+
+        wait = "; CHECK-NEXT: s_wait_xcnt 0x0\n"
+
+        def compare(after):
+            (row,) = verifier.cases(kernel(4, 4), after.replace(wait, ""))
+            self.assertEqual(row[2], "bf16_insert")
+            return row[3]
+
+        self.assertIsNone(compare(kernel(4, 4)))
+        self.assertIsNone(compare(kernel(6, 6, "l")))
+
+        def dynamic(index, high):
+            return [
+                f"s_lshl_b32 s2, s{index}, 4",
+                "s_lshl_b64 s[2:3], 0xffff, s2",
+                f"v_bfi_b32 v1, s{high}, s6, v1",
+                "v_bfi_b32 v0, s2, s6, v0",
+                "s_endpgm",
+            ]
+
+        self.check_proofs(
+            [compare(kernel(6, 6))[-1]],
+            [
+                compare(kernel(6, 4))[-1],
+                verifier.kernel_dataflow(dynamic(7, 3), dynamic(5, 3))[-1],
+                verifier.kernel_dataflow(dynamic(7, 3), dynamic(7, 2))[-1],
+            ],
+        )
+
     def test_minmax_flow(self):
         def kernel(dst, flag):
             return f"""; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s

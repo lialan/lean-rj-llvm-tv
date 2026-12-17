@@ -411,6 +411,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   sizes against the intrinsic cache policy or `!amdgpu.cfs` metadata.
   It compares scalar operands under the same fallthrough assumptions as
   `atomic_flow`. This excludes cache behavior and memory ordering.
+* `bf16_insert` compares GFX1250 scalar inputs, half selections and
+  dynamic insertion masks. It checks for overwrites of pending kernarg
+  and global load addresses. It assumes invariant kernargs and shared
+  results for matched operations, excluding IR index semantics and timing.
 * `minmax_flow` checks scalar operands in GFX1250 integer and floating-point
   min/max kernels. It tracks descriptor copies, comparison masks and global
   load addresses across XCNT waits. Independent unsigned minima can move

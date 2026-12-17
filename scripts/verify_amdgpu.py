@@ -2494,12 +2494,13 @@ def order_minima(ops):
             i -= 1
 
 
-def kernel_trace(ops, slots):
+def kernel_trace(ops, slots, *, kernarg_xcnt=False):
     # Compare the fallthrough path, including one visit to any retry loop.
     # Preserve the order of vector operations, EXEC updates and memory effects.
     # Only copies, fixed lane reads and invariant kernarg loads can move.
     shape, steps, loads = [], [], []
     written, pending, addresses = set(), set(), set()
+    kernarg_addresses = set()
 
     def fresh(key, count):
         return [slots.setdefault((key, j), 256 + len(slots)) for j in range(count)]
@@ -2508,6 +2509,7 @@ def kernel_trace(ops, slots):
         require(len(dst) == len(src), "wrong scalar destination width")
         require(pending.isdisjoint((*reads, *dst, *src)), "pending scalar load")
         require(addresses.isdisjoint(dst), "pending global load address")
+        require(kernarg_addresses.isdisjoint(dst), "pending kernarg address")
         written.update(dst)
         if reads or dst:
             steps.append((tuple(reads), tuple(zip(dst, src))))
@@ -2539,9 +2541,11 @@ def kernel_trace(ops, slots):
             continue
         if line == "s_wait_kmcnt 0x0":
             pending.clear()
+            kernarg_addresses.clear()
             continue
         if line == "s_wait_xcnt 0x0":
-            require(addresses, "unexpected XCNT wait")
+            require(addresses or kernarg_addresses, "unexpected XCNT wait")
+            kernarg_addresses.clear()
             addresses.clear()
             continue
         if line == "s_wait_loadcnt 0x0":
@@ -2561,6 +2565,8 @@ def kernel_trace(ops, slots):
             )
             loads.append(form)
             step([], groups[0], fresh(form, len(groups[0])))
+            if kernarg_xcnt:
+                kernarg_addresses.update(groups[1])
             pending.update(groups[0])
             continue
         if m := re.fullmatch(
@@ -2596,6 +2602,7 @@ def kernel_trace(ops, slots):
             r"s_(?:bcnt1_i32_b(?:32|64)|mul_i32|mul_hi_u32|add_co_u32|and_b32|lshl_b32|not_b32) s<1>, .+"
             r"|s_(?:and|or)_b64 s<2>, .+|s_or_b32 s<1>, .+"
             r"|s_load_(?:b32|[iu]8) s<1>, s<2>, 0x0|s_load_b128 s<4>, s<2>, 0x0"
+            r"|s_(?:lshr_b32|pack_ll_b32_b16) s<1>, .+|s_lshl_b64 s<2>, 0xffff, s<1>"
             r"|s_(?:m(?:in|ax)_[iu]32|ashr_i32|bfe_i32|sext_i32_i8|cselect_b32) s<1>, .+"
             r"|v_cmp_[gl][te]_[iu]64_e64 s<1>, s<2>, s<2>|v_readfirstlane_b32 s<1>, v\d+",
             form,
@@ -2616,7 +2623,9 @@ def kernel_trace(ops, slots):
                     r"s_(?:mov|or|and_not1)_b(?:32 exec_lo|64 exec), .+"
                     r"|s_setreg_imm32_b32 hwreg\(HW_REG_WAVE_MODE, 25, 1\), 1"
                     r"|s_cmp_lg_u32 s<1>, 0|v_nop|global_prefetch_b8 v0, s<2> scope:SCOPE_SE"
-                    r"|global_load_b(?:32|128) v.+, v\d+, s<2> scale_offset"
+                    r"|global_load_b(?:32|64|128) v.+, v\d+, s<2>(?: scale_offset| offset:16)?"
+                    r"|s_wait_loadcnt 0x1|s_cmp_eq_u32 s<1>, [0-3]"
+                    r"|v_bfi_b32 v\d+, (?:0xffff|s<1>), s<1>, v\d+"
                     r"|v_(?:m(?:in|ax)3?_num_f(?:16|32|64)(?:_e32)?|max_[iu]32_e32|perm_b32|lshl_or_b32) v.+"
                     r"|s_cbranch_exec(?:n)?z \.LBB\d+_\d+|\.LBB\d+_\d+:"
                     r"|s_wait_(?:load|store|ds|sample)cnt 0x0|global_(?:wb|inv) scope:SCOPE_(?:DEV|SE)"
@@ -2643,10 +2652,10 @@ def kernel_trace(ops, slots):
     return (shape, sorted(loads)), tuple(steps)
 
 
-def kernel_dataflow(a, b):
+def kernel_dataflow(a, b, *, kernarg_xcnt=False):
     slots = {}
-    left, src = kernel_trace(a, slots)
-    right, dst = kernel_trace(b, slots)
+    left, src = kernel_trace(a, slots, kernarg_xcnt=kernarg_xcnt)
+    right, dst = kernel_trace(b, slots, kernarg_xcnt=kernarg_xcnt)
     require(left == right, "different kernel operations")
     return a, b, "fallthrough scalar inputs", ("trace", src, dst)
 
@@ -5250,6 +5259,17 @@ def cases(before, after, output=None):
                 elif (
                     kind == "changed"
                     and ir[0].startswith("define amdgpu_kernel ")
+                    and "-mtriple=amdgpu12.50-amd-amdhsa " in runs[line][0]
+                    and re.search(r" = insertelement <(?:4|8|16) x bfloat>", body)
+                    and any(x.startswith("global_store_b") for x in b)
+                ):
+                    kind = "bf16_insert"
+                    contiguous_checks(old[fn], base, fn)
+                    contiguous_checks(body, new, fn)
+                    result = kernel_dataflow(a, b, kernarg_xcnt=True)
+                elif (
+                    kind == "changed"
+                    and ir[0].startswith("define amdgpu_kernel ")
                     and "-mtriple=amdgpu12.50 " in runs[line][0]
                     and any(re.match(r"buffer_atomic_\w+_f64 ", x) for x in b)
                 ):
@@ -7290,6 +7310,10 @@ def render_comment(template, base, head, totals, revision):
         "image_rename": (
             "indexed image register moves",
             "We checked image inputs, TFE initialization, returned words and status stores for initially active lanes given shared packing and image results. This excludes helper lanes and memory timing.",
+        ),
+        "bf16_insert": (
+            "BF16 vector insert operands",
+            "We compared scalar inputs, lane masks and half selections assuming invariant kernargs and shared vector results. This excludes the IR index semantics and hardware timing.",
         ),
         "minmax_flow": (
             "min/max operands",
