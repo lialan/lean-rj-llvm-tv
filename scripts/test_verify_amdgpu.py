@@ -2484,6 +2484,27 @@ body: |
         ):
             self.assertIsNone(compare(changed))
 
+        def flat(text, waits):
+            return text.replace("b32 v2, v1", "b64 v[2:3], v1").replace(
+                "v_cmp_ne_u32_e32",
+                "flat_load_b32 v2, v[2:3]\n; CHECK-NEXT: "
+                + "\n; CHECK-NEXT: ".join([*waits, "v_cmp_ne_u32_e32"]),
+            )
+
+        vm, ds = "s_wait_loadcnt 0x0", "s_wait_dscnt 0x0"
+        combined = flat(before, ["s_wait_loadcnt_dscnt 0x0"])
+
+        def proof(left, right):
+            (row,) = verifier.cases(left, right)
+            self.assertEqual(row[2], "buffer_loop")
+            return row[3][-1]
+
+        split = flat(after, [ds, vm])
+        self.check_proofs(
+            [proof(combined, split)],
+            [proof(combined, flat(after, [vm])), proof(flat(before, [ds]), split)],
+        )
+
     def test_sad_rename(self):
         def kernel(reg, mask, cmp):
             return [

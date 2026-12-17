@@ -2986,10 +2986,17 @@ def buffer_loop_inputs(ops):
             result = "v2"
             if tail[:-1] != ["v_mov_b16_e32 v2.h, v3.l"]:
                 result = "v1" if " v1," in tail[0] else "v2"
+                # Compare the dependent load independently of wait placement.
+                # Lean checks both counters on the original physical accesses.
+                if tail[0].startswith("flat_load_b32 "):
+                    tail = [
+                        op for op in tail
+                        if op not in ("s_wait_loadcnt_dscnt 0x0", "s_wait_loadcnt 0x0", "s_wait_dscnt 0x0")
+                    ]
                 require(
                     tail[:-1]
                     in (
-                        [f"flat_load_b32 {result}, v[2:3]", "s_wait_loadcnt_dscnt 0x0"],
+                        [f"flat_load_b32 {result}, v[2:3]"],
                         [
                             f"v_and_b32_e32 {result}, 0xffff, v2",
                             f"v_lshl_or_b32 {result}, v3, 16, {result}",
@@ -3387,8 +3394,8 @@ def load_events(ops, *, partial):
                 "unsupported image result",
             )
             kind, width = ("image", 1) if op == "image_load" else ("gather", 4)
-        elif op == "flat_load_b128":
-            kind, width = "flat", 4
+        elif op in ("flat_load_b32", "flat_load_b128"):
+            kind, width = "flat", 1 if op == "flat_load_b32" else 4
         elif op.startswith(("global_load_b", "global_load_u", "buffer_load_", "tbuffer_load_")):
             width = {"b64": 2, "b128": 4, "xyz": 3}.get(op.split("_")[-1], 1)
             if op.startswith("buffer_load_format_"):
@@ -7981,6 +7988,7 @@ def cases(before, after, output=None):
                     right, dst, new_events = buffer_loop_inputs(b)
                     require(left == right, "different buffer loop operations")
                     proof = xcnt_proof((32, src, dst), old_events, new_events)
+                    proof = load_proof(proof, (a, b), partial=False)
                     result = a, b, "buffer inputs and loop mask updates", proof
                 elif (
                     kind == "changed"
@@ -11272,7 +11280,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "buffer_loop": (
             "GFX1250 buffer load loops",
-            "We checked that buffer addresses stay invariant and that the accumulated mask and EXEC agree at entry and at an arbitrary step given shared load and comparison results. This excludes termination, memory ordering and hardware timing.",
+            "We checked buffer address invariance, load result waits and agreement of the accumulated mask and EXEC at entry and at an arbitrary step given shared load and comparison results. This excludes termination, memory ordering and hardware timing.",
         ),
         "image_rename": (
             "indexed image register moves",

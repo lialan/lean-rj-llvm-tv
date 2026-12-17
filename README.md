@@ -404,7 +404,7 @@ For `async_loop`, the check covers exit after one iteration and after one
 taken backedge, carrying pending addresses and vector load results into the
 second iteration. The extractor supplies the events and counter classes.
 
-For kernel dataflow and scalar rename checks, Lean checks reads and
+For kernel dataflow, buffer loops and scalar renames, Lean checks reads and
 overwrites of pending vector results with `safeLoadWait`. The extractor
 records physical register words before normalization, including both halves
 of dual instructions. In kernel dataflow checks, a partial LOADCNT wait
@@ -412,7 +412,7 @@ retains the newest requested number of global, buffer or typed buffer
 tuples in each class, assuming in-order completion within that class.
 Raw and formatted buffer loads are tracked separately because GFX13
 allows them to complete out of order relative to each other.
-Async transfers to LDS do not advance these queues. A flat B128 load
+Async transfers to LDS do not advance these queues. A flat B32 or B128 load
 requires both LOADCNT and DSCNT to reach zero after issue, either
 separately or in a combined wait. For single-component CFS image
 operations, the load result needs LOADCNT(0) and all four gather words
