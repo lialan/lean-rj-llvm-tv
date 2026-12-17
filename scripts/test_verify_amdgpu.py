@@ -362,6 +362,56 @@ ret <4 x bfloat> %r
                 {f"case{i}": "PROVED" for i in range(len(good))},
             )
 
+    def test_select_loop(self):
+        old = """; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
+define amdgpu_kernel void @f(i1 %c, <4 x i32> %a, <4 x i32> %b) {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1
+; CHECK-NEXT: s_mov_b64 s[64:65], 0
+; CHECK-NEXT: v_nop
+; CHECK-NEXT: global_prefetch_b8 v0, s[64:65] scope:SCOPE_SE
+; CHECK-NEXT: s_load_b128 s[0:3], s[4:5], 0x24 nv
+; CHECK-NEXT: s_mov_b32 s6, 0
+; CHECK-NEXT: s_wait_xcnt 0x0
+; CHECK-NEXT: s_mov_b32 s5, 16
+; CHECK-NEXT: s_wait_kmcnt 0x0
+; CHECK-NEXT: s_mov_b32 s7, s2
+; CHECK-NEXT: .LBB0_1: ; %loop
+; CHECK-NEXT: ; =>This Inner Loop Header: Depth=1
+; CHECK-NEXT: s_cmp_eq_u32 s6, 7
+; CHECK-NEXT: s_cselect_b32 s4, s0, s1
+; CHECK-NEXT: ;;#ASMSTART
+; CHECK-NEXT: ; use s[4:7]
+; CHECK-NEXT: ;;#ASMEND
+; CHECK-NEXT: s_add_co_i32 s6, s6, 1
+; CHECK-NEXT: s_cmp_lt_u32 s6, s3
+; CHECK-NEXT: s_cbranch_scc1 .LBB0_1
+; CHECK-NEXT: ; %bb.2: ; %exit
+; CHECK-NEXT: s_endpgm
+  %s = select i1 %c, <4 x i32> %a, <4 x i32> %b
+  call void asm sideeffect "; use $0", "s"(<4 x i32> %s)
+  ret void
+}
+"""
+
+        def pair(new):
+            (row,) = verifier.cases(old, new)
+            return row[3]
+
+        new = old.replace("; CHECK-NEXT: s_wait_xcnt 0x0\n", "").replace(
+            "s[4:7]", "s[8:11]"
+        )
+        for i in range(4, 8):
+            new = new.replace(f" s{i},", f" s{i + 4},")
+        for bad in [
+            old.replace("s[4:7]", "s[8:11]"),
+            old.replace("; CHECK-NEXT: s_wait_xcnt 0x0\n", ""),
+            new.replace("s10, s10, 1", "s10, s10, 2"),
+        ]:
+            self.assertIsNone(pair(bad))
+        self.check_proofs([pair(new)[-1]], [pair(new.replace("s0, s1", "s1, s0"))[-1]])
+
     def test_scheduled_bytes(self):
         addr = "v_mov_b64_e32 v[4:5], 0"
         mask = "v_mov_b32_e32 v2, 0x6050400"

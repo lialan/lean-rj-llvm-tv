@@ -2782,6 +2782,66 @@ def async_events(block, prefixes, fn):
     ]
 
 
+def select_loop(block, prefixes, fn):
+    # The inline asm is a comment in the assembly. Keep its tuple and
+    # delimiters, which the normal instruction-only extractor drops.
+    comments = {";;#ASMSTART", ";;#ASMEND", "; %bb.2: ; %exit"}
+    comments.update(re.findall(r"; use s\[\d+:\d+\]", block))
+    raw = contiguous_checks(block, prefixes, fn, loop=True, comments=comments)
+    uses = [x for x in raw if x.startswith("; use ")]
+    require(len(uses) == 1, "missing inline asm tuple")
+    words = register_words(uses[0].split()[-1])
+    require(len(words) == 4 and 4 <= int(words[0][1:]) <= 102, "bad select tuple")
+    dst, fixed, index, copy = words
+    lines = [
+        x if x.startswith(";") else x.split(" ;")[0]
+        for x in raw
+        if x != "s_delay_alu instid0(SALU_CYCLE_1)"
+    ]
+    prefix = [
+        "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1",
+        "s_mov_b64 s[64:65], 0",
+        "v_nop",
+        "global_prefetch_b8 v0, s[64:65] scope:SCOPE_SE",
+        "s_load_b128 s[0:3], s[4:5], 0x24 nv",
+        f"s_mov_b32 {index}, 0",
+    ]
+    if fixed == "s5":
+        prefix.append("s_wait_xcnt 0x0")
+    require(len(lines) == len(prefix) + 15, "incomplete select loop")
+    tail = lines[len(prefix) :]
+    const = re.fullmatch(rf"s_mov_b32 {fixed}, (\d{{1,9}})", tail[0])
+    select = re.fullmatch(rf"s_cselect_b32 {dst}, (s[01]), (s[01])", tail[6])
+    label = re.fullmatch(r"(\.LBB\d+_1):", tail[3])
+    require(
+        const
+        and select
+        and label
+        and lines[: len(prefix)] == prefix
+        and tail
+        == [
+            tail[0],
+            "s_wait_kmcnt 0x0",
+            f"s_mov_b32 {copy}, s2",
+            tail[3],
+            "; =>This Inner Loop Header: Depth=1",
+            f"s_cmp_eq_u32 {index}, 7",
+            tail[6],
+            ";;#ASMSTART",
+            uses[0],
+            ";;#ASMEND",
+            f"s_add_co_i32 {index}, {index}, 1",
+            f"s_cmp_lt_u32 {index}, s3",
+            f"s_cbranch_scc1 {label[1]}",
+            "; %bb.2: ; %exit",
+            "s_endpgm",
+        ],
+        "inconsistent select loop",
+    )
+    # v0 represents an arbitrary current iteration, including wraparound.
+    return (f"(if v0 = 7 then {select[1]} else {select[2]})", const[1], "v0", "s2")
+
+
 def scheduled_words(ops, xcnt):
     # Each definition is a fresh Lean let. Use opaque operations so equality
     # requires the same opcode, modifiers, source words and result index.
@@ -5998,7 +6058,13 @@ def cases(before, after, output=None):
             a, b = checks(old.get(fn, ""), base or set()), checks(body, new)
             if split and fn in old:
                 a = checks(old[fn], original)
-            if a == b:
+            inline_select = (
+                kind == "changed"
+                and "-mtriple=amdgpu12.50 " in runs[line][0]
+                and 'asm sideeffect "; use $0", "s"(<4 x i32>' in body
+                and "select i1 " in body
+            )
+            if a == b and not inline_select:
                 continue
             try:
                 if kind == "changed" and re.search(
@@ -6013,6 +6079,11 @@ def cases(before, after, output=None):
                 if "-debug-only=legalizedag " in runs[line][0]:
                     kind = "dag_mulhi"
                     result = dag_mulhi(ir, body, new)
+                elif inline_select:
+                    kind = "select_loop"
+                    src = select_loop(old[fn], base, fn)
+                    dst = select_loop(body, new, fn)
+                    result = a, b, "inline asm words at arbitrary index", (32, src, dst)
                 elif (
                     kind == "changed"
                     and ir[0].startswith("define amdgpu_kernel ")
@@ -8297,6 +8368,10 @@ def render_comment(template, base, head, totals, revision):
         "mqsad": (
             "MQSAD operand copies",
             "We compared load addresses, inline asm register uses, MQSAD inputs and store operands for an active lane. This assumes shared load and MQSAD results and excludes timing and IR constraints.",
+        ),
+        "select_loop": (
+            "loop select operands",
+            "We checked all four scalar words at the inline assembly use for an arbitrary iteration, assuming identical kernel arguments. This excludes execution of the inline assembly.",
         ),
         "scheduled": (
             "rescheduled kernel memory operands",
