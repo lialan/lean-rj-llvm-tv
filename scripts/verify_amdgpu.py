@@ -8756,7 +8756,7 @@ def wait_cases(after, blocks, emitted):
                 yield name, line, "mir_wait", (src, dst, "inline asm VA_VDST", pair), ""
 
 
-def clause_cases(after, blocks):
+def clause_cases(after, blocks, emitted):
     runs = [
         (i, s[7:])
         for i, s in enumerate(after.splitlines(), 1)
@@ -8771,10 +8771,13 @@ def clause_cases(after, blocks):
             run,
         )
         require(match, "unsupported hard clause run")
+        actual = emitted(line, "amdgpu12.00", blocks)
         limit, prefix = min(32, int(match[1] or 32)), match[2]
         for name, body in blocks.items():
             try:
-                src, dst = checked_block(name, body, prefix, "liveins: $vgpr0")
+                src, dst = checked_block(
+                    name, body, prefix, "liveins: $vgpr0", actual
+                )
                 pair = mir_clause(src, dst, limit)
             except ValueError as e:
                 yield name, line, "mir_clause", None, str(e)
@@ -9459,7 +9462,7 @@ def mir_cases(before, after, output=None):
         yield from wait_cases(after, documents(after), emitted)
         return
     if not before and any("si-insert-hard-clauses" in cmd for cmd in commands):
-        yield from clause_cases(after, documents(after))
+        yield from clause_cases(after, documents(after), emitted)
         return
     mode = "llc -mtriple=amdgpu13.10 -passes=si-mode-register %s -o - | FileCheck %s"
     ovfl = not before and commands == [mode] and "V_CVT_PK_" in after

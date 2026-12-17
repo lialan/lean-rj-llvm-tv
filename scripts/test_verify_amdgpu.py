@@ -4146,6 +4146,19 @@ body: |
         self.assertIsNone(
             next(verifier.mir_cases("", text.replace("-NEXT:", ":", 1)))[3]
         )
+        output = '  target triple = "amdgpu12.00"\n---\nname: f\nbody: |\n  bb.0:\n    liveins: $vgpr0\n'
+        output += "".join(f"    {op}\n" for op in dst) + "...\n"
+
+        def emitted(second):
+            return list(verifier.mir_cases("", text, lambda n: [output if n == 1 else second]))
+
+        self.assertEqual(emitted(output), rows)
+        changed = emitted(output.replace("S_CLAUSE 2", "S_CLAUSE 1"))
+        self.assertEqual(changed[0], rows[0])
+        self.assertIsNone(changed[1][3])
+        self.assertIsNone(emitted(output.replace("S_NOP 0", ""))[1][3])
+        with self.assertRaisesRegex(ValueError, "different MIR functions"):
+            emitted(output.replace("name: f", "name: g"))
         for bad in (dst[:-1], dst[1:], [*dst[:2], *src[1:], "}"]):
             with self.assertRaises(ValueError):
                 verifier.mir_clause(src, bad, 4)

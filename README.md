@@ -365,9 +365,9 @@ trusts the provenance of these files and skips PR comment generation in this
 mode. Missing output leaves checks that depend on it `UNKNOWN`.
 
 For `mir_xcnt`, `mir_xcnt_values`, `mir_add_co`, `mir_add64`, `mir_lo256`,
-`mir_ordered`, `mir_wait`, `mir_round` and `mir_ovfl`, `--llc-output` needs only
-the head revision. It checks the target triple
-and compares every emitted instruction with the expectations after resolving
+`mir_ordered`, `mir_wait`, `mir_clause`, `mir_round` and `mir_ovfl`,
+`--llc-output` needs only the head revision. It checks the target triple and
+compares every emitted instruction with the expectations after resolving
 virtual register names. For allocation checks it also matches the emitted CPU
 and wave size attributes to the RUN command. MODE checks require matching
 bodies for every RUN, including both pass managers where present. For partial
