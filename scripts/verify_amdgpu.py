@@ -3333,12 +3333,22 @@ def scheduled_kernel(a, b, xcnt):
     return a, b, "load and store inputs", xcnt_proof(("scheduled", src, dst), before, after)
 
 
+def check_pending_vgprs(line, pending):
+    # Check both halves of dual instructions and partial writes. The
+    # current load can use its own destination as an address operand.
+    if pending:
+        for token in re.findall(r"\bv(?:\d+|\[\d+:\d+\])", line):
+            regs = (int(r[1:]) for r in register_words(token))
+            require(pending.isdisjoint(regs), "pending vector load")
+
+
 def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
     # Compare the fallthrough path, including one visit to any retry loop.
     # Preserve the order of vector operations, EXEC updates and memory effects.
     # Only copies, fixed lane reads and invariant kernarg loads can move.
     shape, steps, loads = [], [], []
     written, pending, events = set(), set(), []
+    pending_vector = set()
 
     def fresh(key, count):
         return [slots.setdefault((key, j), 256 + len(slots)) for j in range(count)]
@@ -3403,6 +3413,13 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
         require(not re.search(r"[<>{]|\[\[", line), "unresolved kernel operand")
         form = re.sub(r"\bs(?:\d+\b|\[\d+:\d+\])", record, line)
         require(all(r < 106 for r in regs), "special scalar register")
+        check_pending_vgprs(line, pending_vector)
+        if line in ("s_wait_loadcnt 0x0", "s_wait_loadcnt_dscnt 0x0"):
+            pending_vector.clear()
+        elif op.startswith("buffer_atomic_") and op.endswith(("_f32", "_f64")):
+            # The accepted floating-point forms all return the old value.
+            dst = register_words(line.split()[1].rstrip(","))
+            pending_vector.update(int(r[1:]) for r in dst)
         if setup:
             # Before the first EXEC write only broadcasts can set v1:v3.
             # Capture each source at issue, including both halves of VOPD.
@@ -4315,12 +4332,7 @@ def scalar_trace(ops, *, shader=False):
             pending.clear()
         elif load or op == "s_buffer_load_b64":
             pending.update(words[:count])
-        # Check both halves of dual instructions and partial writes. The
-        # current load can use its own destination as an address operand.
-        if pending_vector:
-            for token in re.findall(r"\bv(?:\d+|\[\d+:\d+\])", line):
-                regs = (int(r[1:]) for r in register_words(token))
-                require(pending_vector.isdisjoint(regs), "pending vector load")
+        check_pending_vgprs(line, pending_vector)
         if line in ("s_wait_loadcnt 0x0", "s_wait_loadcnt_dscnt 0x0"):
             pending_vector.clear()
         elif op.startswith("global_load_"):

@@ -2553,6 +2553,20 @@ define amdgpu_kernel void @f() {{
             [compare(wait="km")[-1], compare(use=6)[-1], compare(store="s[2:3]")[-1]],
         )
 
+    def test_float_atomic_readiness(self):
+        wide = "buffer_atomic_add_f64 v[0:1], v2, s[0:3], s6 offen th:TH_ATOMIC_NT_RETURN"
+        narrow = "buffer_atomic_min_num_f32 v0, v1, s[0:3], s8 offen th:TH_ATOMIC_NT_RETURN"
+        for atomic, use in (
+            (wide, "global_store_b64 v3, v[0:1], s[4:5]"),
+            (wide, "v_mov_b32_e32 v1, 0"),
+            (narrow, "ds_store_b32 v2, v0"),
+        ):
+            for wait in ("s_wait_xcnt 0x0", "s_wait_kmcnt 0x0", "s_wait_loadcnt 0x1"):
+                with self.assertRaisesRegex(ValueError, "pending vector load"):
+                    verifier.kernel_trace([atomic, wait, use, "s_endpgm"], {})
+            for wait in ("s_wait_loadcnt 0x0", "s_wait_loadcnt_dscnt 0x0"):
+                verifier.kernel_trace([atomic, wait, use, "s_endpgm"], {})
+
     def test_atomic_copy_liveness(self):
         before = """; RUN: llc -mtriple=amdgpu13.10 -amdgpu-atomic-optimizer-strategy=DPP < %s | FileCheck %s
 define amdgpu_kernel void @f() {

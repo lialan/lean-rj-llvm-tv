@@ -469,6 +469,8 @@ The `kind` column identifies the property proved. Each check has a limited scope
   path, including saved EXEC masks and one visit to a compare-exchange loop.
   It also tracks GFX1250 FP64 buffer atomic descriptor and offset words
   until XCNT or load completion, and compares the result store address.
+  Floating-point buffer atomic return words are protected from reads and
+  overwrites until LOADCNT(0).
   It follows copies, lane reads and kernarg loads from the original s[4:5].
   A Lean lemma allows an arbitrary high addend when only the low MAD result
   is stored and the high result and carry are discarded. The check assumes
