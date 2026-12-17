@@ -14,10 +14,11 @@ from pathlib import Path
 from urllib.parse import quote
 
 ROOT = "llvm/test/CodeGen/AMDGPU/"
-ISA = "c009202072910cfe03a37ced91a37473e042d8f7"
+ISA = "3ef6b68811c09f98d17489e7cfbe02102f810003"
 MODEL = "afb4a5be4ae515041daaa4c82c920bd57910aabb"
 REG = r"(?:s|v|ttmp)[0-9]+"
 IMPORTS = """import RjIsa.Machine.Dependencies
+import RjIsa.Machine.Mode
 import RjIsa.Encoding
 import RjArith.Int.Carry
 import RjArith.Int.Mul
@@ -32,6 +33,7 @@ import RjArith.Scalar.Field
 import RjArith.Int.Bitfield
 import RjArith.Int.Shift
 import RjArith.Int.Bitop3
+open RjIsa.Machine.Mode RjIsa.Glue.Vfp
 open RjArith.Int RjArith.Scalar RjArith.Float RjIsa.Machine.Dependencies
 set_option linter.unusedSimpArgs false
 set_option maxHeartbeats 2000000
@@ -77,12 +79,6 @@ private def toIntRtz (x : Exact) : Int :=
 
 private def toHalf (x : Int) : BitVec 16 :=
   (round .f16 {} ⟨x < 0, x.natAbs, 0⟩).bits
-
--- A write supplies the new FP16_OVFL bit. Record the bit at each read.
-private def ovflReads (bit : BitVec 1) : List (Option (BitVec 1)) → List (BitVec 1)
-  | [] => []
-  | some b :: rest => ovflReads b rest
-  | none :: rest => bit :: ovflReads bit rest
 
 private theorem table36 (a b c : BitVec 32) :
     truthTable a b c 0x36 = (a ||| c) ^^^ b := by
@@ -865,7 +861,7 @@ def mode_change(prefix, a, b):
     # Only model the two FP16/64 rounding bits. Entry RNE is a premise,
     # not inferred from the caller. Other fields cannot supply these bits.
     def rounding(lines):
-        value = "0#2"
+        state = "(write v0 2177 0)"
         for line in lines:
             if line.startswith(
                 (
@@ -892,11 +888,8 @@ def mode_change(prefix, a, b):
             require(
                 0 < width <= 32 - start and bits < 1 << width, "unsupported MODE write"
             )
-            mask = ((1 << width) - 1) << start
-            if mask & 12:
-                require(mask & ~12 == 0, "overlapping MODE fields")
-                value = f"(({value} &&& {3 ^ (mask >> 2)}) ||| {bits << (start-2)})"
-        return value
+            state = f"(write {state} (field {start} {width}) {bits})"
+        return f"modeRoundF16F64 {state}"
 
     require(
         len(a) == 1
@@ -913,7 +906,7 @@ def mode_change(prefix, a, b):
         prefix + a,
         prefix + b,
         "MODE[3:2] given entry RNE",
-        (2, rounding(prefix + a), rounding(prefix + b)),
+        (64, rounding(prefix + a), rounding(prefix + b), "round"),
     )
 
 
@@ -1285,12 +1278,12 @@ def overflow_mode(ir, lines):
         )
         op = line.split()[0]
         if write:
-            events.append("some " + write[1])
+            events.append(f"some (field 23 1, {write[1]})")
         elif op in required:
             seen.append(op)
             events.append("none")
             if op == "s_swap_pc_i64":
-                events.append("some s0")
+                events.append("some (field 23 1, s0)")
         else:
             require(
                 op
@@ -5430,7 +5423,7 @@ theorem {name} :
     elif assumptions and assumptions[0] == "mir" and len(assumptions) > 1:
         binder += f" (_inRange : v1.toNat + {assumptions[1]} ≤ {width})"
     if width == "List (BitVec 1)" and vs:
-        binder = f"({' '.join(vs)} : BitVec 1)"
+        binder = f"({' '.join(vs)} : BitVec 32)"
     if width == "Exact":
         binder = f"({' '.join(vs)} : Exact)"
     elif width == "Nat":
@@ -5510,8 +5503,11 @@ theorem {name} :
         )
         proofs = ["  apply congrArg toHalf\n" + step]
     if assumptions == ["round"]:
+        binder = "(v0 : BitVec 32)"
         proofs = [
-            "  simp [BitVec.and_or_distrib_right, BitVec.and_assoc]" for _ in goals
+            """  simp [round_bits, modeFp16Ovfl, write, field, RjIsa.Hwreg.insertField,
+    RjIsa.Hwreg.decode, BitVec.and_or_distrib_right, BitVec.and_assoc]"""
+            for _ in goals
         ]
     if assumptions == ["minmax"]:
         for i, (goal, result) in enumerate(zip(lhs, rhs)):
@@ -5549,7 +5545,10 @@ theorem {name} :
 
 
 def word_proof(width, lhs, rhs, mir=False):
-    if lhs == rhs or rhs.startswith("ovflReads "):
+    if rhs.startswith("ovflReads "):
+        return """  simp [ovflReads, modeFp16Ovfl, write, field, RjIsa.Hwreg.insertField,
+    RjIsa.Hwreg.decode]"""
+    if lhs == rhs:
         return "  rfl"
     # Fold the two LDS offsets without bit-blasting the address.
     if re.fullmatch(r"\(v0 \+ \d+\) \+ \d+", lhs):
@@ -7815,10 +7814,11 @@ def mir_ovfl(src, dst, owns):
                 )
             if write or line == dynamic:
                 manual = write[1] if write else "s0"
-                events.append("some " + manual)
+                events.append(f"some (1473, {manual})")
                 continue
             if line == "S_SETREG_IMM32_B32 0, 2177, implicit-def $mode, implicit $mode":
-                continue  # DP_ROUND does not overlap FP16_OVFL.
+                events.append("some (2177, 0)")
+                continue
             opcode = line.split(" = ")[-1].split()[0]
             cvt = re.fullmatch(
                 r"V_CVT_PK_(FP8|BF8)_F(16|32)(_sat)?_(fake16|t16)_e64", opcode
@@ -7848,7 +7848,7 @@ def mir_ovfl(src, dst, owns):
                 bit = None
             ops.append(line.replace("_sat_", "_"))
             if bit is not None:
-                required.append(bit)
+                required.append("BitVec.ofBool s0[0]" if bit == "s0" else bit)
                 events.append("none")
         return ops, required, events
 
@@ -8010,7 +8010,7 @@ def mir_round(raw, checks, dst):
             "unmatched denormal checks",
         )
         ops = src[:1]
-        reads = [(12, 0)]
+        reads = [(None, True)]
     else:
         require(
             len(raw) == 6
@@ -8037,11 +8037,11 @@ def mir_round(raw, checks, dst):
             == [x.replace("_sat_", "_") for x in src],
             "changed MODE consumers",
         )
-        overflow = 1 << 23
-        reads = [(overflow, overflow), (overflow, 0), (overflow | 12, 0), (overflow, 0)]
+        reads = [(1, False), (0, False), (0, True), (0, False)]
 
-    state = "(v0 &&& ~~~12#32)"  # DP_ROUND is RNE on entry.
+    state = "(write v0 2177 0)"  # DP_ROUND is RNE on entry.
     required, observed = [], []
+    consumers = iter(reads)
     for line in ops:
         if line.startswith("S_SETREG_IMM32_B32 "):
             m = re.fullmatch(
@@ -8050,16 +8050,18 @@ def mir_round(raw, checks, dst):
             )
             require(m, "unsupported MODE write")
             value, encoding = map(int, m.groups())
-            start, width = (encoding >> 6) & 31, (encoding >> 11) + 1
-            require(value < 1 << width, "MODE immediate too large")
-            mask = ((1 << width) - 1) << start
-            state = f"(({state} &&& ~~~{mask}#32) ||| {value << start}#32)"
+            require(value < (2 if encoding == 1473 else 4), "MODE immediate too large")
+            state = f"(write {state} {encoding} {value})"
             if not partial:
                 continue
-        mask, value = reads[len(observed)]
-        required.append(f"{value}#32")
-        observed.append(f"({state} &&& {mask}#32)")
-    return 32, tuple(required), tuple(observed), "round"
+        overflow, rounding = next(consumers)
+        if overflow is not None:
+            required.append(str(overflow))
+            observed.append(f"(if modeFp16Ovfl {state} then 1 else 0)")
+        if rounding:
+            required.append("0")
+            observed.append(f"modeRoundF16F64 {state}")
+    return 64, tuple(required), tuple(observed), "round"
 
 
 def tracking_fact(reg, bits="?" * 32, sign=1, nz=0):

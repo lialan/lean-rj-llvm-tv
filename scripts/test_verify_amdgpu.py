@@ -1023,6 +1023,22 @@ ret <2 x i8> %r
                 verifier.saturated_pack(ir, ops[:i] + [bad] + ops[i + 1 :])
         self.check_proofs([verifier.saturated_pack(ir, ops)[-1]], [])
 
+    def test_mode_fields(self):
+        mode = "s_setreg_imm32_b32 hwreg(HW_REG_MODE, "
+        prefix = [mode + "1, 4), 14"]
+        low = [mode + "2, 1), " + bit for bit in ("1", "0")]
+        # The wider write sets both rounding bits. Rewriting the low bit
+        # must preserve the high bit, even when other fields overlap.
+        set_low, clear_low = [
+            verifier.mode_change(prefix, [op], [])[-1] for op in low
+        ]
+        dynamic = "S_SETREG_B32 $sgpr0, 1473, implicit-def $mode, implicit $mode"
+        cvt = "$vgpr4 = V_CVT_PK_FP8_F32_fake16_e64 0, $vgpr0, 0, $vgpr1, undef $vgpr4, 0, implicit $mode, implicit $exec"
+        src = [dynamic, cvt, "S_ENDPGM 0"]
+        self.check_proofs(
+            [set_low, verifier.mode_paths(src, src)], [clear_low]
+        )
+
     def test_conversion_mode(self):
         cvt = "$vgpr4 = V_CVT_PK_FP8_F32_sat_fake16_e64 0, $vgpr0, 0, $vgpr1, undef $vgpr4, 0, implicit $mode, implicit $exec"
         real = cvt.replace("_sat_", "_")

@@ -553,7 +553,12 @@ The `kind` column identifies the property proved. Each check has a limited scope
   decrements in active lane order. It assumes a common address, correct active
   count, prefix rank, election and broadcast. Concurrent interference and
   memory-model refinement are outside the proof.
-* `mode` compares MODE bits 3:2 given round-to-nearest-even at entry. `bf16` checks
+* `mode` compares MODE bits 3:2 given round-to-nearest-even at entry.
+  `mir_round` checks preservation across a denormal write or checks rounding
+  and overflow at the listed consumers. These and the overflow traces use
+  `RjIsa.Machine.Mode` for successful SETREG writes and VFP field reads.
+  Register access permissions and FP results are outside these checks.
+* `bf16` checks
   lane routing and packing given shared converted values. `fma_inputs` compares
   four operand triples before packed FMA.
 * `low16` checks the low 16 bits of a BITOP3 replacement. `lds` compares multisets
@@ -624,7 +629,7 @@ to reject divergent model pins.
 | Dependency | Revision | Role |
 |---|---|---|
 | Lean 4 | `leanprover/lean4:v4.36.0` (`lean-toolchain`) | prover and kernel; install with [elan](https://github.com/leanprover/elan) |
-| [lialan/lean-rj-isa](https://github.com/lialan/lean-rj-isa) | `c00920207291` | gfx1250 decoder, machine model and its asynchronous mode, memory lifting, the generic per-lane lifting in `RjIsa/Logic/Cdna5/Lift/`, and (frozen) the ELF loader |
+| [lialan/lean-rj-isa](https://github.com/lialan/lean-rj-isa) | `3ef6b68811c0` | gfx1250 decoder, machine model and its asynchronous mode, memory lifting, the generic per-lane lifting in `RjIsa/Logic/Cdna5/Lift/`, and (frozen) the ELF loader |
 | [lialan/lean-rj-arith](https://github.com/lialan/lean-rj-arith) | `afb4a5be4ae5` | arithmetic library, through lean-rj-isa (one copy) |
 | lean-nano-llvm | `67c0badcc046`, branch `vendor/lean-nano-llvm-fork` of this repository | LLVM IR parser and semantics; port of [arco-compilers/lean-nano-llvm](https://github.com/arco-compilers/lean-nano-llvm) `ae86a936` from Lean v4.28 to v4.36, plus the work-item intrinsics, the prefetch intrinsics and the AMDGPU raw buffer intrinsics (`docs/port.md`) |
 | rocjitsu | `e74d2436` | reference semantics that lean-rj-isa follows; not a build dependency |
