@@ -4193,11 +4193,15 @@ f:
 ; ScratchSize: 0
 ; Occupancy: 1
 """
-        log = """********** GREEDY REGISTER ALLOCATION **********
+
+        def group(start, width):
+            return "$" + "_".join(f"vgpr{i}" for i in range(start, start + width))
+
+        log = f"""********** GREEDY REGISTER ALLOCATION **********
 can reassign: %43 from $vgpr1 to $vgpr2
 ********** REWRITE VIRTUAL REGISTERS **********
 ********** Function: f
-> $vgpr0 = V_WMMA_SCALE_F32_16X16X128_F8F6F4_f8_f8_w32_threeaddr $vgpr1, $vgpr2, 8, 0, 0, killed $vgpr0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, implicit $exec
+> early-clobber renamable {group(16, 8)} = V_WMMA_SCALE_F32_16X16X128_F8F6F4_f8_f8_w32_threeaddr {group(24, 16)}, killed {group(24, 16)}, 8, 0, 0, killed $vgpr0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, implicit $exec
 > S_ENDPGM 0
 """
 
@@ -4218,8 +4222,8 @@ can reassign: %43 from $vgpr1 to $vgpr2
         with self.assertRaisesRegex(ValueError, "unsupported WMMA"):
             verifier.wmma_scale_forms(call.replace("%.x", "undef"))
         left, right = scales(asm, None), scales(log, True)
-        self.assertEqual(left, ((255, None),))
-        self.assertEqual(right, ((None, 0),))
+        self.assertEqual(left, ((0, 8, 24, 255, None),))
+        self.assertEqual(right, ((16, 24, 24, None, 0),))
 
         def proof(ops):
             return "wmma_scale", forms, left + right, ops
@@ -4229,12 +4233,19 @@ can reassign: %43 from $vgpr1 to $vgpr2
             [
                 proof(scales(asm.replace("v255", "v256"), None) + right),
                 proof(left + scales(log.replace("killed $vgpr0", "killed $vgpr300"), True)),
-                proof(left + ((None, None),)),
+                proof(left + ((16, 24, 24, None, None),)),
                 proof(left + left),
-                proof(((255, 0), (None, None))),
+                proof(((0, 8, 24, 255, 40), (16, 24, 24, None, None))),
+                proof(scales(asm.replace("v255", "v7"), None) + right),
+                proof(scales(asm.replace("8:23", "7:22"), None) + right),
+                proof(scales(asm.replace("24:39", "497:512"), None) + right),
+                proof(left + scales(log.replace("killed $vgpr0", "killed $vgpr16"), True)),
             ],
         )
         for text, mode in [
+            (asm.replace("0:7", "0:6"), None),
+            (log.replace("early-clobber ", ""), True),
+            (log.replace("_vgpr25_", "_vgpr26_", 1), True),
             (asm.replace("ScratchSize: 0", "ScratchSize: 4"), None),
             (asm.replace("Occupancy: 1", "Occupancy: 2"), None),
             (log, False), (log.replace("can reassign:", ""), True),

@@ -5485,17 +5485,22 @@ theorem {name} :
         def operand(reg):
             return "none" if reg is None else f"some {reg}"
 
-        def scales(ops):
-            return "[" + ", ".join(f"({operand(a)}, {operand(b)})" for a, b in ops) + "]"
+        def allocations(ops):
+            return "[" + ", ".join(
+                f"({d}, {x}, {y}, {operand(a)}, {operand(b)})" for d, x, y, a, b in ops
+            ) + "]"
 
         return f"""
 theorem {name} :
     (let expected := {str(list(forms)).lower()}
-     let valid := fun (ops : List (Option Nat × Option Nat)) =>
-       (ops.map fun (a, b) => (a.isSome, b.isSome)).Perm expected ∧
-       (ops.all fun (a, b) =>
-         a.all RjIsa.Encoding.scaleVgpr && b.all RjIsa.Encoding.scaleVgpr) = true
-     valid {scales(old)} ∧ valid {scales(new)}) := by decide
+     let valid := fun (ops : List (Nat × Nat × Nat × Option Nat × Option Nat)) =>
+       (ops.map fun (_, _, _, a, b) => (a.isSome, b.isSome)).Perm expected ∧
+       (ops.all fun (d, x, y, a, b) =>
+         let separate := fun (r n : Nat) => d + 8 ≤ r || r + n ≤ d
+         let matrix := fun r => r + 16 ≤ 512 && separate r 16
+         let scale := fun r => RjIsa.Encoding.scaleVgpr r && separate r 1
+         d + 8 ≤ 512 && matrix x && matrix y && a.all scale && b.all scale) = true
+     valid {allocations(old)} ∧ valid {allocations(new)}) := by decide
 #print axioms {name}
 """
     if pair[0] == "lo256":
@@ -7209,7 +7214,8 @@ def wmma_scales(text, fn, mode):
         ops = kernel_output(text, fn, "amdgpu12.50-unknown-unknown-unknown-gfx1250")
         lines = [x for x in ops if "wmma" in x]
         pattern = (
-            r"v_wmma_scale_f32_16x16x128_f8f6f4 (?:v\[\d+:\d+\], ){3}0, "
+            r"v_wmma_scale_f32_16x16x128_f8f6f4 "
+            r"(v\[\d+:\d+\]), (v\[\d+:\d+\]), (v\[\d+:\d+\]), 0, "
             r"(?:0|v(\d+)), (?:0|v(\d+))"
         )
     else:
@@ -7225,17 +7231,32 @@ def wmma_scales(text, fn, mode):
         )
         lines = [x for x in final.splitlines() if x.startswith("> ") and "WMMA" in x]
         scale = r"(?:0|(?:killed )?\$vgpr(\d+))"
+        group = r"(\$vgpr\d+(?:_vgpr\d+)*)"
         pattern = (
-            r"> .* = V_WMMA_SCALE_F32_16X16X128_F8F6F4_f8_f8_w32_threeaddr "
-            rf"[^,]+, [^,]+, 8, 0, {scale}, {scale}(?:, 0){{10}}, implicit \$exec"
+            rf"> early-clobber renamable {group} = "
+            r"V_WMMA_SCALE_F32_16X16X128_F8F6F4_f8_f8_w32_threeaddr "
+            rf"(?:killed )?{group}, (?:killed )?{group}, 8, 0, "
+            rf"{scale}, {scale}(?:, 0){{10}}, implicit \$exec"
         )
-    scales = []
+
+    def start(token, width):
+        first = int(re.search(r"\d+", token)[0])
+        if mode is None:
+            expected = f"v[{first}:{first + width - 1}]"
+        else:
+            expected = "$" + "_".join(f"vgpr{i}" for i in range(first, first + width))
+        require(token == expected, "invalid WMMA register tuple")
+        return first
+
+    allocations = []
     for line in lines:
         match = re.fullmatch(pattern, line)
         require(match, "unexpected WMMA scale operands")
-        scales.append(tuple(int(x) if x is not None else None for x in match.groups()))
-    require(any(x is not None for pair in scales for x in pair), "no physical WMMA scales")
-    return lines, tuple(scales)
+        dst, lhs, rhs, a, b = match.groups()
+        scales = tuple(int(x) if x is not None else None for x in (a, b))
+        allocations.append((start(dst, 8), start(lhs, 16), start(rhs, 16), *scales))
+    require(any(x is not None for op in allocations for x in op[3:]), "no physical WMMA scales")
+    return lines, tuple(allocations)
 
 
 def wmma_scale_forms(ir):

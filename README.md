@@ -530,8 +530,12 @@ The `kind` column identifies the property proved. Each check has a limited scope
   compares the multiset of scale operand pairs against the IR, distinguishing
   immediate zero from a VGPR in each slot. This allows scheduling changes
   and does not establish the values in those registers or identify individual
-  calls. The extractor checks the reported zero scratch size and occupancy of one in
-  assembly, and whether local reassignment candidates appear in the final
+  calls. The extractor checks that the 8 output words and the 16 words of
+  each matrix input occupy contiguous register groups. Lean checks that the
+  groups fit within 512 VGPRs and the early-clobber destination overlaps
+  neither matrix nor scale inputs.
+  The extractor checks the reported zero scratch size and occupancy of one
+  in assembly, and whether local reassignment candidates appear in the final
   three runs. It does not prove allocator decisions or hardware occupancy.
 * `mir_ordered` checks GFX1250 DS and global load dependencies assuming
   same-pipeline completion order and ordered wide XDL writes. It checks
