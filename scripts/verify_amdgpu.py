@@ -8803,6 +8803,92 @@ def mir_xcnt(ops):
     return "xcnt", tuple(events)
 
 
+def mir_xcnt_values(src, dst):
+    # mir_xcnt has already restricted the emitted operations. Compare reads
+    # before writes, including when a load reuses one of its address words.
+    slots = {}
+
+    def slot(key):
+        return slots.setdefault(key, len(slots))
+
+    def physical(reg):
+        if reg in ("$vcc_lo", "$vcc_hi"):
+            return "s", (slot(reg),)
+        require(
+            re.fullmatch(r"\$(?:sgpr\d+(?:_sgpr\d+)*|vgpr\d+)", reg), "invalid register"
+        )
+        words = reg[1:].split("_")
+        require(
+            all(int(w[4:]) < 102 for w in words if w.startswith("s")), "special SGPR"
+        )
+        return reg[1], tuple(slot(w) for w in words)
+
+    def trace(ops, virtual):
+        defs, shape, steps = {}, [], []
+        for i, line in enumerate(ops):
+            if not virtual:
+                line = re.sub(r"\b(?:renamable|killed) ", "", line)
+                if line.startswith(("S_WAIT_", "S_NOP ")):
+                    continue
+            if line == "bb.1:" and virtual and i and ops[i - 1] == "S_BRANCH %bb.1":
+                continue
+            if line == "S_BRANCH %bb.1" and virtual:
+                require(ops[i + 1 : i + 2] == ["bb.1:"], "missing XCNT successor")
+            dest, _, op = line.rpartition(" = ")
+            writes, kind = (), ""
+            if dest and virtual:
+                m = re.fullmatch(
+                    r"(%\d+):(sgpr_128|vgpr_32|sreg_(?:32|64)(?:_xm0)?(?:_xexec)?)",
+                    dest,
+                )
+                require(m and m[1] not in defs, "invalid virtual definition")
+                kind = m[2][0]
+                writes = tuple(
+                    slot((m[1], j)) for j in range(int(m[2].split("_")[1]) // 32)
+                )
+                if op.startswith("COPY "):
+                    bank, inputs = physical(op[5:])
+                    require(
+                        bank == kind and len(inputs) == len(writes),
+                        "changed copy width or bank",
+                    )
+                    steps.append(((), tuple(zip(writes, inputs))))
+                    defs[m[1]] = kind, writes
+                    continue
+            elif dest:
+                kind, writes = physical(dest)
+
+            reads = []
+
+            def operand(match):
+                reg = match[0]
+                if virtual:
+                    require(reg in defs, "undefined virtual operand")
+                    bank, words = defs[reg]
+                else:
+                    bank, words = physical(reg)
+                reads.extend(words)
+                return f"{bank}<{len(words)}>"
+
+            form = re.sub(
+                r"%\d+|\$(?:[sv]gpr\d+(?:_sgpr\d+)*|vcc_lo|vcc_hi)", operand, op
+            )
+            results = tuple(
+                (w, slot(("result", len(shape), j))) for j, w in enumerate(writes)
+            )
+            shape.append((kind, len(writes), form))
+            steps.append((tuple(reads), results))
+            if dest and virtual:
+                defs[m[1]] = kind, writes
+        return shape, tuple(steps)
+
+    before, left = trace(src, True)
+    after, right = trace(dst, False)
+    require(before == after, "different XCNT operations")
+    check_origins(left, right)
+    return "trace", left, right
+
+
 def mir_lo256(src, dst):
     # All eight 1024-bit copies are used together, while the add result
     # stays live through the final S_ENDPGM. One copy may be coalesced.
@@ -9168,13 +9254,19 @@ def allocation_cases(after, documents, output):
                 yield name, line, kind, None, str(e)
             else:
                 yield name, line, kind, (src, dst, triple, pair), ""
-                if fold and any("V_ADDC_U32" in op for op in src):
-                    try:
-                        chain = mir_add64(raw, expected)
-                    except ValueError as e:
-                        yield name, line, "mir_add64", None, str(e)
-                    else:
-                        yield name, line, "mir_add64", (raw, expected, triple, chain), ""
+                if kind == "mir_xcnt":
+                    prop, compare = "mir_xcnt_values", mir_xcnt_values
+                elif fold and any("V_ADDC_U32" in op for op in src):
+                    prop, compare = "mir_add64", mir_add64
+                    src, dst = raw, expected
+                else:
+                    continue
+                try:
+                    values = compare(src, dst)
+                except ValueError as e:
+                    yield name, line, prop, None, str(e)
+                else:
+                    yield name, line, prop, (src, dst, triple, values), ""
 
 
 def mir_cases(before, after, output=None):
@@ -9919,6 +10011,10 @@ def render_comment(template, base, head, totals, revision):
         "mir_xcnt": (
             "GFX1250 scalar address waits",
             "We checked XCNT(0) placement against pending SGPR address reads within one memory pipeline. This assumes XNACK and excludes timing and allocation quality.",
+        ),
+        "mir_xcnt_values": (
+            "XCNT allocation dataflow",
+            "We compared register inputs at each operation and program exit, assuming shared instruction results, EXEC and completed loads. This excludes memory timing.",
         ),
         "mir_add_co": (
             "carry add encodings",

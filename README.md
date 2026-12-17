@@ -364,10 +364,10 @@ as `DIR/<full SHA>/<relative test path>.<RUN line>.txt`. Paths are relative to
 trusts the provenance of these files and skips PR comment generation in this
 mode. Missing output leaves checks that depend on it `UNKNOWN`.
 
-For `mir_xcnt`, `mir_add_co`, `mir_add64`, `mir_lo256` and `mir_ordered`, `--llc-output`
-needs only the head revision. It checks the target triple and compares every
-emitted instruction with the expectations after resolving virtual register
-names. Without this option the checks use FileCheck expectations alone.
+For `mir_xcnt`, `mir_xcnt_values`, `mir_add_co`, `mir_add64`, `mir_lo256` and
+`mir_ordered`, `--llc-output` needs only the head revision. It checks the target triple
+and compares every emitted instruction with the expectations after resolving
+virtual register names. Without this option the checks use FileCheck expectations alone.
 
 The `kind` column identifies the property proved. Each check has a limited scope.
 
@@ -461,6 +461,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   immediately before each conflicting definition and rejects redundant waits
   in the ISA model. A zero wait entails source capture in AsyncMode. The check
   excludes mixed pipelines, other counters and hardware timing.
+* `mir_xcnt_values` compares input words before and after register allocation,
+  including load addresses, buffer store data and implicit uses at program
+  exit. It assumes shared instruction results (including undefined values),
+  the same active lanes and completed loads. This excludes hardware timing.
 * `mir_add_co` checks the availability of the selected `V_ADD_CO_U32` encoding
   after operand folding. The model permits e32 on GFX9 and e64 on GFX9–13.
   It excludes operand constraints, carry arithmetic and relocation handling.

@@ -3230,6 +3230,58 @@ entry:
         ):
             self.assertIsNone(compare(bad))
 
+    def test_mir_xcnt_values(self):
+        load = "S_LOAD_DWORDX2_IMM {}, 0, 0 :: (dereferenceable invariant load (s64))"
+        src = [
+            "%0:sreg_64 = COPY $sgpr4_sgpr5",
+            "%1:sreg_64_xexec = " + load.format("%0"),
+            "S_BRANCH %bb.1",
+            "bb.1:",
+            "%2:sreg_32 = S_MOV_B32 1",
+            "S_ENDPGM 0, implicit %1, implicit %2",
+        ]
+        dst = [
+            "$sgpr4_sgpr5 = " + load.format("$sgpr4_sgpr5"),
+            "S_BRANCH %bb.1",
+            "S_WAIT_XCNT 0",
+            "$sgpr6 = S_MOV_B32 1",
+            "S_ENDPGM 0, implicit $sgpr4_sgpr5, implicit $sgpr6",
+        ]
+        store = "BUFFER_STORE_DWORD_VBUFFER_OFFEN {}, {}, {}, {}, 0, 0, 0, implicit $exec :: (store (s32))"
+        resource = "$sgpr0_sgpr1_sgpr2_sgpr3"
+        before = [
+            f"%0:sgpr_128 = COPY {resource}",
+            "%1:sreg_32 = COPY $sgpr8",
+            "%2:vgpr_32 = COPY $vgpr0",
+            "%3:vgpr_32 = COPY $vgpr1",
+            store.format("%2", "%3", "%0", "%1"),
+            "%4:sreg_32 = S_MOV_B32 1",
+            "S_ENDPGM 0, implicit %4",
+        ]
+        after = [
+            store.format("$vgpr0", "$vgpr1", resource, "$sgpr8"),
+            "S_WAIT_XCNT 0",
+            "$sgpr8 = S_MOV_B32 1",
+            "S_ENDPGM 0, implicit $sgpr8",
+        ]
+        values = verifier.mir_xcnt_values
+        self.check_proofs([values(src, dst), values(before, after)], [])
+        for bad in [
+            [dst[0].replace("IMM $sgpr4_sgpr5", "IMM $sgpr2_sgpr3"), *dst[1:]],
+            [*dst[:-1], dst[-1].replace("$sgpr6", "$sgpr5")],
+            [*dst[:3], "$sgpr6 = S_MOV_B32 2", dst[-1]],
+            [op.replace("$sgpr6", "$sgpr5") for op in dst],
+        ]:
+            with self.assertRaises(ValueError):
+                values(src, bad)
+        for old, new in [
+            ("$vgpr0", "$vgpr1"),
+            ("$vgpr1", "$vgpr0"),
+            ("$sgpr8", "$sgpr9"),
+        ]:
+            with self.assertRaises(ValueError):
+                values(before, [after[0].replace(old, new), *after[1:]])
+
     def test_mir_xcnt(self):
         load = "$sgpr0 = S_LOAD_DWORD_IMM $sgpr0_sgpr1, 0, 0 :: (dereferenceable invariant load (s32))"
         store = "BUFFER_STORE_DWORD_VBUFFER_OFFEN $vgpr0, $vgpr1, $sgpr4_sgpr5_sgpr6_sgpr7, $sgpr8, 0, 0, 0, implicit $exec :: (store (s32))"
