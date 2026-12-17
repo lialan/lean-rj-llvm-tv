@@ -3269,6 +3269,31 @@ entry:
         ):
             self.assertIsNone(extract(bad, checked_assembly(bad, target)))
 
+    def test_mir_bvh_wait(self):
+        run = (
+            "# RUN: llc -mtriple=amdgpu13.10 -run-pass=si-insert-waitcnts,post-RA-hazard-rec "
+            "%s -o - | FileCheck -check-prefix=GFX1310 %s\n"
+        )
+        header = "---\nname: f\nbody: |\n  bb.0:\n"
+        perm = "$vgpr0_vgpr1 = V_PERM_PK16_B4_U4_e64 $vgpr0, $vgpr1, $vgpr2_vgpr3, implicit $exec"
+        mov = "$vgpr4 = V_MOV_B32_e32 0, implicit $exec"
+        ops = ["S_WAIT_LOADCNT_DSCNT .Loadcnt_0_Dscnt_0", "S_WAIT_EXPCNT 0", "S_WAIT_SAMPLECNT 0",
+               "S_WAIT_BVHCNT 0", "S_WAIT_KMCNT 0", perm, mov]
+        checks = "    ; GFX1310-LABEL: name: f\n    ; GFX1310: " + ops[0] + "\n"
+        checks += "".join(f"    ; GFX1310-NEXT: {op}\n" for op in ops[1:])
+        old = run + header + checks + f"    {perm}\n    {mov}\n...\n"
+        new = old.replace("    ; GFX1310-NEXT: S_WAIT_BVHCNT 0\n", "")
+        asm = '--- |\n  target triple = "amdgpu13.10"\n...\n' + header
+        base = asm + "".join(f"    {op}\n" for op in ops) + "...\n"
+        head = base.replace("    S_WAIT_BVHCNT 0\n", "")
+        (row,) = verifier.mir_cases(old, new, lambda line: [base, head])
+        self.assertEqual(row[3][-1], ("bvh_wait",))
+        for bad in (base, head.replace("$exec", "$vcc"), head.replace("S_WAIT_KMCNT 0", "S_WAIT_KMCNT 1")):
+            self.assertIsNone(next(verifier.mir_cases(old, new, lambda line: [base, bad]))[3])
+        self.assertIsNone(next(verifier.mir_cases(old, new, lambda line: [head, head]))[3])
+        with self.assertRaises(ValueError):
+            list(verifier.mir_cases(old, new.replace("S_WAIT_EXPCNT 0", "S_WAIT_EXPCNT 1")))
+
     def test_bvh_wait(self):
         old = """; RUN: llc -mtriple=amdgpu13.10 < %s | FileCheck %s
 define i32 @f(i32 %x) {

@@ -562,7 +562,8 @@ The `kind` column identifies the property proved. Each check has a limited scope
   This assumes the opcode-to-counter mapping and excludes hardware timing.
 * `bvh_wait` requires deletion of exactly one zero BVHCNT wait on
   GFX1310 with all other checked instructions unchanged, including delays.
-  Lean proves the wait is satisfied for any valid counter state with
+  For V_PERM_PK16 MIR it also checks the entry waits and both instructions
+  against the input block. Lean proves the wait is satisfied for any valid counter state with
   BVHCNT zero. This assumes no outstanding BVH work on this target.
   It does not establish instruction legality or hardware timing.
 * `cfs_rmw` checks GFX1310 monotonic global integer adds, flat floating

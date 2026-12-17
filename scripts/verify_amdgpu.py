@@ -11538,6 +11538,30 @@ def allocation_cases(after, documents, output):
                     yield name, line, prop, (src, dst, triple, values), ""
 
 
+def mir_bvh(name, doc, before):
+    directives = re.findall(r"^[ \t]*; GFX1310(-[\w-]+|): +(.+)$", doc, re.M)
+    waits = ["S_WAIT_LOADCNT_DSCNT .Loadcnt_0_Dscnt_0", "S_WAIT_EXPCNT 0", "S_WAIT_SAMPLECNT 0"]
+    if before:
+        waits.append("S_WAIT_BVHCNT 0")
+    waits.append("S_WAIT_KMCNT 0")
+    raw = mir_body(doc)
+    require(
+        len(raw) == 3 and raw[0] == "bb.0:" and " = V_PERM_PK16_" in raw[1]
+        and all("implicit $exec" in op and "BVH" not in op for op in raw[1:]),
+        "unexpected permutation block",
+    )
+    # MIR printing makes the MQSAD destination constraint explicit.
+    if " = V_MQSAD_PK_U16_U8_e64 " in raw[2] and raw[2].startswith("$"):
+        raw[2] = "early-clobber " + raw[2]
+    ops = waits + raw[1:]
+    require(
+        directives == [("-LABEL", "name: " + name), ("", ops[0])]
+        + [("-NEXT", op) for op in ops[1:]],
+        "unexpected permutation waits or instructions",
+    )
+    return ["bb.0:", *ops]
+
+
 def mir_cases(before, after, output=None):
     def documents(text):
         docs = re.findall(r"^---[ \t]*\n(.*?)^\.\.\.", text, re.M | re.S)
@@ -11579,6 +11603,44 @@ def mir_cases(before, after, output=None):
         return actual
 
     commands = runs(after)
+    hazard = (
+        "llc -mtriple=amdgpu13.10 -run-pass=si-insert-waitcnts,post-RA-hazard-rec "
+        "%s -o - | FileCheck -check-prefix=GFX1310 %s"
+    )
+    if before and hazard in commands and "S_WAIT_BVHCNT " in before:
+        old, blocks = documents(before), documents(after)
+        line = after.splitlines().index("# RUN: " + hazard) + 1
+        require(
+            commands.count(hazard) == 1 and blocks and old.keys() == blocks.keys()
+            and any(old[name] != doc for name, doc in blocks.items())
+            and before.splitlines()[line - 1 : line] == ["# RUN: " + hazard]
+            and not re.search(r'"target-(cpu|features)"', before + after)
+            and re.sub(r"^[ \t]*; GFX1310-NEXT: S_WAIT_BVHCNT 0\n", "", before, flags=re.M) == after,
+            "expected only GFX1310 MIR wait deletions",
+        )
+        emitted_pair = []
+        if output:
+            left, right = output(line)
+            for text in (left, right):
+                check_mir_target(text, "amdgpu13.10", blocks)
+                actual = documents(text)
+                require(actual.keys() == blocks.keys(), "different MIR functions")
+                emitted_pair.append(actual)
+        for name, doc in blocks.items():
+            if old[name] == doc:
+                continue
+            try:
+                src, dst = mir_bvh(name, old[name], True), mir_bvh(name, doc, False)
+                if output:
+                    require(
+                        [mir_body(side[name]) for side in emitted_pair] == [src, dst],
+                        "emitted permutation MIR disagrees with checks",
+                    )
+            except ValueError as e:
+                yield name, line, "bvh_wait", None, str(e)
+            else:
+                yield name, line, "bvh_wait", (src, dst, "BVH wait readiness", ("bvh_wait",)), ""
+        return
     if (
         not before
         and commands
