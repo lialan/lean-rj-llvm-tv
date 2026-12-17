@@ -3380,8 +3380,18 @@ can reassign: %43 from $vgpr1 to $vgpr2
                 row = next(verifier.ordered_cases({"kernel": ""}, 1))
             proofs[row[3][-1]] = f"case{threshold}"
             self.assertEqual(bool(row[4]), threshold == 2)
+        consume = store.replace("vgpr30", "vgpr0")
+        other = "$" + "_".join(f"vgpr{i}" for i in range(8, 16))
+        self.assertEqual(
+            verifier.ordered_wait(
+                [scale, scale.replace(regs, other), wait[:-1] + "1", consume]
+            ),
+            [(1, (True,))],
+        )
         with self.assertRaisesRegex(ValueError, "matrix-scale dependency"):
-            verifier.ordered_wait([mov, scale, wait, store.replace("vgpr30", "vgpr0")])
+            verifier.ordered_wait(
+                [scale, wait, "$vgpr0 = DS_READ_B32_gfx9 $vgpr24, 0, 0, implicit $exec"]
+            )
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.object(
@@ -3394,6 +3404,54 @@ can reassign: %43 from $vgpr1 to $vgpr2
                 verifier.verify(Path(tmp), proofs),
                 {"case1": "PROVED", "case2": "UNKNOWN"},
             )
+
+    def test_ordered_pipes(self):
+        mov = "$vgpr30 = V_MOV_B32_e32 $vgpr95, implicit $exec"
+        exp = "$vgpr31 = V_EXP_F32_e32 $vgpr95, implicit $mode, implicit $exec"
+        sqrt = exp.replace("vgpr31", "vgpr35").replace("V_EXP", "V_SQRT")
+        dot = "$vgpr33 = V_DOT4_I32_IU8 8, $vgpr94, 8, $vgpr95, 8, $vgpr33, 0, 0, 0, implicit $exec"
+        dp = "$vgpr40_vgpr41 = V_ADD_F64_pseudo_e64 0, $vgpr90_vgpr91, 0, $vgpr92_vgpr93, 0, 0, implicit $mode, implicit $exec"
+        store = "DS_WRITE_B32_gfx9 $vgpr31, $vgpr30, 0, 0, implicit $exec"
+        wait = "S_WAITCNT_DEPCTR .VaVdst_1"
+        self.assertEqual(
+            verifier.ordered_wait([mov, exp, dp, dot, sqrt, wait, store]),
+            [(1, (False, False, True, False)), (1, (False, False, True))],
+        )
+        self.assertEqual(verifier.valu_event(dp)[:2], ("dp", False))
+        with self.assertRaisesRegex(ValueError, "bad VALU tuple"):
+            verifier.valu_event(dp.replace("vgpr41", "vgpr42"))
+        regs = "$" + "_".join(f"vgpr{i}" for i in range(48, 56))
+        bf16 = f"{regs} = V_SWMMAC_BF16F32_16X16X64_BF16_w32_twoaddr 8, {regs}, 0, implicit $exec"
+        self.assertEqual(
+            verifier.ordered_wait([mov, bf16, wait, store]), [(1, (False,))]
+        )
+
+    def test_ordered_no_liveins(self):
+        body = """name: k
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: k
+    ; CHECK: S_SETREG_IMM32_B32 2, 2074, implicit-def $mode, implicit $mode
+    ; CHECK-NEXT: S_WAIT_LOADCNT_DSCNT .Loadcnt_0_Dscnt_0
+    ; CHECK-NEXT: S_WAIT_KMCNT 0
+    ; CHECK-NEXT: $vgpr30 = V_MOV_B32_e32 $vgpr95, implicit $exec
+    ; CHECK-NEXT: S_WAITCNT_DEPCTR .VaVdst_0
+    ; CHECK-NEXT: DS_WRITE_B32_gfx9 $vgpr96, $vgpr30, 0, 0, implicit $exec
+    ; CHECK-NEXT: S_ENDPGM 0
+    $vgpr30 = V_MOV_B32_e32 $vgpr95, implicit $exec
+    DS_WRITE_B32_gfx9 $vgpr96, $vgpr30, 0, 0, implicit $exec
+    S_ENDPGM 0"""
+        self.assertEqual(
+            next(verifier.ordered_cases({"k": body}, 2))[3][-1],
+            ("ordered", ((0, ()),)),
+        )
+        for bad in (
+            body.replace("CHECK-NEXT: DS", "CHECK: DS"),
+            body.replace("$vgpr95", "$vgpr94", 1),
+            body.replace("CHECK-LABEL: name: k", "CHECK-LABEL: name: x"),
+        ):
+            self.assertIsNone(next(verifier.ordered_cases({"k": bad}, 2))[3])
 
     def test_ordered_wait(self):
         mov = "$vgpr30 = V_MOV_B32_e32 $vgpr31, implicit $exec"

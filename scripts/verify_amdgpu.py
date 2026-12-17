@@ -8292,13 +8292,17 @@ VALU_PIPES = {
     "V_WMMA_SCALE_F32_16X16X128_F8F6F4_f8_f8_w32_twoaddr": ("scale", 8),
     "V_MOV_B32_e32": ("core", 1),
     "V_ADD_F32_e32": ("core", 1),
+    "V_DOT4_I32_IU8": ("core", 1),
+    "V_ADD_F64_pseudo_e64": ("dp", 2),
     "V_EXP_F32_e32": ("trans", 1),
+    "V_SQRT_F32_e32": ("trans", 1),
     "V_DOT2C_F32_F16_e32": ("xdl", 1),
     "V_WMMA_F32_16X16X4_F32_w32_twoaddr": ("core", 8),
     "V_WMMA_F16_16X16X64_FP8_FP8_w32_twoaddr": ("xdl", 4),
     "V_WMMA_BF16F32_16X16X32_BF16_w32_twoaddr": ("xdl", 4),
     "V_WMMA_F32_16X16X32_BF16_w32_twoaddr": ("xdl", 8),
     "V_SWMMAC_I32_16X16X128_IU8_w32_twoaddr": ("xdl", 8),
+    "V_SWMMAC_BF16F32_16X16X64_BF16_w32_twoaddr": ("xdl", 8),
     "V_WMMA_F32_32X16X128_F4_w32_twoaddr": ("xdl", 16),
 }
 
@@ -8311,9 +8315,14 @@ def valu_event(op):
     )
     require(m and m[2] in VALU_PIPES, "unsupported VA_VDST event")
     pipe, width = VALU_PIPES[m[2]]
-    writes, reads = (set(map(int, re.findall(r"vgpr(\d+)", s))) for s in (m[1], m[3]))
-    require(writes == set(range(min(writes), min(writes) + width)), "bad VALU tuple")
-    return pipe, pipe in ("xdl", "scale") and width >= 8, reads, writes
+    dst = list(map(int, re.findall(r"vgpr(\d+)", m[1])))
+    require(dst == list(range(dst[0], dst[0] + width)), "bad VALU tuple")
+    # The tied F32 accumulator spans eight VGPRs, but the BF16 result
+    # writes only four and cannot order unrelated pipes.
+    if m[2] == "V_SWMMAC_BF16F32_16X16X64_BF16_w32_twoaddr":
+        width = 4
+    reads = set(map(int, re.findall(r"vgpr(\d+)", m[3])))
+    return pipe, pipe in ("xdl", "scale") and width >= 8, reads, set(dst)
 
 
 def ordered_wait(path):
@@ -8337,11 +8346,15 @@ def ordered_wait(path):
             for i, (pipe, _, reads, writes) in enumerate(events):
                 if not (writes & (uses | defs) or reads & defs):
                     continue
-                require(pipe != "scale", "unsupported matrix-scale dependency")
+                require(
+                    pipe != "scale" or not reads & defs,
+                    "unsupported matrix-scale dependency",
+                )
                 require(waited and waited[0] > i, "unwaited DS dependency")
                 end, threshold = waited
                 later = tuple(
-                    p == pipe or fence for p, fence, *_ in events[i + 1 : end]
+                    p == ("xdl" if pipe == "scale" else pipe) or fence
+                    for p, fence, *_ in events[i + 1 : end]
                 )
                 # A wide scale successor supplies one ordered decrement.
                 # Only use its second increment in a conditional bound.
@@ -8360,7 +8373,21 @@ def ordered_paths(name, body):
         if s.strip() and not s.lstrip().startswith((";", "#"))
     ]
     loop = False
-    if "bb.1:" not in raw:
+    if (
+        raw[1:4] == ["tracksRegLiveness: false", "body: |", "bb.0:"]
+        and "bb.1:" not in raw
+    ):
+        checks = re.findall(r"^ *; CHECK(-[\w-]+|): +(.+)$", body, re.M)
+        require(
+            raw[0] == "name: " + name
+            and len(checks) > 1
+            and checks[0] == ("-LABEL", raw[0])
+            and checks[1][0] == ""
+            and all(k == "-NEXT" for k, _ in checks[2:]),
+            "incomplete MIR checks",
+        )
+        src, dst = raw[4:], [s for _, s in checks[1:]]
+    elif "bb.1:" not in raw:
         src, dst = checked_block(name, body, "CHECK")
     else:
         checks = re.findall(r"^ *; CHECK(-[\w-]+|): +(.+)$", body, re.M)
