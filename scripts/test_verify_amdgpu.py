@@ -841,6 +841,7 @@ s_endpgm"""
             ("s4, s8, s4", "s4, s9, s4"),
             ("s_cbranch_execz .LBB1_3", "s_cbranch_execz .LBB1_4"),
             ("s4, v0", "s8, v0"),
+            ("v_readfirstlane_b32 s4, v0", "v_readlane_b32 s4, v0, 0"),
         ]:
             with self.assertRaises(ValueError):
                 verifier.atomic_vote_masks(ops.replace(old, new).splitlines(), 32, True, 10)

@@ -767,7 +767,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   Modeling BCNT as population and MBCNT as separate low and high prefix counts,
   Lean proves that rank zero selects the first active lane and that the wave
   delta and each active lane's stored word agree with serialized lane order.
-  This assumes a shared atomic address and a broadcast of its prior word.
+  For both combined paths, Lean proves that on nonempty EXEC exactly one
+  active lane has rank zero. Given the prior word at that lane, the pinned
+  `readFirstLane` model returns it regardless of the other lanes' contents.
+  This assumes a shared atomic address and a returning atomic add.
   For varying addends combined by DPP, the extractor checks the complete
   instruction sequence apart from delays and NOPs. Lean tracks ordered
   lists of input lanes through the four row shifts and cross-row broadcasts.

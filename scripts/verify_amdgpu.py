@@ -27,6 +27,7 @@ import RjArith.Amdgpu.Dot.Fp
 import RjArith.Amdgpu.Fp.Binary
 import RjArith.Core.Dpp
 import RjArith.Lane.Cndmask
+import RjArith.Lane.LaneTransfer
 import RjArith.Int.Carry
 import RjArith.Int.Mul
 import RjArith.Int.Mad
@@ -5969,6 +5970,40 @@ private theorem rankZero {w : Nat} (hw : w ≤ 64) (p : Nat → Bool) (i : Fin w
   rw [rankCount, ← BitVec.toNat_inj, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
   simp [List.countP_eq_zero]
 
+-- Only elected lanes receive the atomic result. Other lanes retain arbitrary words.
+private def atomicBroadcast {w : Nat} (active : BitVec w) (old : BitVec 32) : Prop :=
+  active ≠ 0 →
+    let elected := fun i : Fin w =>
+      active.getLsbD i = true ∧ BitVec.ofNat 32 (laneRank active.getLsbD i) = 0
+    (∀ i, elected i ↔ i.val = RjArith.Lane.firstActiveLane active) ∧
+    ∀ rest : RjArith.Vgpr w,
+      RjArith.Lane.readFirstLane 0 0 active
+        (Vector.ofFn fun i => if elected i then old else rest[i]) = .ok old
+
+private theorem atomicBroadcastOk {w : Nat} (hw : w ≤ 64) (active : BitVec w) (old : BitVec 32) :
+    atomicBroadcast active old := by
+  intro h elected
+  obtain ⟨live, lower⟩ := RjArith.Lane.firstActiveLane_spec active h
+  have bound : RjArith.Lane.firstActiveLane active < w := by
+    apply Nat.lt_of_not_ge
+    intro ge
+    simp [BitVec.getLsbD_of_ge active _ ge] at live
+  have unique (i : Fin w) : elected i ↔ i.val = RjArith.Lane.firstActiveLane active := by
+    unfold elected
+    rw [rankZero hw]
+    constructor
+    · rintro ⟨hi, earlier⟩
+      apply Nat.le_antisymm
+      · exact Nat.le_of_not_lt fun lt => by simpa only [live, Bool.true_eq_false] using earlier _ lt
+      · exact Nat.le_of_not_lt fun lt => by simpa only [hi, Bool.true_eq_false] using lower i lt
+    · intro hi
+      rw [hi]
+      exact ⟨live, lower⟩
+  refine ⟨unique, fun rest => ?_⟩
+  have chosen := (unique ⟨_, bound⟩).mpr rfl
+  change Except.ok (RjArith.Vgpr.lane _ _) = _
+  simp [RjArith.Vgpr.lane, bound, chosen]
+
 -- Lists denote sums of the indexed words modulo 2^32. Concatenation
 -- represents addition, preserving repeated inputs as well as their order.
 private def rowStep (d : Nat) (xs : Nat → List Nat) (i : Nat) :=
@@ -7190,12 +7225,13 @@ theorem {name} (active pred : BitVec {width}) (old : BitVec 32) (x : Nat → Bit
     (i : Fin {width}) :
     let p := active.getLsbD
     let value := fun j => if p j then x j else 0
-    atomicMasks active pred ∧
+    atomicMasks active pred ∧ atomicBroadcast active old ∧
       (BitVec.ofNat 32 (laneRank p i) = 0 ↔ ∀ j < i.val, p j = false) ∧
       (∀ a b, scanSum value (a ++ b) = scanSum value a + scanSum value b) ∧
       old + scanSum value (inclusive {width - 1}) = old + scanSum value (List.range {width}) ∧
       old + scanSum value (shifted {wave} i) = old + scanSum value (List.range i) := by
-  refine ⟨atomicMasksOk (by decide) active pred, rankZero (by decide) _ i, ?_, ?_, ?_⟩
+  refine ⟨atomicMasksOk (by decide) active pred, atomicBroadcastOk (by decide) active old,
+    rankZero (by decide) _ i, ?_, ?_, ?_⟩
   · simp [scanSum, List.sum_append]
   · rw [show inclusive {width - 1} = List.range {width} by decide +kernel]
   · have order : ∀ j : Fin {width}, shifted {wave} j = List.range j := by decide +kernel
@@ -7215,10 +7251,12 @@ theorem {name} (active pred : BitVec {width}) (old : BitVec 32) (i : Fin {width}
     let p := active.getLsbD
     let rank := BitVec.ofNat 32 (laneRank p i)
     let total := BitVec.ofNat 32 ((List.range {width}).countP p)
-    atomicMasks active pred ∧ (rank = 0 ↔ ∀ j < i.val, p j = false) ∧
+    atomicMasks active pred ∧ atomicBroadcast active old ∧
+      (rank = 0 ↔ ∀ j < i.val, p j = false) ∧
       old + mulI32 total 5 = serialAdd p old {width} ∧
       integerMadLane 24 false false 0 0 5 rank old = serialAdd p old i := by
-  refine ⟨atomicMasksOk (by decide) active pred, rankZero (by decide) _ i, ?_⟩
+  refine ⟨atomicMasksOk (by decide) active pred, atomicBroadcastOk (by decide) active old,
+    rankZero (by decide) _ i, ?_⟩
   have b := List.countP_le_length (p := active.getLsbD) (l := List.range i.val)
   rw [List.length_range] at b
   have small : (List.range i.val).countP active.getLsbD < 64 := by omega
@@ -14401,7 +14439,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "atomic_vote": (
             "atomic shader store masks",
-            "We checked EXEC restoration and the store guard for two true votes. The extractor requires a zero-count wait before using the atomic result. For combined adds we checked election, the delta and old words under serialized lane order, prefix-count and lane-routing semantics. This excludes memory order and timing.",
+            "We checked EXEC restoration and the store guard for two true votes. The extractor requires a zero-count wait before using the atomic result. For combined adds we checked election, the first-lane broadcast, the delta and old words under serialized lane order, prefix-count and lane-routing semantics. This excludes memory order and timing.",
         ),
         "mir_vote": (
             "legalized quad votes",
