@@ -3220,19 +3220,33 @@ entry:
             self.assertIsNone(missing[3])
             return row[3][-1]
 
+        acquire = atomic.replace(
+            'atomicrmw add ptr addrspace(1) %in, i32 %x syncscope("agent") acquire',
+            'load atomic i32, ptr addrspace(1) %in syncscope("agent") acquire, align 4',
+        ).replace(
+            "global_atomic_add_u32 v1, v0, v2, s[0:1] th:TH_ATOMIC_RETURN",
+            "global_load_b32 v1, v0, s[0:1]",
+        )
         self.assertEqual(proof(load), proof(store))
+        self.assertEqual(proof(acquire), proof(acquire.replace("acquire", "seq_cst")))
         self.check_proofs(
-            [proof(load), proof(atomic)],
+            [proof(load), proof(atomic), proof(acquire)],
             [
                 proof(load.replace("!{i32 2}", "!{i32 1}")),
                 proof(store.replace("SCOPE_SYS", "SCOPE_DEV")),
                 proof(atomic.replace(" th:TH_ATOMIC_RETURN", "")),
+                proof(acquire.replace(" scope:", " th:TH_ATOMIC_RETURN scope:", 1)),
+                proof(acquire.replace("SCOPE_DEV", "SCOPE_SYS", 1)),
             ],
         )
         for bad in (
             load.replace(" cfs:CFS_64B", "").replace("s[2:3]", "s[2:3] cfs:CFS_64B"),
             store.replace("s_wait_storecnt 0x0", "s_wait_storecnt 0x1"),
             atomic.replace("global_inv scope:SCOPE_DEV", "global_inv scope:SCOPE_SYS"),
+            acquire.replace("acquire", "monotonic"),
+            acquire.replace('syncscope("agent")', 'syncscope("workgroup")'),
+            acquire.replace("; CHECK-NEXT: global_inv scope:SCOPE_DEV\n", ""),
+            acquire.replace("s_wait_loadcnt 0x0", "s_wait_loadcnt 0x1"),
         ):
             (row,) = verifier.cases("", bad)
             self.assertIsNone(row[3])

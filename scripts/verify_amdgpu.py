@@ -4309,18 +4309,23 @@ def global_cfs(ir, ops):
             opcode, scope, hint = "global_load_b32", 3, 0
             waits = ["s_wait_loadcnt 0x0"]
         else:
-            require(
-                re.fullmatch(
-                    r'atomicrmw add ptr addrspace\(1\) %\w+, i32 %\w+ syncscope\("agent"\) acquire',
-                    op,
-                ),
-                "unsupported CFS operation",
-            )
-            opcode, scope, hint = "global_atomic_add_u32", 2, 1
+            if re.fullmatch(
+                r'load atomic i32, ptr addrspace\(1\) %\w+ syncscope\("agent"\) '
+                r'(?:acquire|seq_cst), align 4',
+                op,
+            ):
+                opcode, scope, hint = "global_load_b32", 2, 0
+            elif re.fullmatch(
+                r'atomicrmw add ptr addrspace\(1\) %\w+, i32 %\w+ syncscope\("agent"\) acquire',
+                op,
+            ):
+                opcode, scope, hint = "global_atomic_add_u32", 2, 1
+            else:
+                raise ValueError("unsupported CFS operation")
             waits = ["s_wait_loadcnt 0x0", "global_inv scope:SCOPE_DEV", "s_wait_loadcnt 0x0"]
 
     indices = [i for i, line in enumerate(ops) if line.startswith("global_")]
-    expected = [opcode] + (["global_inv"] if hint else [])
+    expected = [opcode] + (["global_inv"] if scope == 2 else [])
     if len(ir) == 6:
         expected.append("global_store_b32")
     require(

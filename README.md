@@ -552,9 +552,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   are honored. With `--llc-output` it checks the full head assembly.
   This assumes standard `.p2align` semantics and excludes object layout.
 * `global_cfs` checks GFX1310 volatile i32 loads and stores and agent-scope
-  acquire atomic adds. Lean checks the fill size, scope and return hint
-  against the IR. The extractor checks adjacent waits and invalidation
-  and compares the full kernel with supplied assembly. This excludes
+  acquire or seq_cst loads and acquire atomic adds. Lean checks the fill
+  size, scope and return hint against the IR. The extractor checks adjacent
+  waits and invalidation and compares the full kernel with supplied
+  assembly. This excludes
   addresses, values, cache behavior and memory ordering.
 * `mir_cfs` checks GFX1310 volatile global-to-LDS DMA. It requires matching
   fill flags on both memory operands, unchanged addresses and the expected
