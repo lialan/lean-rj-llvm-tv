@@ -3436,11 +3436,11 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
         if loop is not None:
             if re.fullmatch(r"\.LBB\d+_\d+:", line):
                 require(not loop, "multiple loop headers")
-                loop.append(len(steps))
+                loop.append((len(steps), len(events)))
             if op.startswith("s_cbranch_"):
                 require(op == "s_cbranch_scc1", "unsupported conditional branch")
                 require(len(loop) == 1 and line.split()[-1] + ":" in ops, "bad backedge")
-                loop.append(len(steps))
+                loop.append((len(steps), len(events)))
             if form == "s_wait_xcnt 0x1":
                 require(len(loop) == 1, "expected loop wait")
                 events.append(".wait 1")
@@ -3704,13 +3704,16 @@ def async_loop(a, b):
         bounds = []
         shape, steps, events = kernel_trace(ops, slots, kernarg_xcnt=True, loop=bounds)
         require(len(bounds) == 2, "expected one backedge")
-        start, end = bounds
+        (start, first), (end, last) = bounds
+        # Check both immediate exit and one taken backedge. The latter
+        # carries pending addresses into writes before the next issue.
+        repeated = events[:last] + events[first:]
         written, live = set(), []
         for reads, copies in steps[start:]:
             live.extend(r for r in reads if r not in written)
             require(all(src >= 256 for _, src in copies), "untracked loop copy")
             written.update(dst for dst, _ in copies)
-        return shape, steps[:start], steps[start:end], steps[end:], live, events
+        return shape, steps[:start], steps[start:end], steps[end:], live, (events, repeated)
 
     left, entry, body, tail, src, before = split(a)
     right, other, iteration, exit_ops, dst, after = split(b)
@@ -3727,7 +3730,7 @@ def async_loop(a, b):
         return prefix + (observe, reset) + loop + (observe,) + suffix
 
     pair = "trace", trace(entry, body, tail, 0), trace(other, iteration, exit_ops, 1)
-    return a, b, "loop entry and backedge inputs", xcnt_proof(pair, before, after)
+    return a, b, "loop entry and backedge inputs", xcnt_proof(pair, *before, *after)
 
 
 def kernel_dataflow(a, b, *, kernarg_xcnt=False):
@@ -11185,7 +11188,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "async_loop": (
             "asynchronous loop operands",
-            "We compared stage order and scalar inputs at loop entry, an arbitrary iteration and exit. We assume shared operation results and the GFX1250 implicit XCNT drain between scalar and vector memory operations. This excludes memory effects and hardware timing.",
+            "We compared stage order and scalar inputs at loop entry, an arbitrary iteration and exit. We checked XCNT address reuse on the first iteration and one taken backedge. We assume shared operation results and the GFX1250 implicit XCNT drain between scalar and vector memory operations. This excludes memory effects and hardware timing.",
         ),
         "async_flow": (
             "asynchronous transfer operands",

@@ -3623,6 +3623,25 @@ define amdgpu_kernel void @f() {
             "changed async stages",
         )
 
+    def test_async_backedge_xcnt(self):
+        def loop(wait):
+            ops = [
+                ".LBB2_1:",
+                *wait,
+                "s_mov_b32 s6, s2",
+                "global_load_async_to_lds_b32 v3, v1, s[6:7] offset:12",
+                "s_cmp_lt_u32 s2, s3",
+                "s_cbranch_scc1 .LBB2_1",
+                "s_endpgm",
+            ]
+            return verifier.async_loop(ops, ops)[-1]
+
+        # Only the second visit can overwrite a pending address.
+        self.check_proofs(
+            [loop(["s_wait_xcnt 0x0"])],
+            [loop([]), loop(["s_wait_xcnt 0x1"])],
+        )
+
     def test_async_pipeline(self):
         start = ["s_load_b32 s11, s[4:5], 0x44 nv"]
         add = "s_add_co_u32 s6, s8, 8"
