@@ -5959,10 +5959,14 @@ private theorem voteFlip {w : Nat} (a b : BitVec w) :
 """
 
 
+def vote_registers(width):
+    if width == 64:
+        return "exec", "vcc", "s[0:1]", "s[2:3]"
+    return "exec_lo", "vcc_lo", "s0", "s1"
+
+
 def vote_masks(fn, ir, ops, width):
-    ex, cc, lo, hi = (
-        ("exec", "vcc", "s[0:1]", "s[2:3]") if width == 64 else ("exec_lo", "vcc_lo", "s0", "s1")
-    )
+    ex, cc, lo, hi = vote_registers(width)
     call = "call i1 @llvm.amdgcn.wqm.vote"
     cmp = f"v_cmp_eq_u32_e32 {cc}, v0, v1"
     select = f"v_cndmask_b32_e64 v0, 0, 1.0, {lo}"
@@ -6021,6 +6025,70 @@ def vote_masks(fn, ir, ops, width):
     return f"({actual}) &&& active = ({expected}) &&& active"
 
 
+def vote_branch(fn, ir, ops, width):
+    ex, cc, lo, hi = vote_registers(width)
+    header = f"define amdgpu_ps float @{fn}"
+    branch = ["br i1 %cond, label %if, label %end", "if:"]
+    call = "%w = call i1 @llvm.amdgcn.wqm.vote"
+    if ir[0] == header + "(i32 %x, float %y) #1 {":
+        body = [
+            "%cond = icmp eq i32 %x, 0", "%not.cond = xor i1 %cond, true",
+            "%not.cond.f = uitofp i1 %not.cond to float", *branch, f"{call}(i1 %not.cond)",
+        ]
+        merge = [
+            "%p = phi float [ %f, %if ], [ %not.cond.f, %entry ]", "%r = fmul float %p, %y",
+        ]
+        # The two selectors either compare twice or invert the saved comparison.
+        if ops and ops[0] == f"v_cmp_eq_u32_e64 {lo}, 0, v0":
+            setup = [ops[0], f"v_cmp_ne_u32_e32 {cc}, 0, v0"]
+            cond, saved, mask = lo, hi, lo
+            inside = [f"s_and_b{width} {lo}, {cc}, {ex}"]
+            source = "(~~~cond &&& active)"
+        else:
+            setup = [f"v_cmp_eq_u32_e32 {cc}, 0, v0", f"s_mov_b{width} {hi}, {ex}"]
+            cond, saved, mask = cc, lo, hi
+            inside = [f"s_xor_b{width} {hi}, {cc}, {hi}", f"s_and_b{width} {hi}, {hi}, {ex}"]
+            source = "((cond &&& active) ^^^ active)"
+        setup.append(f"v_cndmask_b32_e64 v0, 1.0, 0, {cond}")
+        dest, src, final = "v0", mask, "v_mul_f32_e32 v0, v0, v1"
+        operand, pred = f"({source} &&& path.exec)", "~~~cond"
+    else:
+        require(ir[0] == header + "(i32 %a, i32 %b, i32 %x) #1 {", "unsupported branch arguments")
+        compare = "%vote = icmp eq i32 %a, %b"
+        body = ["%cond = icmp eq i32 %x, 0", *branch]
+        body.insert(0 if ir[2] == compare else len(body), compare)
+        body.append(f"{call}(i1 %vote)")
+        merge = ["%r = phi float [ %f, %if ], [ 0.0, %entry ]"]
+        test = f"v_cmp_eq_u32_e32 {cc}, 0, v2"
+        setup = [test, "v_mov_b32_e32 v2, 0"]
+        if ops and ops[0] == "s_mov_b32 s0, 0":
+            setup = [ops[0], test, "v_mov_b32_e32 v2, s0"]
+        cond, saved, mask = cc, lo, hi
+        inside = [f"v_cmp_eq_u32_e32 {cc}, v0, v1"]
+        dest, src, final = "v2", cc, "v_mov_b32_e32 v0, v2"
+        operand, pred = "(pred &&& path.exec)", "pred"
+    require(
+        ir[1:] == [
+            "entry:", *body, "%f = select i1 %w, float 1.0, float 2.0",
+            "br label %end", "end:", *merge, "ret float %r", "}",
+        ],
+        "unsupported branch vote IR",
+    )
+    require(
+        ops == [
+            *setup, f"s_and_saveexec_b{width} {saved}, {cond}", "; %bb.1: ; %if",
+            *inside, f"s_wqm_b{width} {mask}, {src}",
+            f"v_cndmask_b32_e64 {dest}, 2.0, 1.0, {mask}", "; %bb.2: ; %end",
+            f"s_or_b{width} {ex}, {ex}, {saved}", final,
+        ],
+        "unmatched branch vote mask",
+    )
+    return f"""let path := andSaveexec (cond &&& active) active
+    let lanes := active &&& cond
+    path.exec = lanes ∧ (orB path.exec path.d).1 = active ∧
+      (wqm {operand}).1 &&& path.exec = vote ({pred} &&& lanes) &&& lanes"""
+
+
 def vote_cases(before, after, output):
     runs, blocks = parse(after)
     prev, old = parse(before) if before else ({}, {})
@@ -6053,7 +6121,10 @@ def vote_cases(before, after, output):
                     ir[0].startswith(f"define amdgpu_ps float @{fn}(") and len(ir) >= 6,
                     "unsupported vote shader",
                 )
-                checked = contiguous_checks(body, prefixes, fn, "; return to shader part epilog")
+                checked = contiguous_checks(
+                    body, prefixes, fn, "; return to shader part epilog",
+                    comments=("; %bb.1: ; %if", "; %bb.2: ; %end"),
+                )
                 if output:
                     actual = function_output(
                         output(line, head_only=True)[-1], fn, ASSEMBLY_TARGETS[triple], full=True
@@ -6067,8 +6138,11 @@ def vote_cases(before, after, output):
                 } if triple == "amdgpu11.00" else set()
                 ops = [x for x in checked[:-1] if x not in delays]
                 width = 64 if triple == "amdgpu8.02" else 32
-                goal = vote_masks(fn, ir, ops, width)
-                result = ir, checked, "active vote masks", ("wqm_vote", width, goal)
+                if ir[1] == "entry:":
+                    pair = "wqm_branch", width, vote_branch(fn, ir, ops, width)
+                else:
+                    pair = "wqm_vote", width, vote_masks(fn, ir, ops, width)
+                result = ir, checked, "active vote masks", pair
                 yield fn, line, "wqm_vote", result, ""
             except ValueError as e:
                 yield fn, line, "wqm_vote", None, str(e)
@@ -6551,6 +6625,27 @@ private theorem dotPack (units grid : Int) (neg : Bool) :
 
 
 def theorem(name, pair):
+    if pair[0] == "wqm_branch":
+        _, width, goal = pair
+        args = "active cond pred" if "pred" in goal else "active cond"
+        return f"""
+theorem {name} ({args} : BitVec {width}) :
+    {goal} := by
+  have h : {width} = 32 ∨ {width} = 64 := by decide
+  have path : active &&& (cond &&& active) = active &&& cond := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp
+    grind
+  simp only [andSaveexec, storeExec, orB, withScc, path, voteResult h, true_and]
+  constructor
+  · apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp
+    grind
+  · first | trivial | congr 2 <;> apply BitVec.eq_of_getLsbD_eq <;> intro i hi <;> simp [hi] <;> grind
+#print axioms {name}
+"""
     if pair[0] == "wqm_vote":
         _, width, goal = pair
         args = "active pred" if "pred" in goal else "active"
@@ -7499,7 +7594,7 @@ def verify(out, proofs):
     goals = {name: pair for pair, name in proofs.items()}
 
     prelude = IMPORTS + LEMMAS
-    if any(pair[0] == "wqm_vote" for pair in goals.values()):
+    if any(pair[0] in ("wqm_vote", "wqm_branch") for pair in goals.values()):
         prelude += VOTE_LEMMAS
     if any(pair[-1] in ("bit_select", "scalar_bit_select") for pair in goals.values()):
         prelude += BIT_SELECT_LEMMAS

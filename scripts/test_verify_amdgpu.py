@@ -556,6 +556,81 @@ main_body:
         self.assertIsNone(row(scalar.replace("i1 true", "i1 false")))
         self.check_proofs([good, row(scalar)[-1]], [])
 
+    def test_wqm_vote_branch(self):
+        direct = """; RUN: llc -global-isel=0 -mtriple=amdgpu10.10 < %s | FileCheck %s
+define amdgpu_ps float @f(i32 %a, i32 %b, i32 %x) #1 {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0: ; %entry
+; CHECK-NEXT: v_cmp_eq_u32_e32 vcc_lo, 0, v2
+; CHECK-NEXT: v_mov_b32_e32 v2, 0
+; CHECK-NEXT: s_and_saveexec_b32 s0, vcc_lo
+; CHECK-NEXT: ; %bb.1: ; %if
+; CHECK-NEXT: v_cmp_eq_u32_e32 vcc_lo, v0, v1
+; CHECK-NEXT: s_wqm_b32 s1, vcc_lo
+; CHECK-NEXT: v_cndmask_b32_e64 v2, 2.0, 1.0, s1
+; CHECK-NEXT: ; %bb.2: ; %end
+; CHECK-NEXT: s_or_b32 exec_lo, exec_lo, s0
+; CHECK-NEXT: v_mov_b32_e32 v0, v2
+; CHECK-NEXT: ; return to shader part epilog
+entry:
+  %vote = icmp eq i32 %a, %b
+  %cond = icmp eq i32 %x, 0
+  br i1 %cond, label %if, label %end
+
+if:
+  %w = call i1 @llvm.amdgcn.wqm.vote(i1 %vote)
+  %f = select i1 %w, float 1.0, float 2.0
+  br label %end
+
+end:
+  %r = phi float [ %f, %if ], [ 0.0, %entry ]
+  ret float %r
+}
+"""
+        inverted = """; RUN: llc -global-isel=1 -mtriple=amdgpu8.02 < %s | FileCheck %s
+define amdgpu_ps float @f(i32 %x, float %y) #1 {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0: ; %entry
+; CHECK-NEXT: v_cmp_eq_u32_e32 vcc, 0, v0
+; CHECK-NEXT: s_mov_b64 s[2:3], exec
+; CHECK-NEXT: v_cndmask_b32_e64 v0, 1.0, 0, vcc
+; CHECK-NEXT: s_and_saveexec_b64 s[0:1], vcc
+; CHECK-NEXT: ; %bb.1: ; %if
+; CHECK-NEXT: s_xor_b64 s[2:3], vcc, s[2:3]
+; CHECK-NEXT: s_and_b64 s[2:3], s[2:3], exec
+; CHECK-NEXT: s_wqm_b64 s[2:3], s[2:3]
+; CHECK-NEXT: v_cndmask_b32_e64 v0, 2.0, 1.0, s[2:3]
+; CHECK-NEXT: ; %bb.2: ; %end
+; CHECK-NEXT: s_or_b64 exec, exec, s[0:1]
+; CHECK-NEXT: v_mul_f32_e32 v0, v0, v1
+; CHECK-NEXT: ; return to shader part epilog
+entry:
+  %cond = icmp eq i32 %x, 0
+  %not.cond = xor i1 %cond, true
+  %not.cond.f = uitofp i1 %not.cond to float
+  br i1 %cond, label %if, label %end
+
+if:
+  %w = call i1 @llvm.amdgcn.wqm.vote(i1 %not.cond)
+  %f = select i1 %w, float 1.0, float 2.0
+  br label %end
+
+end:
+  %p = phi float [ %f, %if ], [ %not.cond.f, %entry ]
+  %r = fmul float %p, %y
+  ret float %r
+}
+"""
+        def row(text):
+            return next(verifier.cases("", text))[3]
+
+        self.assertIsNone(row(direct.replace("s_or_b32 exec_lo, exec_lo, s0", "s_or_b32 exec_lo, exec_lo, s1")))
+        self.assertIsNone(row(direct.replace("[ 0.0, %entry ]", "[ 1.0, %entry ]")))
+        self.assertIsNone(row(direct.replace("v2, 2.0, 1.0", "v0, 2.0, 1.0")))
+        self.assertIsNone(row(inverted.replace("s[2:3], s[2:3], exec", "s[2:3], s[2:3], vcc")))
+        self.assertIsNone(row(inverted.replace("vote(i1 %not.cond)", "vote(i1 %cond)")))
+        self.check_proofs([row(direct)[-1], row(inverted)[-1]], [])
+
     def test_ballot(self):
         ir = """define amdgpu_cs i32 @f(i32 %x, i32 inreg %y) {
 %a = icmp ult i32 %x, 12
