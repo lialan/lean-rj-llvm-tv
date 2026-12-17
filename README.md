@@ -612,6 +612,9 @@ The `kind` column identifies the property proved. Each check has a limited scope
   round-to-nearest-even with `Narrow.narrowFp8` controlled by MODE bit 23.
   This assumes the hardware implements that policy. `ovfl` and
   `mir_ovfl` check MODE bit 23 at selected instructions, excluding data results.
+  With `--llc-output`, GFX1310 `fp8` and `ovfl` require the complete head
+  instruction sequence to match contiguous checks, including ALU delays.
+  The HSA target directive must match. Bare triples rely on file provenance.
   These checks assume a clear bit at entry. Calls may leave either value. MIR
   checks omit the return requirement for explicit mode writes and kernel exits.
   For an explicit set followed by a builtin and a saturating conversion,

@@ -7533,13 +7533,21 @@ def cases(before, after, output=None):
                         result = fp8_infinity(ir, b)
                 elif "@llvm.convert.to.arbitrary.fp." in body and "Float8" in body:
                     kind = "fp8"
+                    target = re.search(
+                        r"\s-mtriple=amdgpu13\.10(-amd-amdhsa)?\s", runs[line][0]
+                    )
                     require(
-                        re.search(
-                            r"\s-mtriple=amdgpu13\.10(?:-amd-amdhsa)?\s", runs[line][0]
-                        )
-                        and "strictfp" not in ir[0],
+                        target and "strictfp" not in ir[0],
                         "software or strict FP8 conversion outside proof",
                     )
+                    expected = contiguous_checks(body, new, fn, "s_set_pc_i64 s[30:31]")
+                    if output:
+                        triple = "amdgpu13.10-amd-amdhsa-unknown-gfx1310" if target[1] else None
+                        ops = function_output(output(line)[-1], fn, triple)
+                        require(
+                            ops == [x.partition(";")[0].strip() for x in expected],
+                            "llc differs from FP8 checks",
+                        )
                     if any(" = fmul " in x or x.startswith("call void @") for x in ir):
                         kind = "ovfl"
                         result = overflow_mode(ir, b)
@@ -10763,6 +10771,11 @@ def main():
                 head_only = (
                     not before
                     or run == "# RUN: " + ORDERED_RUN
+                    or (
+                        "-mtriple=amdgpu13.10" in run
+                        and "@llvm.convert.to.arbitrary.fp." in after
+                        and "Float8" in after
+                    )
                     or (
                         path.endswith(".mir")
                         and (

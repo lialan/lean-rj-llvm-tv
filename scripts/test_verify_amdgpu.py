@@ -1066,6 +1066,42 @@ ret <4 x i8> %r
                     ir, ops[:i] + [ops[i].replace(old, new)] + ops[i + 1 :]
                 )
 
+    def test_fp8_hardware_output(self):
+        text = """; RUN: llc -mtriple=amdgpu13.10 < %s | FileCheck %s
+define i8 @f(float %x) {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 23, 1), 1
+; CHECK-NEXT: v_cvt_pk_fp8_f32 v0, v0, v0
+; CHECK-NEXT: s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 23, 1), 0
+; CHECK-NEXT: s_set_pc_i64 s[30:31]
+%r = call i8 @llvm.convert.to.arbitrary.fp.i8.f32(float %x, metadata !"Float8E4M3FN", metadata !"round.tonearest", i1 true)
+ret i8 %r
+}
+"""
+        asm = """f: ; @f
+  s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 23, 1), 1
+  v_cvt_pk_fp8_f32 v0, v0, v0
+  s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 23, 1), 0
+  s_set_pc_i64 s[30:31]
+.Lfunc_end0:
+"""
+        target = '.amdgcn_target "amdgpu13.10-amd-amdhsa-unknown-gfx1310"\n'
+        hsa = text.replace("13.10", "13.10-amd-amdhsa")
+
+        def check(source, output):
+            (row,) = verifier.cases("", source, lambda _: [output])
+            return row[3]
+
+        self.assertIsNotNone(check(text, asm))
+        self.assertIsNotNone(check(hsa, target + asm))
+        self.assertIsNone(check(text, target + asm))
+        self.assertIsNone(check(hsa, target.replace("gfx1310", "gfx1250") + asm))
+        self.assertIsNone(check(text, asm.replace("v0, v0", "v1, v0")))
+        self.assertIsNone(check(text, asm.replace("1), 0", "1), 1")))
+        self.assertIsNone(check(text, asm + asm))
+        self.assertIsNone(check(text.replace("-NEXT", ""), asm))
+
     def test_fp8_bytes(self):
         ir = """define <2 x i8> @f(<2 x half> %x) {
 %r = call <2 x i8> @llvm.convert.to.arbitrary.fp.v2i8.v2f16(<2 x half> %x, metadata !"Float8E4M3FN", metadata !"round.tonearest", i1 true)
