@@ -2782,6 +2782,151 @@ def async_events(block, prefixes, fn):
     ]
 
 
+def scheduled_words(ops, xcnt):
+    # Each definition is a fresh Lean let. Use opaque operations so equality
+    # requires the same opcode, modifiers, source words and result index.
+    state = {r: r for r in ("s4", "s5", "v0")}
+    pending, addresses = set(), set()
+    bindings, effects, observed = [], [], []
+    require(ops[-1:] == ["s_endpgm"], "missing kernel exit")
+    if xcnt:
+        require(
+            ops[:4]
+            == [
+                "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1",
+                "s_mov_b64 s[64:65], 0",
+                "v_nop",
+                "global_prefetch_b8 v0, s[64:65] scope:SCOPE_SE",
+            ],
+            "unexpected prefetch",
+        )
+        ops = ops[4:]
+    for i, line in enumerate(ops[:-1]):
+        if line == "s_wait_kmcnt 0x0":
+            pending.clear()
+            addresses.clear()
+            continue
+        if line == "s_wait_xcnt 0x0" and xcnt:
+            addresses.clear()
+            continue
+        if line == "s_clause 0x1":
+            require(
+                i + 2 < len(ops)
+                and all(x.startswith("s_load_") for x in ops[i + 1 : i + 3]),
+                "invalid load clause",
+            )
+            continue
+        # Both halves of VOPD read the state at issue.
+        writes = {}
+        parts = line.split(" :: ")
+        require(
+            len(parts) == 1
+            and not line.startswith("v_dual_")
+            or len(parts) == 2
+            and all(x.startswith("v_dual_") for x in parts),
+            "unexpected bundle",
+        )
+        for op in parts:
+            regs = []
+
+            def record(m):
+                if m[0] == "vcc_lo":
+                    regs.append("vcc_lo")
+                    return "vcc_lo"
+                words = register_words(m[0])
+                regs.extend(words)
+                return f"{m[0][0]}<{len(words)}>"
+
+            require("<" not in op and ">" not in op, "unresolved operand")
+            form = re.sub(r"\b[vs](?:\d+\b|\[\d+:\d+\])|\bvcc_lo\b", record, op)
+            require(
+                all(
+                    r == "vcc_lo" or int(r[1:]) < (106 if r[0] == "s" else 256)
+                    for r in regs
+                ),
+                "special register",
+            )
+            load = re.fullmatch(
+                r"s_load_b(32|64|96|128) s<(\d+)>, s<2>, 0x[\da-f]+(?: nv)?", form
+            )
+            store = re.fullmatch(
+                r"global_store_b32 v<2>, v<1>, off"
+                r"|ds_store_b64 v<1>, v<2>(?: offset:\d+)?"
+                r"|ds_store_2addr_b32 v<1>, v<1>, v<1>(?: offset0:\d+)? offset1:\d+",
+                form,
+            )
+            count = 1
+            if load:
+                count = int(load[2])
+                require(32 * count == int(load[1]), "bad load width")
+            elif store:
+                count = 0
+            elif form == "s_cmp_eq_u32 s<1>, 0":
+                regs.insert(0, "scc")
+            elif form == "s_cselect_b32 s<1>, ttmp9, s<1>":
+                require(
+                    i and ops[i - 1].startswith("s_cmp_eq_u32 "), "missing comparison"
+                )
+                regs.append("scc")
+            elif form == "s_addk_co_i32 s<1>, 0xc60":
+                regs.append(regs[0])
+            elif re.fullmatch(
+                r"v_add_co_u32 v<1>, (?:s<1>|vcc_lo), s<1>, v<1>"
+                r"|v_(?:mad_co_u64_u32 v<2>, null, [sv]<1>, [sv]<1>, v<2>"
+                r"|add_nc_u64_e32 v<2>, s<2>, v<2>|lshl_add_u64 v<2>, v<2>, 2, s<2>"
+                r"|lshlrev_b64_e32 v<2>, 2, v<2>|mov_b64_e32 v<2>, s<2>)",
+                form,
+            ):
+                count = 2
+            else:
+                require(
+                    re.fullmatch(
+                        r"s_getreg_b32 s<1>, hwreg\(HW_REG_IB_STS2, 6, 4\)"
+                        r"|s_(?:bfe_u32|and_b32|add_co_i32|mul_i32|lshl_b32) s<1>, (?:ttmp[69]|s<1>), (?:s<1>|0x[\da-f]+|\d+)"
+                        r"|s_mov_b32 s<1>, (?:s<1>|0xffc)"
+                        r"|v_(?:dual_mov_b32 v<1>, s<1>|dual_lshrrev_b32 v<1>, 8, v<1>"
+                        r"|dual_bitop2_b32 v<1>, s<1>, v<1> bitop3:0x40|mov_b32_e32 v<1>, 0"
+                        r"|(?:mul_lo_u32|dual_add_nc_u32|add_nc_u32_e32|and_b32_e32) v<1>, (?:[sv]<1>|1|0x[\da-f]+), v<1>"
+                        r"|mad_u32 v<1>, [sv]<1>, [sv]<1>, v<1>|add_co_ci_u32_e64 v<1>, null, s<1>, (?:0|v<1>), (?:s<1>|vcc_lo))",
+                        form,
+                    ),
+                    "unsupported scheduled instruction",
+                )
+            dst, src = regs[:count], regs[count:]
+            require(
+                pending.isdisjoint(regs) and addresses.isdisjoint(dst),
+                "pending scalar load or address",
+            )
+            require(all(r in state for r in src), "undefined scheduled input")
+            inputs = [state[r] for r in src]
+            if load or store:
+                require(load or not pending, "store with pending loads")
+                effects.append(form)
+                observed.extend(inputs)
+                if load:
+                    # Equal addresses need not return equal words at different loads.
+                    form = f"{form} at {len(effects)}"
+                    pending.update(dst)
+                    if xcnt:
+                        addresses.update(src)
+            for j, r in enumerate(dst):
+                require(r not in writes, "overlapping destinations")
+                writes[r] = f"w{len(bindings)}"
+                bindings.append(
+                    f'let {writes[r]} := op "{form}" [{", ".join(inputs)}] {j}'
+                )
+        state.update(writes)
+    require(effects and "store" in effects[-1], "missing store")
+    return effects, "\n     ".join([*bindings, f"[{', '.join(observed)}]"])
+
+
+def scheduled_kernel(a, b, xcnt):
+    left, src = scheduled_words(a, xcnt)
+    right, dst = scheduled_words(b, xcnt)
+    require(left == right, "different memory operations")
+    return a, b, "load and store inputs", ("scheduled", src, dst)
+
+
 def kernel_trace(ops, slots, *, kernarg_xcnt=False):
     # Compare the fallthrough path, including one visit to any retry loop.
     # Preserve the order of vector operations, EXEC updates and memory effects.
@@ -4322,6 +4467,14 @@ theorem {name} (arg : Nat → BitVec 32) (vm : Nat → Nat → BitVec 32)
   simp only [uniform, BitVec.add_comm]
 #print axioms {name}
 """
+    if pair[0] == "scheduled":
+        return f"""
+theorem {name} (s4 s5 v0 : BitVec 32)
+    (op : String → List (BitVec 32) → Nat → BitVec 32) :
+    ({pair[1]}) =
+    ({pair[2]}) := by rfl
+#print axioms {name}
+"""
     if pair[0] == "trace":
 
         def steps(trace):
@@ -5853,6 +6006,17 @@ def cases(before, after, output=None):
                 if "-debug-only=legalizedag " in runs[line][0]:
                     kind = "dag_mulhi"
                     result = dag_mulhi(ir, body, new)
+                elif (
+                    kind == "changed"
+                    and ir[0].startswith("define amdgpu_kernel ")
+                    and re.search(r"-mtriple=amdgpu(?:12\.50s?|13\.10)-(?:amd)?-amdpal ", runs[line][0])
+                    and any(x.startswith("s_getreg_b32 ") for x in b)
+                    and any(x.startswith(("ds_store_", "v_mad")) for x in b)
+                ):
+                    kind = "scheduled"
+                    contiguous_checks(old[fn], base, fn)
+                    contiguous_checks(body, new, fn)
+                    result = scheduled_kernel(a, b, "-mtriple=amdgpu12.50" in runs[line][0])
                 elif (
                     kind == "changed"
                     and ir[0].startswith("define amdgpu_kernel ")
@@ -8121,6 +8285,10 @@ def render_comment(template, base, head, totals, revision):
         "mqsad": (
             "MQSAD operand copies",
             "We compared load addresses, inline asm register uses, MQSAD inputs and store operands for an active lane. This assumes shared load and MQSAD results and excludes timing and IR constraints.",
+        ),
+        "scheduled": (
+            "rescheduled kernel memory operands",
+            "We compared active-lane load and store operands assuming stable hardware inputs, shared loads and deterministic operation results. This excludes instruction semantics and hardware timing.",
         ),
         "lds_pointer": (
             "global indices and LDS pointer pairs",

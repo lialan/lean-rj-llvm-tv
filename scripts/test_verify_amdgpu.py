@@ -362,6 +362,63 @@ ret <4 x bfloat> %r
                 {f"case{i}": "PROVED" for i in range(len(good))},
             )
 
+    def test_scheduled_mad(self):
+        def ops(tmp, carry):
+            return [
+                "s_load_b64 s[0:1], s[4:5], 0x0 nv",
+                "s_wait_kmcnt 0x0",
+                f"s_add_co_i32 {tmp}, s0, 1",
+                f"v_mad_u32 v1, {tmp}, s1, v0",
+                f"v_add_co_u32 v2, {tmp}, {tmp}, v0",
+                f"v_add_co_ci_u32_e64 v3, null, s1, 0, {carry}",
+                "global_store_b32 v[2:3], v1, off",
+                "s_endpgm",
+            ]
+
+        old, new = ops("s0", "s0"), ops("s6", "s6")
+        self.check_proofs(
+            [verifier.scheduled_kernel(old, new, False)[-1]],
+            [verifier.scheduled_kernel(old, ops("s6", "s0"), False)[-1]],
+        )
+        for bad in [
+            new[:1] + new[2:],
+            new[:-2] + ["global_store_b32 v[1:2], v1, off offset:4", "s_endpgm"],
+        ]:
+            with self.assertRaises(ValueError):
+                verifier.scheduled_kernel(old, bad, False)
+
+    def test_scheduled_lds(self):
+        prefix = [
+            "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1",
+            "s_mov_b64 s[64:65], 0",
+            "v_nop",
+            "global_prefetch_b8 v0, s[64:65] scope:SCOPE_SE",
+            "s_load_b64 s[0:1], s[4:5], 0x10 nv",
+        ]
+        tail = [
+            "v_dual_mov_b32 v2, s0 :: v_dual_mov_b32 v3, s0",
+            "ds_store_2addr_b32 v1, v2, v3 offset1:1",
+            "s_endpgm",
+        ]
+        address = "s_and_b32 s4, ttmp6, 15"
+        move = "v_dual_mov_b32 v1, s4 :: v_dual_lshrrev_b32 v0, 8, v0"
+        wait = "s_wait_kmcnt 0x0"
+        old = prefix + ["s_wait_xcnt 0x0", address, move, wait] + tail
+        new = (
+            prefix
+            + [address.replace("s4", "s6"), wait, move.replace("s4", "s6")]
+            + tail
+        )
+        self.check_proofs([verifier.scheduled_kernel(old, new, True)[-1]], [])
+        for bad in [
+            prefix + [address, move, wait] + tail,
+            prefix + [wait, move.replace("v0, 8, v0", "v0, 8, v1")] + tail,
+            prefix + [wait, move.replace("v0, 8", "v1, 8")] + tail,
+            new[:-2] + ["ds_store_2addr_b32 v1, v2, v3 offset1:2", "s_endpgm"],
+        ]:
+            with self.assertRaises(ValueError):
+                verifier.scheduled_kernel(old, bad, True)
+
     def test_lds_pointer_pair(self):
         prefix = [
             "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1",
