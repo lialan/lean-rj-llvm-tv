@@ -1091,6 +1091,15 @@ define {signature} @f(i16 %a, i16 %b, i16 %c) {{
                 row, = verifier.cases(before, after, lambda _: pair)
                 self.assertIsNone(row[3])
 
+    def test_wide_scalar_field(self):
+        def pair(mask="0x3fff"):
+            before = ["s_bfe_u64 s[0:1], s[0:1], 0x2e0000"]
+            after = [f"s_and_b32 s1, s1, {mask}"]
+            tail = ["s_or_b64 s[0:1], s[0:1], s[4:5]", "s_ashr_i64 s[2:3], s[2:3], 18"]
+            return verifier.wide_change(before + tail, after + tail)[-1]
+
+        self.check_proofs([pair()], [pair("0x1fff")])
+
     def test_wide_shader_logic(self):
         body = """define amdgpu_ps double @f(i64 inreg %a, i64 inreg %b, i32 inreg %c) {
   %z = zext i32 %c to i64

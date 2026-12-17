@@ -7128,6 +7128,13 @@ def word_proof(width, lhs, rhs, mir=False):
   intro i hi
   simp only [{", ".join(hints)}]
   all_goals grind"""
+    if "bfeU " in lhs and " 0x2e0000).1" in lhs:
+        return """  have low (hi lo : BitVec 32) :
+      (bfeU (hi ++ lo) 0x2e0000).1 = (hi &&& 0x3fff) ++ lo := by
+    simp [bfeU, withScc, RjArith.Scalar.extract]
+    rw [show 0x3fffffffffff#64 = 0x3fff#32 ++ BitVec.allOnes 32 by rfl]
+    rw [BitVec.and_append, BitVec.and_allOnes]
+  simp only [low, BitVec.extractLsb'_append_eq_left, BitVec.setWidth_append_eq_right]"""
     if "bfeU " in lhs and "0x1f0000" in lhs and "0x7fffffff" in rhs:
         return """  have low (x : BitVec 32) : (bfeU x 0x1f0000).1 = x &&& 0x7fffffff := by
     simp [bfeU, withScc, RjArith.Scalar.extract]
