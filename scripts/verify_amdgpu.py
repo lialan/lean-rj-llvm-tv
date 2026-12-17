@@ -7662,7 +7662,7 @@ def mir_field(src, dst, *, diagnose=False):
     return pair if bound is None else (*pair, bound)
 
 
-def mir_exec(src, dst, body):
+def mir_exec(src, dst, body, *, wave=None):
     # Compare only EXEC and any explicitly observed saved word. The predicate
     # is shared. An incomplete CMPX check cannot identify its operand.
     def clean(line):
@@ -7724,6 +7724,7 @@ def mir_exec(src, dst, body):
     save = a[saved].split()[0]
     require(re.fullmatch(r"\$sgpr\d+(?:_sgpr\d+)?", save), "invalid EXEC save register")
     bits = 64 if "_" in save else 32
+    require(wave is None or bits == wave, "EXEC save differs from wave size")
     require(
         (pred == "$vcc" or "_sgpr" in pred) == (bits == 64), "inconsistent EXEC width"
     )
@@ -8258,8 +8259,8 @@ def exec_output(src, old, new, check):
     )
     # Check both emitted forms against the same source. No later instruction
     # can consume the saved word in this single-block slice.
-    mir_exec(raw[2:], left[2:], src)
-    pair = mir_exec(raw[2:], right[2:], src)
+    mir_exec(raw[2:], left[2:], src, wave=64)
+    pair = mir_exec(raw[2:], right[2:], src, wave=64)
     return raw, right, "final EXEC after dropping " + left[-2], pair
 
 
@@ -9248,6 +9249,26 @@ def mir_descriptor(src, dst):
     return "descriptor", expected, actual, tuple(sorted(uniform)), guard
 
 
+def check_mir_target(text, triple, blocks, attr=""):
+    require(
+        re.findall(r'^  target triple = "(.+)"$', text, re.M) == [triple]
+        and not re.search(r'"target-(cpu|features)"', text.replace(attr, "")),
+        "wrong MIR output target",
+    )
+    if attr:
+        groups = re.findall(r"^  attributes (#\d+) = \{ (.*) \}$", text, re.M)
+        for name in blocks:
+            refs = re.findall(
+                rf"^  define .* @{re.escape(name)}\(\) (#\d+) \{{$", text, re.M
+            )
+            require(
+                len(refs) == 1
+                and [attrs.count(attr) for ref, attrs in groups if ref == refs[0]]
+                == [1],
+                "missing MIR function target",
+            )
+
+
 def allocation_cases(after, documents, output):
     blocks = documents(after)
     require(
@@ -9292,25 +9313,7 @@ def allocation_cases(after, documents, output):
                 "mir_lo256": '"target-cpu"="gfx1250"',
                 "mir_xcnt": "",
             }[kind]
-            require(
-                re.findall(r'^  target triple = "(.+)"$', text, re.M) == [triple]
-                and not re.search(r'"target-(cpu|features)"', text.replace(attr, "")),
-                "wrong MIR output target",
-            )
-            if attr:
-                groups = re.findall(r"^  attributes (#\d+) = \{ (.*) \}$", text, re.M)
-                for name in blocks:
-                    refs = re.findall(
-                        rf"^  define .* @{re.escape(name)}\(\) (#\d+) \{{$", text, re.M
-                    )
-                    require(
-                        len(refs) == 1
-                        and [
-                            attrs.count(attr) for ref, attrs in groups if ref == refs[0]
-                        ]
-                        == [1],
-                        "missing MIR function target",
-                    )
+            check_mir_target(text, triple, blocks, attr)
             actual = documents(text)
             require(blocks.keys() == actual.keys(), "different MIR functions")
         for name, doc in blocks.items():
@@ -9533,6 +9536,7 @@ def mir_cases(before, after, output=None):
     ):
         require(
             old.keys() == blocks.keys()
+            and not re.search(r'"target-(cpu|features)"', before + after)
             and old != blocks
             and before.splitlines()[: len(commands)]
             == after.splitlines()[: len(commands)]
@@ -9558,7 +9562,15 @@ def mir_cases(before, after, output=None):
                 ),
                 "unsupported EXEC run",
             )
-            left, right = map(documents, output(line))
+            outputs = output(line)
+            for text in outputs:
+                check_mir_target(
+                    text, "amdgpu10.30", blocks, '"target-features"="+wavefrontsize64"'
+                )
+            left, right = map(documents, outputs)
+            require(
+                left.keys() == right.keys() == blocks.keys(), "different MIR functions"
+            )
             for name, body in blocks.items():
                 if old[name] == body:
                     continue
@@ -9574,9 +9586,7 @@ def mir_cases(before, after, output=None):
                         count == 1
                         and updated == body
                         and len(checks) == 1
-                        and f"# GCN-LABEL: name: {name}\n" in body
-                        and name in left
-                        and name in right,
+                        and f"# GCN-LABEL: name: {name}\n" in body,
                         "unsupported EXEC check change",
                     )
                     result = exec_output(body, left[name], right[name], checks[0])

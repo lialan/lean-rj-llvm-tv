@@ -1682,7 +1682,13 @@ body: |
             "GFX1030: S_MOV_B64\n# GFX1030-NEXT:", "GFX1030-NOT: S_MOV_B64\n# GFX1030:"
         )
         mov = "    $sgpr2_sgpr3 = S_MOV_B64 $exec\n"
-        left = f"---\n{block}{write}{mov}    {check}, $vgpr0, 0, implicit-def $exec, implicit $mode, implicit $exec\n...\n"
+        target = (
+            '  target triple = "amdgpu10.30"\n'
+            "  define void @f() #0 {\n"
+            "  }\n"
+            '  attributes #0 = { "target-features"="+wavefrontsize64" }\n'
+        )
+        left = f"{target}---\n{block}{write}{mov}    {check}, $vgpr0, 0, implicit-def $exec, implicit $mode, implicit $exec\n...\n"
         right = left.replace(mov, "")
         with self.assertRaisesRegex(ValueError, "prefixes"):
             list(verifier.mir_cases(before, after))
@@ -1692,6 +1698,10 @@ body: |
             return row[3]
 
         self.assertIsNotNone(compare(left, right))
+        with self.assertRaisesRegex(ValueError, "target"):
+            compare(left.replace("10.30", "11.00"), right)
+        with self.assertRaisesRegex(ValueError, "target"):
+            compare(left, right.replace("@f() #0", "@f() #1"))
         for old, new in (
             (left, left),
             (left, right.replace(write, "")),
@@ -4257,6 +4267,8 @@ body: |
         ]
         keep = ["$sgpr6_sgpr7 = S_MOV_B64 $exec"] + dst
         verifier.mir_exec(src + live, keep + live, "")
+        with self.assertRaisesRegex(ValueError, "wave size"):
+            verifier.mir_exec(src + live, keep + live, "", wave=32)
         for bad in (
             dst + live,
             keep + live[1:],

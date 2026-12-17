@@ -521,7 +521,8 @@ The `kind` column identifies the property proved. Each check has a limited scope
   are outside the proof.
 * `mir_exec_output` compares the final EXEC mask against the single-block input
   MIR for a shared predicate. It requires matching compare operands and removal
-  of only the EXEC save before the final CMPX.
+  of only the EXEC save before the final CMPX. Both revisions must identify
+  GFX1030 and attach the Wave64 attribute to each function.
 * `lds_output` compares ordered LDS read addresses computed from a shared
   input `v0`. It excludes read values, timing and memory validity.
 * `bfe_width` checks a width-32 witness against both GFX6 FileCheck sequences.
