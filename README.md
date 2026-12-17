@@ -538,6 +538,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
 * `dataflow` compares explicit consumer inputs and store data across register
   renamings given matching completed reads. Byte conversions and packed maxima
   use shared functions. Implicit uses, readiness and memory effects are excluded.
+* `mir_mulhi` and `mir_minmax` check the listed GlobalISel value tracking
+  facts. With `--llc-output`, save the head RUN's combined stdout and stderr
+  before FileCheck. The verifier matches the input MIR and all printed facts
+  for each changed function.
 * `mir_half` checks the defined result bits of GFX8 half conversions.
   With `--llc-output` it requires the head MIR from the GFX8 legalizer RUN,
   matching each virtual register definition and use. The unchanged GFX6

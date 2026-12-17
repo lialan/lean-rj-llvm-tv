@@ -9398,10 +9398,20 @@ def mir_cases(before, after, output=None):
     def runs(text):
         return re.findall(r"^# RUN: (.+)$", text, re.M)
 
-    def emitted(line, triple, blocks):
+    def emitted(line, triple, blocks, *, facts=None):
         if not output:
             return None
         text = output(line)[-1]
+        if facts is not None:
+            report, sep, body = text.partition("--- |\n")
+            sections = re.split(r"^name: @([\w.]+)\n", report, flags=re.M)
+            require(
+                sep and not sections[0] and sections[1::2] == list(blocks),
+                "different tracking functions",
+            )
+            for name, records in zip(sections[1::2], sections[2::2]):
+                facts[name] = [s.strip() for s in records.splitlines()]
+            text = sep + body
         require(
             re.findall(r'^  target triple = "(.+)"$', text, re.M) == [triple]
             and not re.search(r'"target-(cpu|features)"', after + text),
@@ -9589,6 +9599,10 @@ def mir_cases(before, after, output=None):
         require(prefix or "prefix" not in run, "unsupported MIR prefixes")
         prefixes.update(prefix or ["CHECK"])
     require(not (ovfl or tracking) or len(commands) == 1, "multiple MIR runs")
+    facts = {}
+    if output and tracking:
+        line = after.splitlines().index("# RUN: " + commands[0]) + 1
+        tracked = emitted(line, "amdgpu9.00", blocks, facts=facts)
     generic_outputs = []
     if half:
         # Only the GFX8 expectation may change. Do not merge two targets.
@@ -9664,6 +9678,14 @@ def mir_cases(before, after, output=None):
                     if kind == "mir_mulhi"
                     else mir_minmax(raw, expected)
                 )
+                if output:
+                    printed = raw.copy()
+                    if kind == "mir_mulhi":
+                        printed[-1] += "(s32)"
+                    require(
+                        mir_body(tracked[name]) == printed and facts[name] == expected,
+                        "llc differs from tracking inputs or facts",
+                    )
             elif kind == "mir_half":
 
                 def unchanged(doc):
@@ -10431,9 +10453,14 @@ def main():
                 head_only = (
                     not before
                     or run == "# RUN: " + ORDERED_RUN
-                    or (path.endswith(".mir") and (
-                        "si-mode-register " in run or "-run-pass=legalizer " in run
-                    ))
+                    or (
+                        path.endswith(".mir")
+                        and (
+                            "si-mode-register " in run
+                            or "-run-pass=legalizer " in run
+                            or "print<gisel-value-tracking>" in run
+                        )
+                    )
                 )
                 revisions = (head,) if head_only else (base, head)
                 files = [

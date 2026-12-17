@@ -4359,6 +4359,27 @@ $vgpr0 = COPY %p"""
             f"%{reg}:_ KnownBits:{'?' * 32} SignBits:{bits} IsKnownNeverZero:0"
             for reg, bits in zip("xyp", (1, 1, 17))
         ]
+        text = """# RUN: llc -mtriple=amdgpu9.00 -passes='print<gisel-value-tracking>' %s -filetype=null 2>&1 | FileCheck %s
+---
+name: f
+body: |
+  ; CHECK-LABEL: name: @f
+"""
+        text += "".join(f"  ; CHECK-NEXT: {s}\n" for s in checks) + raw + "\n...\n"
+        report = "name: @f\n" + "".join(f"  {s}\n" for s in checks)
+        output = report + '--- |\n  target triple = "amdgpu9.00"\n...\n'
+        output += "---\nname: f\nbody: |\n" + raw + "(s32)\n...\n"
+
+        def emitted(body):
+            (row,) = verifier.mir_cases("", text, lambda line: [body])
+            return row[3]
+
+        self.assertIsNotNone(emitted(output))
+        self.assertIsNone(emitted(output.replace("SignBits:17", "SignBits:1")))
+        self.assertIsNone(emitted(output.replace("mulhi.i24", "mulhi.u24")))
+        self.assertIsNone(emitted(output.replace("  %y:_ KnownBits", "  %x:_ KnownBits")))
+        with self.assertRaisesRegex(ValueError, "tracking functions"):
+            emitted(report + output)
         pair = verifier.mir_mulhi(raw.splitlines(), checks)
         self.assertIn("signedHigh", verifier.theorem("case1", pair))
         for change in ["17", "IsKnownNeverZero:0", "?"]:
