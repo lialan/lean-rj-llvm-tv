@@ -834,6 +834,29 @@ define amdgpu_kernel void @f(<32 x i8> %a) {
             [pair(new)], [pair([x.replace("0x3ff", "0x1ff") for x in new])]
         )
 
+    def test_reduction_scratch(self):
+        old = [
+            "v_or_b32_e32 v0, v0, v2",
+            "v_or_b32_e32 v1, v1, v3",
+            "v_or_b32_e32 v0, v0, v1",
+        ]
+        new = ["v_or_b32_e32 v1, v1, v3", "v_or3_b32 v0, v0, v2, v1"]
+        tail = [
+            "v_alignbit_b32 v1, s4, v0, 16",
+            "v_or_b32_e32 v0, v0, v1",
+            "s_setpc_b64 s[30:31]",
+        ]
+        for bad in (
+            tail[1:],
+            [tail[0].replace("v0", "v1"), *tail[1:]],
+            ["global_store_b64 v0, v[0:1], s[4:5]", *tail],
+        ):
+            with self.assertRaises(ValueError):
+                verifier.compare_slices(old + bad, new + bad)
+        good = verifier.compare_slices(old + tail, new + tail)[1][-1]
+        wrong = [new[0], new[1].replace("v2", "v3")]
+        self.check_proofs([good], [verifier.compare_slices(old + tail, wrong + tail)[1][-1]])
+
     def test_scalar_complements(self):
         def pair(op, fused):
             before = [f"s_{op}_b32 s0, s0, s1", "s_xor_b32 s0, s0, -1"]

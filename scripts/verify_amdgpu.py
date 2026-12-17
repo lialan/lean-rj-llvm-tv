@@ -4713,14 +4713,22 @@ def compare_slices(a, b):
     other, rhs = expression(b)
     require(out == other, "destination mismatch")
     scratch = {s.split()[1].rstrip(",") for s in a + b} - {out}
-    require(
-        not scratch or not re.search(r"[sv]\[\d+:\d+\]", " ".join(suffix)),
-        "possible scratch register range use",
-    )
-    require(
-        not scratch.intersection(re.findall(REG, " ".join(suffix))),
-        "additional register use after slice",
-    )
+    # The packed reduction overwrites its temporary with the high half
+    # before reading it again. Check sources before applying each write.
+    if (
+        len(suffix) == 3
+        and re.fullmatch(r"v_alignbit_b32 v\d+, s\d+, v\d+, 16", suffix[2])
+        and re.fullmatch(r"v_(?:or|xor)_b32_e32 v0, v\d+, v\d+", suffix[1])
+        and suffix[0] == "s_setpc_b64 s[30:31]"
+    ):
+        live = explicit_inputs(reversed(suffix))
+    else:
+        require(
+            not scratch or not re.search(r"[sv]\[\d+:\d+\]", " ".join(suffix)),
+            "possible scratch register range use",
+        )
+        live = set(re.findall(REG, " ".join(suffix)))
+    require(not scratch.intersection(live), "additional register use after slice")
     # A common mask can be an input on just one side. Walk back only
     # through single-destination operations that preserve both operands.
     inputs = [set(re.findall(REG, side)) for side in (lhs, rhs)]
