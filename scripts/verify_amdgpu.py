@@ -3556,6 +3556,84 @@ def packed_inputs(ops):
     ]
 
 
+def lds_fma_trace(ops):
+    # Six ordered LDS reads fill v0:v11. The last two overwrite the address
+    # registers only after their final uses. EXEC stays fixed throughout.
+    loads = [4, 6, 8, 10, 0, 2]
+    require(
+        ops[:7] == [
+            "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1",
+            "s_mov_b64 s[64:65], 0",
+            "v_nop",
+            "global_prefetch_b8 v0, s[64:65] scope:SCOPE_SE",
+            "s_load_b128 s[0:3], s[4:5], 0x24 nv",
+            "s_wait_kmcnt 0x0",
+            "v_dual_mov_b32 v0, s2 :: v_dual_mov_b32 v2, s3",
+        ]
+        and ops[-2:] == ["global_store_b128 v4, v[0:3], s[0:1]", "s_endpgm"],
+        "unexpected LDS FMA setup or store",
+    )
+    ready = {}
+    for i, v in enumerate(loads):
+        addr = 0 if i < 4 else 2
+        require(re.fullmatch(
+            rf"ds_load_2addr_b32 v\[{v}:{v+1}\], v{addr} (?:offset0:\d+ )?offset1:\d+",
+            ops[7 + i],
+        ), "unexpected paired LDS load")
+        ready[v] = ready[v + 1] = len(loads) - 1 - i
+
+    # Track the first active lane of each VGPR and use slots 128+ for SGPRs.
+    pending, steps, events = len(loads), [], []
+    broadcast = set()
+    for line in ops[13:-2]:
+        if m := re.fullmatch(r"s_wait_dscnt 0x([0-6])", line):
+            pending = min(pending, int(m[1]))
+            continue
+        if m := re.fullmatch(r"v_readfirstlane_b32 s(\d+), v(\d+)", line):
+            s, v = map(int, m.groups())
+            require(2 <= s < 106 and v in ready and pending <= ready[v], "unready lane read")
+            steps.append(((), ((128 + s, v),)))
+            continue
+        require(pending == 0, "outstanding LDS loads")
+        if m := re.fullmatch(r"v_mov_b64_e32 v\[(\d+):(\d+)\], s\[(\d+):(\d+)\]", line):
+            v, end, s, high = map(int, m.groups())
+            require(end == v + 1 < 12 and high == s + 1 < 106, "bad broadcast pair")
+            broadcast.update((v, end))
+            steps.append(((), ((v, 128 + s), (end, 128 + high))))
+            continue
+        if line == "v_pk_max_num_f64 v[0:3], v[0:3], v[0:3]":
+            reads, writes = range(4), range(4)
+        elif line == "v_pk_fma_f64 v[0:3], v[0:3], v[4:7], v[8:11]":
+            reads, writes = range(12), range(4)
+        elif m := re.fullmatch(r"v_xor_b32_e32 v([13]), 0x80000000, v\1", line):
+            reads = writes = [int(m[1])]
+        elif line == "v_mov_b32_e32 v4, 0":
+            reads, writes = [], [4]
+        else:
+            raise ValueError("unsupported LDS FMA instruction")
+        events.append(line)
+        broadcast.difference_update(writes)
+        slot = 256 + 4 * len(events)
+        steps.append((tuple(reads), tuple((v, slot + j) for j, v in enumerate(writes))))
+    require(
+        len(events) >= 2 and events[-2].startswith("v_pk_fma_f64 ")
+        and events[-1] == "v_mov_b32_e32 v4, 0"
+        and {0, 1, 2, 3} <= broadcast and 4 not in broadcast,
+        "missing FMA result broadcast or store offset",
+    )
+    steps.append(((4, 0, 1, 2, 3), ()))
+    return events, tuple(steps)
+
+
+def lds_fma(a, b):
+    require(a[:13] == b[:13] and len(a) >= 15, "different LDS setup")
+    left, src = lds_fma_trace(a)
+    right, dst = lds_fma_trace(b)
+    require(left == right, "different packed operations")
+    check_origins(src, dst)
+    return a, b, "first active lane and store inputs", ("trace", src, dst)
+
+
 def division_paths(ops):
     # Split the SCC diamond at the actual targets. Each path gets a
     # separate register bank so that neither can inherit the other's writes.
@@ -7124,6 +7202,13 @@ def cases(before, after, output=None):
                     contiguous_checks(old[fn], base, fn)
                     contiguous_checks(body, new, fn)
                     if (
+                        "-mtriple=amdgpu12.51 " in runs[line][0]
+                        and any(x.startswith("ds_load_2addr_b32 ") for x in b)
+                        and any(x.startswith("v_pk_fma_f64 ") for x in b)
+                    ):
+                        kind = "lds_fma"
+                        result = lds_fma(a, b)
+                    elif (
                         re.fullmatch(
                             r"; RUN: llc -global-isel=[01] -mtriple=amdgpu12\.51 < %s",
                             runs[line][0].strip(),
@@ -8967,6 +9052,10 @@ def render_comment(template, base, head, totals, revision):
         "cluster_flow": (
             "cluster ID store operands",
             "We compared scalar inputs and checked address reuse under XCNT with a shared TTMP7 value. This excludes Attributor behavior and the hardware ABI.",
+        ),
+        "lds_fma": (
+            "packed FMA first-lane inputs",
+            "We compared first-active-lane operands through the store under fixed EXEC, shared LDS results and ordered LDS completion. This excludes FP semantics and ALU timing.",
         ),
         "division_flow": (
             "scalar division paths",

@@ -2062,6 +2062,46 @@ define amdgpu_kernel void @f(ptr addrspace(1) %out) {
         with self.assertRaisesRegex(ValueError, "Attributor"):
             list(verifier.cases(old, new.replace("id.z", "id.y")))
 
+    def test_lds_fma(self):
+        start = [
+            "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1",
+            "s_mov_b64 s[64:65], 0",
+            "v_nop",
+            "global_prefetch_b8 v0, s[64:65] scope:SCOPE_SE",
+            "s_load_b128 s[0:3], s[4:5], 0x24 nv",
+            "s_wait_kmcnt 0x0",
+            "v_dual_mov_b32 v0, s2 :: v_dual_mov_b32 v2, s3",
+        ]
+        for v in [4, 6, 8, 10, 0, 2]:
+            start.append(f"ds_load_2addr_b32 v[{v}:{v+1}], v{0 if v >= 4 else 2} offset1:1")
+        end = [
+            "v_pk_fma_f64 v[0:3], v[0:3], v[4:7], v[8:11]",
+            "v_mov_b32_e32 v4, 0",
+            "v_readfirstlane_b32 s4, v0",
+            "v_readfirstlane_b32 s5, v1",
+            "v_readfirstlane_b32 s6, v2",
+            "v_readfirstlane_b32 s7, v3",
+            "v_mov_b64_e32 v[0:1], s[4:5]",
+            "v_mov_b64_e32 v[2:3], s[6:7]",
+            "global_store_b128 v4, v[0:3], s[0:1]",
+            "s_endpgm",
+        ]
+        old = start + ["s_wait_dscnt 0x0"] + end
+        mid = [
+            "s_wait_dscnt 0x3",
+            "v_readfirstlane_b32 s12, v8",
+            "v_readfirstlane_b32 s13, v9",
+            "s_wait_dscnt 0x0",
+            "v_mov_b64_e32 v[8:9], s[12:13]",
+        ]
+        self.check_proofs([verifier.lds_fma(old, start + mid + end)[-1]], [])
+        for i, src, dst in [(0, "0x3", "0x4"), (1, "v8", "v6"), (2, "s13", "s12"),
+                            (3, "0x0", "0x1"), (4, "8:9", "6:7")]:
+            bad = mid.copy()
+            bad[i] = bad[i].replace(src, dst)
+            with self.assertRaises(ValueError):
+                verifier.lds_fma(old, start + bad + end)
+
     def test_division_paths(self):
         def kernel(lo):
             pair = f"s[{lo}:{lo + 1}]"
