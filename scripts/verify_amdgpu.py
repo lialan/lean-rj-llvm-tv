@@ -6703,6 +6703,7 @@ def vote_cases(before, after, output):
                     "wqm_vote": "active return words",
                     "wqm_branch": "merged vote words",
                     "wqm_both": "merged vote words",
+                    "wqm_kill": "kill mask and return words",
                 }.get(pair[0], "active vote masks")
                 result = ir, checked, label, pair
                 yield fn, line, "wqm_vote", result, ""
@@ -7328,12 +7329,15 @@ theorem {name} (active : BitVec 64) (b converted : Fin 64 → BitVec 32) :
     if pair[0] == "wqm_kill":
         width = pair[1]
         return f"""
-theorem {name} (active pred : BitVec {width}) :
+theorem {name} (active pred : BitVec {width}) (v0 : RjArith.Vgpr {width}) :
     let mask := (wqm (pred &&& active)).1
     let dead := (andNot1B active mask).1
     let live := andNot1B active dead
     let expected := active &&& vote (pred &&& active)
-    (live.2 = 0 ↔ expected = 0) ∧ (andB active live.1).1 = expected := by
+    let survivors := (andB active live.1).1
+    let result := RjArith.Vgpr.mapExec survivors v0 (fun _ => 0)
+    (live.2 = 0 ↔ expected = 0) ∧ survivors = expected ∧
+      ∀ i : Fin {width}, result[i] = if expected[i] then 0 else v0[i] := by
   have h : {width} = 32 ∨ {width} = 64 := by decide
   have keep (a : BitVec {width}) : active &&& ~~~(active &&& ~~~a) = active &&& a := by
     apply BitVec.eq_of_getLsbD_eq
@@ -7341,7 +7345,7 @@ theorem {name} (active pred : BitVec {width}) :
     simp [hi]
     grind
   simp only [voteResult h, andNot1B, andB, withScc, keep, ← BitVec.and_assoc, BitVec.and_self]
-  simp [scc]
+  simp [scc, RjArith.Vgpr.mapExec]
 #print axioms {name}
 """
     if pair[0] == "wqm_both":
@@ -14447,7 +14451,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "wqm_vote": (
             "active quad votes",
-            "We checked the OR of active predicates in each group of four lanes against the head IR given the same comparison predicates. This includes straight-line return words, conditional phi words, conditional EXEC restoration, kill masks and lane selection for the post-kill swap where present. It excludes memory behavior, exports, scheduling and floating-point arithmetic.",
+            "We checked the OR of active predicates in each group of four lanes against the head IR given the same comparison predicates. This includes straight-line return words, conditional phi words, conditional EXEC restoration, kill masks, survivor return words and lane selection for the post-kill swap where present. It excludes memory behavior, exports, scheduling and floating-point arithmetic.",
         ),
         "ballot": (
             "ballot masks",

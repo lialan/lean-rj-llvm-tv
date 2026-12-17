@@ -799,6 +799,8 @@ The `kind` column identifies the property proved. Each check has a limited scope
   the value retained on a bypass path or selected by the other arm.
   When a multiply follows the merge, the proof stops at its input.
   For `kill` it checks surviving lanes and the SCC branch on an empty wave.
+  On the return path it proves that the masked move writes positive zero
+  to each surviving lane and leaves all other words of v0 unchanged.
   For a vote on a merged predicate it derives the phi mask from each lane's
   integer input and shared, defined conversion result. Lean checks that
   testing the low bit of their OR for one selects the complement of the

@@ -1027,7 +1027,9 @@ main_body:
         self.assertIsNone(row(text.replace("s_branch .LBB3_3", "s_branch .LBB3_2")))
         self.assertIsNone(row(text.replace("s0, s0, s1", "s0, s1, s0")))
         self.assertIsNone(row(text.replace("kill(i1 %w)", "kill(i1 %c)")))
-        self.check_proofs([row(text, asm)[-1]], [])
+        self.assertIsNone(row(text.replace("v_mov_b32_e32 v0, 0", "v_mov_b32_e32 v0, 1")))
+        self.assertIsNone(row(text.replace("ret float 0.0", "ret float 1.0")))
+        self.check_proofs([row(text, asm)[-1], ("wqm_kill", 64)], [])
 
     def test_ballot(self):
         ir = """define amdgpu_cs i32 @f(i32 %x, i32 inreg %y) {
