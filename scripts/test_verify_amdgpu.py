@@ -857,6 +857,32 @@ define amdgpu_kernel void @f(<32 x i8> %a) {
         wrong = [new[0], new[1].replace("v2", "v3")]
         self.check_proofs([good], [verifier.compare_slices(old + tail, wrong + tail)[1][-1]])
 
+    def test_wide_shader_logic(self):
+        body = """define amdgpu_ps double @f(i64 inreg %a, i64 inreg %b, i32 inreg %c) {
+  %z = zext i32 %c to i64
+  %x = xor i64 %a, %z
+  %y = or i64 %x, 1234567890123
+  %t = and i64 %y, %b
+  %n = xor i64 %t, -1
+  %r = bitcast i64 %n to double
+  ret double %r
+}"""
+
+        def pair(imm="0x11f71fb04cb", lo=0, hi=1):
+            ops = [
+                "s_xor_b32 s0, s0, s4",
+                f"s_or_b64 s[0:1], s[0:1], {imm}",
+                "s_nand_b64 s[0:1], s[0:1], s[2:3]",
+                f"v_dual_mov_b32 v0, s{lo} :: v_dual_mov_b32 v1, s{hi}",
+            ]
+            return verifier.added(body, ops)[-1]
+
+        self.check_proofs([pair()], [pair("0x11e71fb04cb"), pair(lo=1, hi=0)])
+        with self.assertRaisesRegex(ValueError, "immediate outside i64"):
+            pair("0x10000000000000000")
+        with self.assertRaisesRegex(ValueError, "unsupported wide operand"):
+            pair("s4")
+
     def test_scalar_complements(self):
         def pair(op, fused):
             before = [f"s_{op}_b32 s0, s0, s1", "s_xor_b32 s0, s0, -1"]

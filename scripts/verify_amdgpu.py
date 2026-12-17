@@ -441,6 +441,12 @@ private theorem sbfeMask (x : BitVec 32) :
   rw [mask]
   exact finish _
 
+private theorem highNot (x : BitVec (32 + 32)) :
+    (~~~x).extractLsb' 32 32 = ~~~(x.extractLsb' 32 32) := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp [BitVec.getLsbD_extractLsb', BitVec.getLsbD_not, hi, show 32 + i < 64 by omega]
+
 private theorem joinWords (x : BitVec 64) :
     x.extractLsb' 32 32 ++ x.setWidth 32 = x := by
   apply BitVec.eq_of_getLsbD_eq
@@ -746,7 +752,19 @@ def instruction(line, regs):
         require(len(src) == 2 and "[" in src[0], "expected i64 BFE register source")
     if op in ("v_add_i32_e32", "v_sub_i32_e32"):
         require(src.pop(0) == "vcc" if src else False, "expected VCC output")
-    xs = [operand(s, regs) for s in src]
+    wide_logic = re.fullmatch(r"s_(and|or|xor|nand|xnor)_b64", op)
+    if wide_logic:
+        require(len(src) == 2, "expected two wide operands")
+        xs = []
+        for token in src:
+            if token.startswith("s["):
+                xs.append(operand(token, regs))
+            else:
+                require(re.fullmatch(r"0x[0-9a-f]+|[0-9]+", token), "unsupported wide operand")
+                require(int(token, 0) < 1 << 64, "immediate outside i64")
+                xs.append(token)
+    else:
+        xs = [operand(s, regs) for s in src]
     require(bool(sep) == (op == "v_bitop3_b32"), "invalid BITOP3 operand")
     shift = re.fullmatch(r"([sv])_(lshl|lshr|ashr)(rev)?_[bi](32|64)(?:_e32|_e64)?", op)
     binary = re.fullmatch(r"(?:v_(and|or|xor)_b32_e(?:32|64)|s_(and|or|xor)_b32)", op)
@@ -759,14 +777,9 @@ def instruction(line, regs):
                 shift[2]
             ]
             expr = f"shiftLane{shift[4]} .{kind} {n} {a}"
-    elif op in ("s_and_b64", "s_or_b64"):
+    elif wide_logic:
         a, b = xs
-        require(
-            all("[" in x or re.fullmatch(r"[0-9]+", x) for x in src),
-            "unsupported wide operand",
-        )
-        symbol = "&&&" if op == "s_and_b64" else "|||"
-        expr = f"({a} : BitVec 64) {symbol} ({b} : BitVec 64)"
+        expr = f"({wide_logic[1]}B ({a} : BitVec 64) ({b} : BitVec 64)).1"
     elif op == "s_bitset1_b32":
         (n,) = xs
         expr = f"bitset1 {regs.get(dst,dst)} {n}"
@@ -4850,9 +4863,14 @@ def ir_result(ir):
         counts[bank] += count
     scalar = bool(header[1] and header[2] in ("i32", "i64") and not counts["v"])
 
-    def read(token):
+    def read(token, ty=None):
         if token in values:
             return values[token]
+        if ty == "i64":
+            require(re.fullmatch(r"-?[0-9]+", token), "unsupported i64 operand")
+            n = int(token)
+            require(-(1 << 63) <= n < 1 << 64, "immediate outside i64")
+            return hex(n & 0xFFFFFFFF), hex((n >> 32) & 0xFFFFFFFF)
         return (value(token),)
 
     def word(token):
@@ -4889,9 +4907,11 @@ def ir_result(ir):
             r"(?:insertelement <2 x i32>|insertvalue \{ half, half \}) (\S+), (?:i32|half) (\S+), (?:i32 )?([01])",
             rhs,
         )
-        if binary:
+        if zext := re.fullmatch(r"zext i32 (%[\w.]+) to i64", rhs):
+            result = (word(zext[1]), "0x0")
+        elif binary:
             op = {"and": "&&&", "or": "|||", "xor": "^^^", "add": "+"}[binary[1]]
-            lhs, other = read(binary[3]), read(binary[4])
+            lhs, other = read(binary[3], binary[2]), read(binary[4], binary[2])
             require(
                 len(lhs) == len(other) and (op != "+" or binary[2] in ("i16", "i32")),
                 "unsupported arithmetic width",
@@ -4930,6 +4950,8 @@ def ir_result(ir):
         elif re.fullmatch(r"freeze i32 %[\w.]+", rhs):
             # Only model defined, concrete inputs to the freeze.
             result = (word(rhs.split()[-1]),)
+        elif double := re.fullmatch(r"bitcast i64 (%[\w.]+) to double", rhs):
+            result = read(double[1])
         elif bitcast:
             result = read(bitcast[1])
         elif insert:
@@ -4945,7 +4967,7 @@ def ir_result(ir):
     result = values[ret[1]]
     require(
         len(result)
-        == (2 if header[2] in ("i64", "<2 x float>", "{ half, half }") else 1),
+        == (2 if header[2] in ("i64", "double", "<2 x float>", "{ half, half }") else 1),
         "unexpected return width",
     )
     return "s" if scalar else "v", result
@@ -6122,7 +6144,7 @@ def word_proof(width, lhs, rhs, mir=False):
   | simp only [Exact.sub, Exact.fma, Exact.mul, Exact.abs, Exact.negate]
     try rw [addComm]
     cases h : v0.neg <;> cases k : v1.neg <;> rfl"""
-    if "xorB " in rhs:
+    if rhs == "(andB v0 (xorB (v0 &&& v1) s0).1).1":
         return """  simp only [andB, xorB, withScc]
   have h : (v0 &&& (v1 ^^^ s0)) = (v0 &&& ((v0 &&& v1) ^^^ s0)) := by
     ext i hi
@@ -6203,7 +6225,11 @@ def word_proof(width, lhs, rhs, mir=False):
   | rfl
   | solve | simp only [minExt, width8, width13, width4, scalar15, vector15,
       sbfeMask, signedHigh, unsignedHigh]
-  | solve | simp only [xnorB, nandB, norB, notB, withScc,
+  | solve | simp only [andB, orB, xorB, xnorB, nandB, norB, notB, withScc,
+      BitVec.setWidth_and, BitVec.setWidth_or, BitVec.setWidth_xor,
+      BitVec.setWidth_not (show 32 ≤ 64 by decide), BitVec.setWidth_append_eq_right,
+      BitVec.extractLsb'_and, BitVec.extractLsb'_or, BitVec.extractLsb'_xor,
+      highNot, BitVec.extractLsb'_append_eq_left, BitVec.or_zero,
       show (0xffffffff : BitVec 32) = BitVec.allOnes 32 by rfl,
       BitVec.xor_allOnes, ← BitVec.not_xor_left, ← BitVec.not_xor_right,
       BitVec.not_not] <;> ac_rfl
