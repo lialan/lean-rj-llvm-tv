@@ -7310,8 +7310,15 @@ theorem {name} (active pred : BitVec {width}) (old : BitVec 32) (x : Nat → Bit
         width = pair[1]
         if pair[0] == "wqm_atomic":
             return f"""
-theorem {name} (active pred : BitVec {width}) :
-    atomicMasks active pred := atomicMasksOk (by decide) active pred
+theorem {name} (active : BitVec {width}) (v0 prior : RjArith.Vgpr {width}) :
+    let src := vote active &&& vote active &&& active
+    let guard := andB (wqm active).1 active
+    let result := RjArith.Vgpr.mapExec active v0 (fun i => prior[i])
+    guard.1 = src ∧ (guard.2 = 0 ↔ src = 0) ∧
+      ∀ i : Fin {width}, result[i] = if src[i] then prior[i] else v0[i] := by
+  have h : {width} = 32 ∨ {width} = 64 := by decide
+  simp only [andB, withScc, voteResult h, BitVec.and_self, voteActive h]
+  simp [scc, RjArith.Vgpr.mapExec]
 #print axioms {name}
 """
         return f"""

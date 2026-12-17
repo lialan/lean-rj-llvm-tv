@@ -778,8 +778,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
   and the row shift with boundary repairs. The pinned CNDMASK and wrapping
   add models give the same total and per-lane old words as a serial fold
   over active lanes in ascending order. This uses a local model of lane routing.
-  The uncombined GFX6 path checks
-  the store guard and register flow. All paths require a zero-count wait
+  On the uncombined GFX6 path, given each lane's atomic return word,
+  Lean checks that the single vote guards exactly the source lanes and
+  that v0 carries their returned words while inactive lanes retain their inputs.
+  All paths require a zero-count wait
   before the first use of the atomic result, including the direct store on
   GFX6. Python checks wait placement against the target sequence.
   Memory ordering, the final contents

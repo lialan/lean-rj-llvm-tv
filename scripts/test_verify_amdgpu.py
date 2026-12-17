@@ -805,6 +805,8 @@ else:
         self.assertIsNone(row(text, asm.replace("s_cbranch_scc0", "s_cbranch_scc1")))
         self.assertIsNone(row(text.replace("; CHECK-NEXT: s_waitcnt vmcnt(0)\n", "")))
         self.assertIsNone(row(text.replace("i1 true", "i1 false", 1)))
+        self.assertIsNone(row(text.replace("buffer_atomic_add v0", "buffer_atomic_add v1")))
+        self.assertIsNone(row(text.replace("buffer_store_dword v0", "buffer_store_dword v1")))
         self.assertIsNone(row(text.replace("s_and_b64", "v_readfirstlane_b32 s4, v0\n; CHECK-NEXT: s_and_b64")))
         self.assertIsNone(row(text.replace("s_cbranch", "s_bcnt1_i32_b64 s14, s[14:15]\n; CHECK-NEXT: s_cbranch")))
 
