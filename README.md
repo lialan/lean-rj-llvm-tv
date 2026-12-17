@@ -370,6 +370,11 @@ names. Without this option the checks use FileCheck expectations alone.
 
 The `kind` column identifies the property proved. Each check has a limited scope.
 
+* `abi_roundtrip` isolates each GFX900 function's private segment size and
+  optional occupancy. The extractor checks the assembly from `llvm-mc` and
+  reads the corresponding object bytes with `llvm-readobj`. Lean checks
+  the occupancy tag, length and little-endian value, or absence of the
+  field for legacy inputs. This excludes relocations and other attributes.
 * `abi_range` checks `llvm-mc` diagnostics for isolated GFX900 occupancy
   directives. Lean checks the full signed literal against [1, 10] before
   any narrowing to the 32-bit object field.

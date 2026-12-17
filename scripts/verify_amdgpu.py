@@ -5105,6 +5105,17 @@ def added(body, b):
 
 
 def theorem(name, pair):
+    if pair[0] == "abi_roundtrip":
+        _, value, payload = pair
+        occupancy = "none" if value is None else f"some {value}"
+        return f"""
+theorem {name} :
+    match ({occupancy} : Option Nat) with
+    | none => ({list(payload)} : List Nat) = []
+    | some n => 1 ≤ n ∧ n ≤ 10 ∧
+        {list(payload)} = [11, 4, n % 256, n / 256 % 256, n / 65536 % 256, n / 16777216 % 256] := by decide
+#print axioms {name}
+"""
     if pair[0] == "abi_range":
         return f"""
 theorem {name} : ¬ (1 ≤ ({pair[1]} : Int) ∧ ({pair[1]} : Int) ≤ 10) := by decide
@@ -9299,7 +9310,110 @@ def abi_range(text, bindir):
             yield m[1], 1, "abi_range", None, str(e)
 
 
+def info_occupancy(dump):
+    # The probe emits one function. Parse TLV boundaries, not byte substrings
+    # that could also occur inside other payloads.
+    sections = re.findall(
+        r"Name: \.amdgpu\.info \(\d+\)[^}]*?SectionData \(\n([^)]*)\n +\)",
+        dump,
+    )
+    require(len(sections) == 1, "missing or duplicate .amdgpu.info section")
+    data = bytearray()
+    for line in sections[0].splitlines():
+        m = re.fullmatch(r"\s*([0-9A-Fa-f]+): ([0-9A-Fa-f ]+)\|.*\|", line)
+        require(m and int(m[1], 16) == len(data), "invalid .amdgpu.info dump")
+        data.extend(bytes.fromhex(m[2]))
+    require(data[:2] == b"\x01\x08", "missing INFO_FUNC")
+    pos = 10
+    # The only scalar attributes of this probe are the default flags, SGPR
+    # and VGPR counts, private segment size and optional occupancy.
+    for tag in (2, 3, 4, 6):
+        require(data[pos : pos + 2] == bytes([tag, 4]), "unexpected ABI attribute")
+        pos += 6
+    require(len(data) in (pos, pos + 6), "unexpected ABI payload length")
+    return tuple(data[pos:])
+
+
+def abi_roundtrip(text, bindir):
+    lines = [s.strip() for s in text.splitlines()]
+    require(
+        lines[:2]
+        == [
+            f"// RUN: llvm-mc {GFX9_TRIPLE} -filetype=asm %s | FileCheck --check-prefix=ASM %s",
+            f"// RUN: llvm-mc {GFX9_TRIPLE} -filetype=obj %s | llvm-readobj -r --sections --section-data --string-dump=.amdgpu.strtab - | FileCheck --check-prefix=OBJ %s",
+        ],
+        "unsupported occupancy round trip target",
+    )
+    starts = [i for i, s in enumerate(lines) if s.startswith(".amdgpu_info")]
+    ends = [i for i, s in enumerate(lines) if s == ".end_amdgpu_info"]
+    require(starts and len(starts) == len(ends), "missing ABI blocks")
+    for i, j in zip(starts, ends):
+        name = re.fullmatch(r"\.amdgpu_info (\w+)", lines[i])
+        require(
+            name and i < j and not any(i < k < j for k in starts), "invalid ABI block"
+        )
+        attrs = [
+            s
+            for s in lines[i + 1 : j]
+            if s.startswith((".amdgpu_private_segment_size", ".amdgpu_occupancy"))
+        ]
+        require(
+            len(attrs) in (1, 2)
+            and re.fullmatch(r"\.amdgpu_private_segment_size [0-9]+", attrs[0]),
+            "unsupported ABI attributes",
+        )
+        value = None
+        if len(attrs) == 2:
+            m = re.fullmatch(r"\.amdgpu_occupancy ([1-9][0-9]?)", attrs[1])
+            require(m, "unsupported ABI occupancy")
+            value = int(m[1])
+        probe = [lines[i], *attrs, lines[j]]
+        data = ("\n".join(probe) + "\n").encode()
+        try:
+            asm = abi_tool(bindir, "llvm-mc", [GFX9_TRIPLE, "-filetype=asm"], data)
+            obj = abi_tool(bindir, "llvm-mc", [GFX9_TRIPLE, "-filetype=obj"], data)
+            require(
+                asm.returncode == obj.returncode == 0
+                and not asm.stderr
+                and not obj.stderr,
+                "failed to assemble occupancy probe",
+            )
+            output = [" ".join(s.split()) for s in asm.stdout.decode().splitlines()]
+            fields = [
+                s
+                for s in output
+                if s.startswith(
+                    (
+                        ".amdgpu_info",
+                        ".amdgpu_private_segment_size",
+                        ".amdgpu_occupancy",
+                        ".end_amdgpu_info",
+                    )
+                )
+            ]
+            require(fields == probe, "changed occupancy in assembly")
+            dump = abi_tool(
+                bindir,
+                "llvm-readobj",
+                ["--sections", "--section-data", "-"],
+                obj.stdout,
+            )
+            require(dump.returncode == 0 and not dump.stderr, "cannot read ABI object")
+            payload = info_occupancy(dump.stdout.decode())
+            pair = ("abi_roundtrip", value, payload)
+            yield (
+                name[1],
+                2,
+                "abi_roundtrip",
+                (probe, fields + [bytes(payload).hex()], "occupancy", pair),
+                "",
+            )
+        except ValueError as e:
+            yield name[1], 2, "abi_roundtrip", None, str(e)
+
+
 ABI_TESTS = {
+    "llvm/test/MC/AMDGPU/amdgpu-info-roundtrip.s": abi_roundtrip,
     "llvm/test/MC/AMDGPU/amdgpu-info-err.s": abi_range,
     "llvm/test/Verifier/AMDGPU/module-flag-abi-waves-per-eu.ll": abi_flags,
 }

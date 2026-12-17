@@ -28,6 +28,45 @@ define i32 @f(i32 %x) {{
 
 
 class SliceTests(unittest.TestCase):
+    def test_abi_roundtrip(self):
+        text = """// RUN: llvm-mc -triple=amdgpu9.00-amd-amdhsa -filetype=asm %s | FileCheck --check-prefix=ASM %s
+// RUN: llvm-mc -triple=amdgpu9.00-amd-amdhsa -filetype=obj %s | llvm-readobj -r --sections --section-data --string-dump=.amdgpu.strtab - | FileCheck --check-prefix=OBJ %s
+.amdgpu_info helper
+.amdgpu_private_segment_size 16
+.amdgpu_occupancy 8
+.end_amdgpu_info
+"""
+        field = ".amdgpu_occupancy 8\n"
+        legacy = text.replace(field, "")
+        self.assertIsNone(next(verifier.abi_roundtrip(text, None))[3])
+        with patch.object(verifier, "abi_tool") as tool:
+
+            def probe(source, assembly, payload):
+                dump = f"""Name: .amdgpu.info (2)
+  SectionData (
+    0000: 01080000 00000000 00000204 00000000 |................|
+    0010: 03040000 00000404 00000000 06041000 |................|
+    0020: 0000{payload} |..|
+  )"""
+                tool.side_effect = [
+                    CompletedProcess([], 0, assembly.encode(), b""),
+                    CompletedProcess([], 0, b"object", b""),
+                    CompletedProcess([], 0, dump.encode(), b""),
+                ]
+                return next(verifier.abi_roundtrip(source, ROOT))[3]
+
+            good = probe(text, text, "0B0408000000")
+            absent = probe(legacy, legacy, "")
+            self.assertEqual(good[-1], ("abi_roundtrip", 8, (11, 4, 8, 0, 0, 0)))
+            self.assertIsNone(probe(legacy, text, ""))
+            self.assertIsNone(probe(text, legacy, "0B0408000000"))
+            self.assertIsNone(probe(text, text, "0B0408"))
+            self.assertIsNone(probe(text, text, "0B04080000000B0408000000"))
+            bad = probe(legacy, legacy, "0B0400000000")
+        self.check_proofs(
+            [good[-1], absent[-1]], [bad[-1], ("abi_roundtrip", 8, (11, 4, 0, 0, 0, 8))]
+        )
+
     def test_abi_range(self):
         text = """// RUN: not llvm-mc -triple=amdgpu9.00-amd-amdhsa %s -filetype=null 2>&1 | FileCheck %s
 .amdgpu_info f_truncated
