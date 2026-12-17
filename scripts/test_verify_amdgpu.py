@@ -2236,6 +2236,31 @@ define amdgpu_kernel void @f() {{
             early = prefix[:2] + [save] + prefix[2:] + [wait, adds, load] + tail
             verifier.arithmetic_dataflow(old, early, True)
 
+    def test_barrier_call(self):
+        old = [
+            "s_barrier_wait -1",
+            "s_swap_pc_i64 s[30:31], s[2:3]",
+            "s_get_pc_i64 s[2:3]",
+            "s_add_nc_u64 s[2:3], s[2:3], func2@gotpcrel+4",
+            "s_load_b64 s[2:3], s[2:3], 0x0 nv",
+            "s_wait_kmcnt 0x0",
+            "s_swap_pc_i64 s[30:31], s[2:3]",
+            "s_get_barrier_state s0, -1",
+            "s_endpgm",
+        ]
+        new = old[:2] + [x.replace("s[2:3]", "s[12:13]") for x in old[2:]]
+        self.check_proofs(
+            [verifier.barrier_call(old, new)[-1]],
+            [
+                verifier.barrier_call(old, new[:4] + old[4:5] + new[5:])[-1],
+                verifier.barrier_call(old, new[:6] + old[6:])[-1],
+            ],
+        )
+        with self.assertRaisesRegex(ValueError, "GOT wait"):
+            verifier.barrier_call(old, new[:5] + ["s_wait_loadcnt 0x0"] + new[6:])
+        with self.assertRaisesRegex(ValueError, "GOT sequence"):
+            verifier.barrier_call(old, [x.replace("func2@", "func1@") for x in new])
+
     def test_async_loop(self):
         old = """; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
 define amdgpu_kernel void @f() {

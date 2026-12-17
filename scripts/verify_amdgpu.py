@@ -2767,6 +2767,57 @@ def order_partial_products(ops):
         i += 3
 
 
+def barrier_call(a, b):
+    # The first call and all preceding barriers must match. Start with a
+    # shared return state and follow the second call's PC-relative GOT load.
+    def target(ops):
+        calls = [i for i, line in enumerate(ops) if line.startswith("s_swap_pc_i64 ")]
+        require(len(calls) == 2, "expected two barrier calls")
+        prefix, tail = ops[: calls[0] + 1], ops[calls[0] + 1 :]
+        require(len(tail) in (7, 9), "unexpected barrier call suffix")
+        carry = len(tail) == 9
+        if carry:
+            require(
+                tail[2] == "s_add_co_u32 s8, s12, 48"
+                and tail[4] == "s_add_co_ci_u32 s9, s13, 0",
+                "changed implicit argument address",
+            )
+            del tail[4], tail[2]
+        pc, add, load, wait, call, state, end = tail
+        require(
+            wait == "s_wait_kmcnt 0x0"
+            and re.fullmatch(r"s_get_barrier_state s[04], -1", state)
+            and end == "s_endpgm",
+            "missing GOT wait or final barrier read",
+        )
+
+        def pair(operand):
+            allowed = ("s[0:1]", "s[2:3]") if carry else ("s[2:3]", "s[12:13]")
+            require(operand in allowed, "unexpected call scratch pair")
+            return tuple(int(r[1:]) for r in register_words(operand))
+
+        steps = []
+        for i, (line, pattern) in enumerate([
+            (pc, r"s_get_pc_i64 (\S+)"),
+            (add, r"s_add_nc_u64 (\S+), (\S+), func2@gotpcrel\+4"),
+            (load, r"s_load_b64 (\S+), (\S+), 0x0 nv"),
+        ]):
+            match = re.fullmatch(pattern, line)
+            require(match, "unexpected GOT sequence")
+            reads = pair(match[2]) if i else ()
+            writes = tuple((r, 256 + 2 * i + j) for j, r in enumerate(pair(match[1])))
+            steps.append((reads, writes))
+        swap = re.fullmatch(r"s_swap_pc_i64 s\[30:31\], (\S+)", call)
+        require(swap, "unexpected call link")
+        steps.append((pair(swap[1]), ()))
+        return (prefix, carry), tuple(steps)
+
+    left, src = target(a)
+    right, dst = target(b)
+    require(left == right, "changed barrier prefix or call arguments")
+    return a, b, "GOT address and second call target", ("trace", src, dst)
+
+
 def async_events(block, prefixes, fn, *, loop=False):
     marks = set(
         re.findall(r"; (?:wait_asyncmark\([012], |asyncmark\()stages=[\w|]+\)", block)
@@ -6209,6 +6260,17 @@ def cases(before, after, output=None):
                 if "-debug-only=legalizedag " in runs[line][0]:
                     kind = "dag_mulhi"
                     result = dag_mulhi(ir, body, new)
+                elif (
+                    kind == "changed"
+                    and "-mtriple=amdgpu13.10 " in runs[line][0]
+                    and ir[0].startswith("define amdgpu_kernel ")
+                    and ir[-5:-3] == ["call void @func1()", "call void @func2()"]
+                    and "s_get_barrier_state " in body
+                ):
+                    kind = "barrier_call"
+                    contiguous_checks(old[fn], base, fn)
+                    contiguous_checks(body, new, fn)
+                    result = barrier_call(a, b)
                 elif inline_select:
                     kind = "select_loop"
                     src = select_loop(old[fn], base, fn)
@@ -8491,6 +8553,10 @@ def render_comment(template, base, head, totals, revision):
         "prefetch": (
             "prefetch address words",
             "We compared pointer words and shader load results, checking XCNT before GFX1250 address reuse. This assumes shared load and first-lane results and excludes cache behavior and hardware timing.",
+        ),
+        "barrier_call": (
+            "barrier kernel call targets",
+            "We compared the second GOT address and call target with shared PC, relocation and load results. This excludes implicit ABI inputs, callee behavior and barrier semantics.",
         ),
         "async_loop": (
             "asynchronous loop operands",
