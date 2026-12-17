@@ -4281,6 +4281,42 @@ body: |
         with self.assertRaises(ValueError):
             verifier.mir_exec(src, [dst[0].split(",")[0]], "")
 
+    def test_mir_exec_output(self):
+        runs = "".join(
+            f"# RUN: llc -mtriple=amdgpu{gpu} -run-pass=si-optimize-exec-masking %s -o - | FileCheck %s\n"
+            for gpu in ("10.30", "11.00")
+        )
+        entry = "name: f\nbody: |\n  bb.0:\n    liveins: $vgpr0\n"
+        cmpx = "V_CMPX_GT_U32_nosdst_e64 0, $vgpr0, implicit-def $exec, implicit $exec"
+        body = f"""---
+{entry}    ; CHECK-LABEL: name: f
+    ; CHECK: liveins: $vgpr0
+    ; CHECK-NEXT: {cmpx}
+    ; CHECK-NEXT: S_ENDPGM 0
+    $vcc_lo = V_CMP_GT_U32_e64 0, $vgpr0, implicit $exec
+    $sgpr6 = S_AND_SAVEEXEC_B32 $vcc_lo, implicit-def $exec, implicit-def $scc, implicit $exec
+    S_ENDPGM 0
+...
+"""
+        first = f'  target triple = "amdgpu10.30"\n---\n{entry}    {cmpx}\n    S_ENDPGM 0\n...\n'
+        second = first.replace("10.30", "11.00")
+
+        def extract(other):
+            (row,) = verifier.mir_cases(
+                runs, runs + body, lambda n: [first if n == 1 else other]
+            )
+            return row[3]
+
+        self.assertIsNotNone(extract(second))
+        for bad in (
+            second.replace("0, $vgpr0,", "0, $vgpr1,"),
+            second.replace(cmpx, "$sgpr6 = S_MOV_B32 $exec_lo\n    " + cmpx),
+            second.replace("S_ENDPGM 0", "S_ENDPGM 0, implicit $sgpr6"),
+        ):
+            self.assertIsNone(extract(bad))
+        with self.assertRaisesRegex(ValueError, "target"):
+            extract(first)
+
     def test_mir_comment(self):
         draft = verifier.render_comment(
             ROOT / "docs/PR-comment-template.md",

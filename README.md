@@ -563,7 +563,9 @@ The `kind` column identifies the property proved. Each check has a limited scope
   For `liveness`, Python extracts explicit SGPR reads before overwrite or exit from
   the listed instructions on both branch paths. Lean checks that the EXEC save
   preserves those bits. `mir_exec` compares EXEC and any retained saved mask for
-  a shared predicate. This excludes other flags and unlisted register uses.
+  a shared predicate. With `--llc-output`, each RUN needs head MIR with the
+  matching target, wave size and complete body, including successor blocks.
+  This excludes other flags and unlisted register uses.
 * `wave` proves the net change and any returned old values for serialized atomic
   decrements in active lane order. It assumes a common address, correct active
   count, prefix rank, election and broadcast. Concurrent interference and

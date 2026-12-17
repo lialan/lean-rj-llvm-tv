@@ -9253,7 +9253,7 @@ def check_mir_target(text, triple, blocks, attr=""):
     require(
         re.findall(r'^  target triple = "(.+)"$', text, re.M) == [triple]
         and not re.search(r'"target-(cpu|features)"', text.replace(attr, "")),
-        "wrong MIR output target",
+        "unexpected MIR target",
     )
     if attr:
         groups = re.findall(r"^  attributes (#\d+) = \{ (.*) \}$", text, re.M)
@@ -9401,7 +9401,7 @@ def mir_cases(before, after, output=None):
     def runs(text):
         return re.findall(r"^# RUN: (.+)$", text, re.M)
 
-    def emitted(line, triple, blocks, *, facts=None):
+    def emitted(line, triple, blocks, *, facts=None, attr=""):
         if not output:
             return None
         text = output(line)[-1]
@@ -9416,10 +9416,9 @@ def mir_cases(before, after, output=None):
                 facts[name] = [s.strip() for s in records.splitlines()]
             text = sep + body
         require(
-            re.findall(r'^  target triple = "(.+)"$', text, re.M) == [triple]
-            and not re.search(r'"target-(cpu|features)"', after + text),
-            "unexpected MIR target",
+            not re.search(r'"target-(cpu|features)"', after), "unexpected MIR target"
         )
+        check_mir_target(text, triple, blocks, attr)
         actual = documents(text)
         require(actual.keys() == blocks.keys(), "different MIR functions")
         return actual
@@ -9614,6 +9613,8 @@ def mir_cases(before, after, output=None):
         line = after.splitlines().index("# RUN: " + commands[0]) + 1
         tracked = emitted(line, "amdgpu9.00", blocks, facts=facts)
     generic_outputs = []
+    exec_outputs = []
+    wave = None
     if half:
         # Only the GFX8 expectation may change. Do not merge two targets.
         require(
@@ -9633,6 +9634,22 @@ def mir_cases(before, after, output=None):
         if output:
             line = after.splitlines().index("# RUN: " + commands[1]) + 1
             generic_outputs.append(emitted(line, "amdgpu8.03-mesa-mesa3d", blocks))
+    elif output and "V_CMPX_" in after:
+        for line, run in enumerate(after.splitlines(), 1):
+            if not run.startswith("# RUN: "):
+                continue
+            match = re.fullmatch(
+                r"# RUN: llc -mtriple=(amdgpu(?:10\.30|11\.00)) "
+                r"(-mattr=\+wavefrontsize64 )?-run-pass[= ]si-optimize-exec-masking "
+                r"%s -o - \| FileCheck (?:-check-prefix=GFX1100 )?%s",
+                run,
+            )
+            require(match, "unsupported EXEC run")
+            bits = 64 if match[2] else 32
+            require(wave is None or wave == bits, "different EXEC wave sizes")
+            wave = bits
+            attr = '"target-features"="+wavefrontsize64"' if match[2] else ""
+            exec_outputs.append(emitted(line, match[1], blocks, attr=attr))
     elif output and re.search(r"\bG_[US]BFX ", after):
         for line, run in enumerate(after.splitlines(), 1):
             if not run.startswith("# RUN: "):
@@ -9756,10 +9773,27 @@ def mir_cases(before, after, output=None):
                         successors(raw) == successors(expected),
                         "changed EXEC successors",
                     )
-                pair = mir_exec(src, dst, body)
+                if output:
+                    require(exec_outputs, "missing EXEC output")
+                    printed = [x for x in expected if x != "{{ $}}"]
+                    if len(labels) == 1:
+                        require(
+                            raw[0] == "bb.0:"
+                            and raw[1].startswith("liveins: ")
+                            and printed[:1] == raw[1:2],
+                            "different EXEC entry",
+                        )
+                        printed.insert(0, raw[0])
+                    for actual in exec_outputs:
+                        require(
+                            mir_body(actual[name]) == printed,
+                            "llc differs from EXEC checks",
+                        )
+                pair = mir_exec(src, dst, body, wave=wave)
             else:
                 require(
-                    sum(x.startswith("bb.") for x in raw) == 1
+                    (not output or generic_outputs)
+                    and sum(x.startswith("bb.") for x in raw) == 1
                     and any("G_UBFX " in x or "G_SBFX " in x for x in src),
                     "unsupported MIR property",
                 )
@@ -10493,6 +10527,10 @@ def main():
                             or "-run-pass=legalizer " in run
                             or "print<gisel-value-tracking>" in run
                             or "amdgpu-postlegalizer-combiner " in run
+                            or (
+                                "si-optimize-exec-masking " in run
+                                and "--check-prefixes=" not in run
+                            )
                         )
                     )
                 )
