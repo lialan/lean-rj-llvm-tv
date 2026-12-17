@@ -3258,6 +3258,56 @@ entry:
             with self.assertRaises(ValueError):
                 trace(*ops)
 
+    def test_mir_add64(self):
+        run = "# RUN: llc -mtriple=amdgpu10.30 -mattr=+wavefrontsize64 -run-pass=si-fold-operands -o - %s | FileCheck %s"
+        header = "---\nname: f\nbody: |\n  bb.0:\n"
+        ops = [
+            "liveins: $vgpr0_vgpr1",
+            "%0:vreg_64 = COPY $vgpr0_vgpr1",
+            "%1:sreg_64 = S_MOV_B64 target-flags(amdgpu-abs64) @g",
+            "%2:vgpr_32, %3:sreg_64_xexec = V_ADD_CO_U32_e64 %1.sub0, %0.sub0, 0, implicit $exec",
+            "%4:vgpr_32, dead %5:sreg_64_xexec = V_ADDC_U32_e64 %1.sub1, %0.sub1, %3, 0, implicit $exec",
+            "%6:vreg_64 = REG_SEQUENCE %2, %subreg.sub0, %4, %subreg.sub1",
+            "$vgpr0_vgpr1 = COPY %6",
+            "SI_RETURN implicit $vgpr0_vgpr1",
+        ]
+
+        def extract(old="", new="", feature="+wavefrontsize64"):
+            # Change both the checks and llc output, keeping the input unchanged.
+            dst = [op.replace(old, new) for op in ops]
+            checks = (
+                "    ; CHECK-LABEL: name: f\n    ; CHECK: "
+                + "\n    ; CHECK-NEXT: ".join(dst)
+            )
+            source = run + "\n" + header + checks + "\n" + "\n".join(ops) + "\n...\n"
+            output = (
+                '  target triple = "amdgpu10.30"\n'
+                f'  attributes #0 = {{ "target-features"="{feature}" }}\n'
+                + header
+                + "\n".join(dst)
+                + "\n...\n"
+            )
+            encoding, chain = verifier.mir_cases("", source, lambda line: [output])
+            self.assertEqual(encoding[3][-1], ("add_co", 10, 64))
+            self.assertEqual(chain[2], "mir_add64")
+            return chain[3]
+
+        self.check_proofs([extract("%3", "%17")[-1]], [])
+        for old, new in [
+            ("%3, 0", "%1, 0"),
+            ("%1.sub1", "%1.sub0"),
+            ("%subreg.sub1", "%subreg.sub0"),
+            ("COPY %6", "COPY %0"),
+            ("%5:", "%3:"),
+            ("@g", "@other"),
+            ("liveins: $vgpr0_vgpr1", "liveins: $vgpr0"),
+            ("SI_RETURN implicit $vgpr0_vgpr1", "SI_RETURN implicit $vgpr2_vgpr3"),
+        ]:
+            with self.subTest(old=old):
+                self.assertIsNone(extract(old, new))
+        with self.assertRaisesRegex(ValueError, "target"):
+            extract(feature="+wavefrontsize32")
+
     def test_mir_add_co(self):
         mov = "%1:sreg_64 = S_MOV_B64 target-flags(amdgpu-abs64) @g"
         add = "%2:vgpr_32, %3:sreg_64_xexec = V_ADD_CO_U32_e64 %1.sub0, %0.sub0, 0, implicit $exec"

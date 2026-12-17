@@ -19,6 +19,7 @@ MODEL = "afb4a5be4ae515041daaa4c82c920bd57910aabb"
 REG = r"(?:s|v|ttmp)[0-9]+"
 IMPORTS = """import RjIsa.Machine.Dependencies
 import RjIsa.Encoding
+import RjArith.Int.Carry
 import RjArith.Int.Mul
 import RjArith.Int.Mad64
 import RjArith.Int.MinMax
@@ -5238,6 +5239,22 @@ theorem {name} :
     exactXWait [{steps}] = true := by decide
 #print axioms {name}
 """
+    if pair[0] == "carry_sum":
+        # Keep the per-lane proof within the standard kernel axiom set.
+        return f"""
+theorem {name} (a0 a1 b0 b1 : BitVec 32) :
+    let lo := carryLane .add false a0 b0 false
+    let hi := carryLane .add false a1 b1 lo.2
+    hi.1 ++ lo.1 = (a1 ++ a0) + (b1 ++ b0) := by
+  apply BitVec.toNat_inj.mp
+  simp [carryLane, -BitVec.toNat_append,
+    BitVec.slt_iff_toInt_lt, BitVec.toInt_eq_toNat_cond]
+  rw [BitVec.toNat_append_eq_mul_add, BitVec.toNat_append_eq_mul_add,
+    BitVec.toNat_append_eq_mul_add]
+  repeat' split
+  all_goals simp <;> omega
+#print axioms {name}
+"""
     if pair[0] == "add_co":
         _, gfx, bits = pair
         return f"""
@@ -8826,6 +8843,43 @@ def mir_add_co(src, dst, gfx):
     return "add_co", gfx, int(add[1])
 
 
+def mir_add64(src, dst):
+    def address(ops):
+        # Bind both halves, the carry and the returned pair to distinct SSA defs.
+        defs = re.findall(r"(%[0-9]+):", "\n".join(ops))
+        require(
+            len(ops) == 9 and len(set(defs)) == len(defs) == 7,
+            "invalid carry chain definitions",
+        )
+        x, addr, lo, carry, hi, dead, result = defs
+        mov = re.fullmatch(
+            rf"{addr}:sreg_64 = S_MOV_B64 target-flags\(amdgpu-abs64\) (@[\w.]+)",
+            ops[3],
+        )
+        require(
+            mov
+            and ops
+            == [
+                "bb.0:",
+                "liveins: $vgpr0_vgpr1",
+                f"{x}:vreg_64 = COPY $vgpr0_vgpr1",
+                mov[0],
+                f"{lo}:vgpr_32, {carry}:sreg_64_xexec = V_ADD_CO_U32_e64 "
+                f"{addr}.sub0, {x}.sub0, 0, implicit $exec",
+                f"{hi}:vgpr_32, dead {dead}:sreg_64_xexec = V_ADDC_U32_e64 "
+                f"{addr}.sub1, {x}.sub1, {carry}, 0, implicit $exec",
+                f"{result}:vreg_64 = REG_SEQUENCE {lo}, %subreg.sub0, {hi}, %subreg.sub1",
+                f"$vgpr0_vgpr1 = COPY {result}",
+                "SI_RETURN implicit $vgpr0_vgpr1",
+            ],
+            "unsupported 64-bit carry chain",
+        )
+        return mov[1]
+
+    require(address(src) == address(dst), "changed global symbol")
+    return ("carry_sum",)
+
+
 def mir_body(doc):
     parts = re.split(r"^body:[ \t]*\|[ \t]*$", doc, flags=re.M)
     require(len(parts) == 2, "missing MIR body")
@@ -9030,7 +9084,14 @@ def allocation_cases(after, documents, output):
         if output:
             text = output(line)[-1]
             require(
-                re.findall(r'^  target triple = "(.+)"$', text, re.M) == [triple],
+                re.findall(r'^  target triple = "(.+)"$', text, re.M) == [triple]
+                and (
+                    not fold
+                    or not re.search(
+                        r'"target-(cpu|features)"',
+                        text.replace('"target-features"="+wavefrontsize64"', ""),
+                    )
+                ),
                 "wrong MIR output target",
             )
             actual = documents(text)
@@ -9086,6 +9147,13 @@ def allocation_cases(after, documents, output):
                 yield name, line, kind, None, str(e)
             else:
                 yield name, line, kind, (src, dst, triple, pair), ""
+                if fold and any("V_ADDC_U32" in op for op in src):
+                    try:
+                        chain = mir_add64(raw, expected)
+                    except ValueError as e:
+                        yield name, line, "mir_add64", None, str(e)
+                    else:
+                        yield name, line, "mir_add64", (raw, expected, triple, chain), ""
 
 
 def mir_cases(before, after, output=None):
@@ -9834,6 +9902,10 @@ def render_comment(template, base, head, totals, revision):
         "mir_add_co": (
             "carry add encodings",
             "We checked V_ADD_CO_U32 opcode availability for the selected targets. This excludes operand legality and arithmetic.",
+        ),
+        "mir_add64": (
+            "64-bit carry chains",
+            "We checked that an active lane returns the global address plus the input pair modulo 2^64. This assumes a shared resolved symbol and excludes relocation handling.",
         ),
         "mir_lo256": (
             "Lo256 allocations",

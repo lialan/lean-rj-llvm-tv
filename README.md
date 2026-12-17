@@ -364,7 +364,7 @@ as `DIR/<full SHA>/<relative test path>.<RUN line>.txt`. Paths are relative to
 trusts the provenance of these files and skips PR comment generation in this
 mode. Missing output leaves checks that depend on it `UNKNOWN`.
 
-For `mir_xcnt`, `mir_add_co`, `mir_lo256` and `mir_ordered`, `--llc-output`
+For `mir_xcnt`, `mir_add_co`, `mir_add64`, `mir_lo256` and `mir_ordered`, `--llc-output`
 needs only the head revision. It checks the target triple and compares every
 emitted instruction with the expectations after resolving virtual register
 names. Without this option the checks use FileCheck expectations alone.
@@ -464,6 +464,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
 * `mir_add_co` checks the availability of the selected `V_ADD_CO_U32` encoding
   after operand folding. The model permits e32 on GFX9 and e64 on GFX9–13.
   It excludes operand constraints, carry arithmetic and relocation handling.
+* `mir_add64` follows the low carry through `V_ADDC_U32_e64`, the two
+  `REG_SEQUENCE` halves and the returned VGPR pair. Lean proves the sum modulo
+  2^64 for an active lane, assuming the same resolved global address before
+  and after folding. Relocation handling is outside the check.
 * `mir_lo256` checks a spill-free GFX1250 copy chain with eight simultaneously
   live 32-register tuples and one result restricted to v0–v255. The tuples
   must be disjoint, avoid the result and fit within v0–v511, with at least
