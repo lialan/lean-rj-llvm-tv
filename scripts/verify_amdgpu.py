@@ -7552,6 +7552,23 @@ def mir_operations(lines):
     ]
 
 
+def check_generic_body(doc, entry, dst):
+    # Legalization may allocate fresh virtual registers. Match definitions
+    # in order and use that same mapping for every operand.
+    names = {}
+
+    def resolve(m):
+        key = m[1]
+        if m[2]:
+            require(key not in names, "duplicate emitted MIR definition")
+            names[key] = f"%{len(names)}"
+        require(key in names, "undefined emitted MIR operand")
+        return names[key] + (m[2] or "")
+
+    actual = re.sub(r"(%[0-9]+)(:_)?", resolve, "\n".join(mir_body(doc)))
+    require(actual.splitlines() == entry + dst, "llc differs from generic MIR checks")
+
+
 def mir_field(src, dst, *, diagnose=False):
     # Generic BFX has a nonempty in-bounds field, with no modulo reduction.
     ret = re.fullmatch(
@@ -9572,6 +9589,7 @@ def mir_cases(before, after, output=None):
         require(prefix or "prefix" not in run, "unsupported MIR prefixes")
         prefixes.update(prefix or ["CHECK"])
     require(not (ovfl or tracking) or len(commands) == 1, "multiple MIR runs")
+    generic_outputs = []
     if half:
         # Only the GFX8 expectation may change. Do not merge two targets.
         require(
@@ -9588,6 +9606,9 @@ def mir_cases(before, after, output=None):
             "unsupported legalizer runs",
         )
         prefixes.remove(early)
+        if output:
+            line = after.splitlines().index("# RUN: " + commands[1]) + 1
+            generic_outputs.append(emitted(line, "amdgpu8.03-mesa-mesa3d", blocks))
     require(len(prefixes) == 1, "multiple MIR check prefixes")
     prefix = prefixes.pop()
     require(
@@ -9661,6 +9682,8 @@ def mir_cases(before, after, output=None):
                     and expected[1] == "{{ $}}",
                     "changed source or incomplete legalizer checks",
                 )
+                for actual in generic_outputs:
+                    check_generic_body(actual[name], raw[:2], dst)
                 pair = mir_half(src, dst)
             elif kind == "mir_round":
                 pair = mir_round(raw, checks[1:], dst)
@@ -10408,7 +10431,9 @@ def main():
                 head_only = (
                     not before
                     or run == "# RUN: " + ORDERED_RUN
-                    or (path.endswith(".mir") and "si-mode-register " in run)
+                    or (path.endswith(".mir") and (
+                        "si-mode-register " in run or "-run-pass=legalizer " in run
+                    ))
                 )
                 revisions = (head,) if head_only else (base, head)
                 files = [

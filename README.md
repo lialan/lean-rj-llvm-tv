@@ -538,6 +538,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
 * `dataflow` compares explicit consumer inputs and store data across register
   renamings given matching completed reads. Byte conversions and packed maxima
   use shared functions. Implicit uses, readiness and memory effects are excluded.
+* `mir_half` checks the defined result bits of GFX8 half conversions.
+  With `--llc-output` it requires the head MIR from the GFX8 legalizer RUN,
+  matching each virtual register definition and use. The unchanged GFX6
+  expectations are outside the proof.
 * `mir_field` compares generic bitfield results with MIR checks. It requires
   a nonempty field within the source width. Dynamic offsets carry an explicit
   bound. For out-of-range constant inputs, Lean checks the violated

@@ -1391,6 +1391,30 @@ body: |
         )
         self.assertIsNone(extract(text.replace("G_FPTOUI", "G_FPTOSI", 1)))
         self.assertIsNone(extract(text.replace("[[C]]", "[[B]]")))
+        output = """  target triple = "amdgpu8.03-mesa-mesa3d"
+---
+name: f
+body: |
+  bb.0:
+    liveins: $vgpr0
+    %0:_(i32) = COPY $vgpr0
+    %1:_(f16) = G_TRUNC %0(i32)
+    %4:_(i16) = G_FPTOUI %1(f16)
+    %3:_(i32) = G_ANYEXT %4(i16)
+    $vgpr0 = COPY %3(i32)
+...
+"""
+
+        def emitted(body):
+            (row,) = verifier.mir_cases(before, text, lambda line: {2: [body]}[line])
+            return row[3]
+
+        self.assertEqual(emitted(output), extract(text))
+        for bad in ("%1", "%2", "%3"):
+            self.assertIsNone(emitted(output.replace("G_ANYEXT %4", "G_ANYEXT " + bad)))
+        self.assertIsNone(emitted(output.replace("%4:", "%1:")))
+        with self.assertRaisesRegex(ValueError, "target"):
+            emitted(output.replace("8.03", "6.00"))
         pair = extract(text)[-1]
         self.assertIn("high ++", pair[2])
         self.check_proofs(
