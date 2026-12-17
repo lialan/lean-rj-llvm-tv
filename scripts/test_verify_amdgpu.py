@@ -2688,6 +2688,49 @@ define amdgpu_kernel void @f(i64 %a, i64 %b) {{
         verifier.scalar_trace([buffer, ready, add], shader=True)
         verifier.scalar_trace([load, "s_mov_b32 s12, 0", ready, use, "s_endpgm"])
 
+    def test_rename_address_capture(self):
+        def compare(issue, wait, conflict=5, reverse=False, shader=False):
+            def kernel(reg):
+                return [
+                    issue,
+                    *wait,
+                    f"s_mov_b32 s{reg}, 0",
+                    f"v_mov_b32_e32 v0, s{reg}",
+                    *([] if shader else ["s_endpgm"]),
+                ]
+
+            left, right = kernel(7), kernel(conflict)
+            if reverse:
+                left, right = right, left
+            return verifier.scalar_rename(left, right, shader=shader, xcnt=True)[-1]
+
+        load = "s_load_b32 s0, s[4:5], 0x0 nv"
+        store = "global_store_b32 v0, v1, s[4:5]"
+        prefetch = "global_prefetch_b8 v0, s[4:5] scope:SCOPE_SE"
+        zero = ["s_wait_xcnt 0x0"]
+        km = ["s_wait_kmcnt 0x0"]
+        self.check_proofs(
+            [
+                compare(load, zero),
+                compare(load, km),
+                compare(store, ["s_wait_storecnt 0x0"]),
+                compare(prefetch, zero),
+                compare(prefetch, [load, *km]),
+            ],
+            [
+                compare(load, []),
+                compare(load, [], reverse=True),
+                compare(load, ["s_wait_xcnt 0x1"]),
+                compare("global_load_b32 v2, v1, s[4:5]", km),
+                compare(store, ["s_wait_loadcnt 0x0"]),
+                compare("s_buffer_load_b64 s[0:1], s[8:11], s5 offset:0x0 nv", [], 11, shader=True),
+            ],
+        )
+
+        for wait in ([], ["s_wait_xcnt 0x1"], ["s_wait_loadcnt 0x0"]):
+            with self.assertRaisesRegex(ValueError, "overwritten prefetch address"):
+                compare(prefetch, wait)
+
     def test_constant_load_rename(self):
         def kernel(first, src):
             return f"""; RUN: llc -mtriple=amdgpu12.50 < %s | FileCheck %s
@@ -2716,7 +2759,7 @@ define amdgpu_kernel void @f(ptr addrspace(4) %in) {{
             verifier.scalar_trace(["s_load_b512 s[8:15], s[4:5], 0x0 nv", "s_endpgm"])
 
         extract = "s_bfe_i64 s[8:9], s[4:5], 0x10000"
-        _, steps = verifier.scalar_trace([extract, "s_endpgm"])
+        _, steps, _ = verifier.scalar_trace([extract, "s_endpgm"])
         self.assertEqual(steps[0][0], (4,))
         with self.assertRaisesRegex(ValueError, "scalar dataflow"):
             verifier.scalar_trace([extract.replace("0x10000", "0x10020"), "s_endpgm"])

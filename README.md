@@ -475,8 +475,11 @@ The `kind` column identifies the property proved. Each check has a limited scope
   only the low word affects the result and SCC. Vector operands, opcodes
   and store layout must match. The model assumes shared instruction results.
   A load destination cannot be read or overwritten before KMCNT(0) for
-  scalar loads or LOADCNT(0) for global loads, even after XCNT(0). The check
-  excludes hardware timing and allocation legality. With `--llc-output`,
+  scalar loads or LOADCNT(0) for global loads, even after XCNT(0).
+  On XCNT-enabled GFX1250 runs, Lean checks immediate scalar writes against
+  pending load and store addresses. The extractor protects prefetch addresses
+  until XCNT(0) or a switch to scalar memory. This excludes asynchronous
+  writeback timing and allocation legality. With `--llc-output`,
   both revisions must match the target and the complete instruction sequence,
   including ALU delays. The proof does not evaluate delay timing.
 * `mir_xcnt` checks GFX1250 scalar address waits with XNACK. For a sequence

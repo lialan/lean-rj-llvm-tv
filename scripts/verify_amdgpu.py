@@ -4155,7 +4155,8 @@ def expanded_bit_stores(ops):
 def scalar_trace(ops, *, shader=False):
     # Keep vector destinations, operands and instruction order fixed. Record
     # each scalar read before installing the new words of a load or lane read.
-    shape, steps = [], []
+    shape, steps, events = [], [], []
+    prefetch = set()
     pending = set()
     pending_vector = set()
     if not shader:
@@ -4278,6 +4279,34 @@ def scalar_trace(ops, *, shader=False):
                 "invalid vector load",
             )
             pending_vector.update(dst)
+        # XCNT protects address inputs from immediate scalar definitions.
+        # Load writeback is asynchronous and is not an immediate definition.
+        if load or op == "s_buffer_load_b64":
+            # Switching to the scalar group drains vector address reads.
+            prefetch.clear()
+            events.append(f".issue .km {words[count:]}")
+        elif count:
+            events.append(f".write {words[:count]}")
+        elif op.startswith("global_load_"):
+            events.append(f".issue .load {words}")
+        elif op.startswith(("global_store_", "buffer_store_", "scratch_store_")):
+            events.append(f".issue .store {words}")
+        elif op == "global_prefetch_b8":
+            # A prefetch counts against XCNT alone. Conservatively keep
+            # its sources across partial waits and LOADCNT(0).
+            prefetch.update(words)
+        elif op == "s_wait_xcnt":
+            threshold = int(line.split()[1], 16)
+            if threshold == 0:
+                prefetch.clear()
+            events.append(f".wait {threshold}")
+        elif line == "s_wait_kmcnt 0x0":
+            events.append(".complete .km")
+        elif line in ("s_wait_loadcnt 0x0", "s_wait_loadcnt_dscnt 0x0"):
+            events.append(".complete .load")
+        elif line == "s_wait_storecnt 0x0":
+            events.append(".complete .store")
+        require(prefetch.isdisjoint(words[:count]), "overwritten prefetch address")
         if op == "s_bfe_i64":
             # bfeI64LowBit proves that neither result nor SCC uses the high word.
             words.pop()
@@ -4285,14 +4314,15 @@ def scalar_trace(ops, *, shader=False):
             # Slots above the physical register range name shared, independent results.
             defs = tuple((r, 256 + 16 * i + j) for j, r in enumerate(words[:count]))
             steps.append((tuple(words[count:]), defs))
-    return shape, tuple(steps)
+    return shape, tuple(steps), events
 
 
-def scalar_rename(a, b, *, shader=False):
-    left, src = scalar_trace(a, shader=shader)
-    right, dst = scalar_trace(b, shader=shader)
+def scalar_rename(a, b, *, shader=False, xcnt=False):
+    left, src, before = scalar_trace(a, shader=shader)
+    right, dst, after = scalar_trace(b, shader=shader)
     require(left == right and src != dst, "not a scalar rename")
-    return a, b, "scalar operand words", ("trace", src, dst)
+    proof = ("trace", src, dst)
+    return a, b, "scalar operand words", xcnt_proof(proof, before, after) if xcnt else proof
 
 
 def image_trace(ops):
@@ -7314,6 +7344,10 @@ def cases(before, after, output=None):
             )
             if a == b and not inline_select:
                 continue
+            xcnt = (
+                "-mtriple=amdgpu12.5" in runs[line][0]
+                and re.findall(r"-mattr=(\S+)", runs[line][0]) != ["-wait-xcnt"]
+            )
             try:
                 if split and output:
                     # The single base RUN can have a different line number
@@ -7611,7 +7645,7 @@ def cases(before, after, output=None):
                     )
                     contiguous_checks(old[fn], base, fn, end)
                     contiguous_checks(body, new, fn, end)
-                    result = scalar_rename(a, b, shader=True)
+                    result = scalar_rename(a, b, shader=True, xcnt=xcnt)
                 elif (
                     kind == "changed"
                     and ir[0].startswith("define amdgpu_kernel ")
@@ -7667,7 +7701,7 @@ def cases(before, after, output=None):
                     kind = "sgpr_rename"
                     contiguous_checks(old[fn], base, fn)
                     contiguous_checks(body, new, fn)
-                    result = scalar_rename(a, b)
+                    result = scalar_rename(a, b, xcnt=xcnt)
                 elif split and a and "global_store_dword" in " ".join(b):
                     kind = "mul_store"
                     result = (
@@ -7966,12 +8000,7 @@ def cases(before, after, output=None):
                         )
                         result = a, b, label, proof
                     else:
-                        result = arithmetic_dataflow(
-                            a,
-                            b,
-                            "-mtriple=amdgpu12.5" in runs[line][0]
-                            and re.findall(r"-mattr=(\S+)", runs[line][0]) != ["-wait-xcnt"],
-                        )
+                        result = arithmetic_dataflow(a, b, xcnt)
                 else:
                     kind, result = compare_slices(a, b)
                 if kind == "sgpr_rename" and output:
@@ -10805,7 +10834,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "sgpr_rename": (
             "scalar register renames",
-            "We compared scalar input words at every use in matched GFX1250 and GFX13 code assuming shared instruction results. We required KMCNT(0) before reusing scalar load destinations. This excludes vector load timing and scheduling.",
+            "We compared scalar input words at every use in matched GFX1250 and GFX13 code assuming shared instruction results. We checked load completion before destination reuse and, on XCNT-enabled GFX1250 runs, address capture before immediate scalar writes. This excludes hardware timing and scheduling.",
         ),
         "mir_xcnt": (
             "GFX1250 scalar address waits",
