@@ -762,8 +762,14 @@ The `kind` column identifies the property proved. Each check has a limited scope
 * `atomic_vote` checks the store mask for two true votes around a buffer
   atomic add. Lean checks EXEC restoration and the SCC branch for any
   subset of active lanes selected for the atomic. This includes the
-  single-vote lowering. The atomic value, stored data, memory ordering and
-  scheduling are outside the proof. With `--llc-output`, supply head assembly.
+  single-vote lowering. For the constant add of five, the extractor also
+  checks the count, rank, election and broadcast instructions through the store.
+  Modeling BCNT as population and MBCNT as separate low and high prefix counts,
+  Lean proves that rank zero selects the first active lane and that the wave
+  delta and each active lane's stored word agree with serialized lane order.
+  This assumes a shared atomic address and a broadcast of its prior word.
+  Varying addends, memory ordering, the final contents of the output buffer
+  and scheduling are outside this proof. With `--llc-output`, supply head assembly.
 * `mir_vote` checks the GFX803 vote input and result after register bank legalization.
   Lean proves that each active lane sees the OR of the active predicates
   in its aligned group of four lanes.

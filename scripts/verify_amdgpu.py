@@ -29,6 +29,7 @@ import RjArith.Core.Dpp
 import RjArith.Lane.Cndmask
 import RjArith.Int.Carry
 import RjArith.Int.Mul
+import RjArith.Int.Mad
 import RjArith.Int.Mad64
 import RjArith.Int.MinMax
 import RjArith.Float.Convert
@@ -5928,6 +5929,40 @@ private theorem voteLane {w : Nat} (h : w = 32 ∨ w = 64)
   rcases h with h | h | h | h <;> simp [h]
 """
 
+ATOMIC_LEMMAS = """
+private def serialAdd (p : Nat → Bool) (old : BitVec 32) (n : Nat) :=
+  ((List.range n).map fun i => if p i then (5 : BitVec 32) else 0).foldl (· + ·) old
+
+private theorem serialCount (p : Nat → Bool) (old : BitVec 32) (n : Nat) :
+    serialAdd p old n = old + BitVec.ofNat 32 ((List.range n).countP p) * 5 := by
+  induction n with
+  | zero => simp [serialAdd]
+  | succ n ih =>
+    unfold serialAdd at *
+    simp only [List.range_succ, List.map_append, List.foldl_append, ih]
+    cases h : p n <;> simp [h, BitVec.ofNat_add, BitVec.add_mul, BitVec.add_assoc]
+
+private theorem madRank (r old : BitVec 32) (h : r.toNat < 64) :
+    integerMadLane 24 false false 0 0 5 r old = old + r * 5 := by
+  have m : r &&& 0xffffff = r := by
+    rw [show r &&& 0xffffff = 0#8 ++ r.setWidth 24 from BitVec.and_setWidth_allOnes 8 24 r]
+    apply BitVec.eq_of_toNat_eq
+    simp [Nat.mod_eq_of_lt (show r.toNat < 2 ^ 24 by omega)]
+  change (5#64 * (r &&& 0xffffff).setWidth 64 + (old &&& BitVec.allOnes 32).setWidth 64).setWidth 32 = _
+  rw [m, BitVec.and_allOnes, BitVec.setWidth_add _ _ (by decide), BitVec.setWidth_mul _ _ (by decide)]
+  simp [BitVec.add_comm, BitVec.mul_comm]
+
+private def laneRank (p : Nat → Bool) (i : Nat) :=
+  (List.range (min i 32)).countP p + ((List.range (i - 32)).map (32 + ·)).countP p
+
+private theorem rankCount (p : Nat → Bool) (i : Nat) :
+    laneRank p i = (List.range i).countP p := by
+  unfold laneRank
+  by_cases h : i ≤ 32
+  · simp [Nat.min_eq_left h, Nat.sub_eq_zero_of_le h]
+  · rw [Nat.min_eq_right (by omega), ← List.countP_append, ← List.range_add, Nat.add_sub_of_le (by omega)]
+"""
+
 VOTE_LEMMAS = """
 -- Avoid reducing the recursive laneMask at concrete wave widths during unification.
 @[irreducible] private def vote {w : Nat} (a : BitVec w) : BitVec w :=
@@ -6010,6 +6045,32 @@ private theorem voteFlip {w : Nat} (a b : BitVec w) :
   intro i hi
   simp [hi]
   grind
+
+private def atomicMasks {w : Nat} (active pred : BitVec w) : Prop :=
+    let source := vote active &&& vote active &&& active
+    let first := (wqm active).1
+    let outer := andSaveexec active active
+    let inner := andSaveexec (activeMask outer.exec pred) outer.exec
+    let joined := (orB inner.exec inner.d).1
+    let restored := (orB joined outer.d).1
+    let second := (wqm restored).1
+    let guard := andB (andB first second).1 restored
+    source = active ∧ (orSaveexec (BitVec.allOnes w) active).d = active ∧
+      outer.exec = active ∧ joined = active ∧ restored = active ∧
+      (andB second restored).1 = active ∧ ((andB second restored).2 = 0 ↔ active = 0) ∧
+      guard.1 = active ∧ (guard.2 = 0 ↔ active = 0)
+
+private theorem atomicMasksOk {w : Nat} (h : w = 32 ∨ w = 64)
+    (active pred : BitVec w) : atomicMasks active pred := by
+  unfold atomicMasks
+  have join : (active &&& pred) ||| active = active := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp
+    grind
+  simp only [orSaveexec, andSaveexec, storeExec, activeMask_eq, orB, andB, withScc,
+    ← BitVec.and_assoc, BitVec.and_self, BitVec.or_self, join, voteResult h, voteActive h]
+  simp [scc]
 """
 
 
@@ -6314,6 +6375,13 @@ def atomic_vote_masks(ops, width, varying):
             "s_delay_alu", "s_nop", "s_waitcnt", "s_waitcnt_depctr", "s_wait_loadcnt",
         ):
             continue
+        if not varying:
+            if re.fullmatch(r"buffer_atomic_add(?:_u32)? v1, off, s\[4:7\], (?:0 glc|null th:TH_ATOMIC_RETURN)", op):
+                op = "atomic"
+            elif re.fullmatch(r"buffer_store_(?:b32|dword) v0, off, s\[0:3\], (?:0|null)", op):
+                op = "store"
+            trace.append(op)
+            continue
         if re.fullmatch(
             r"v_(?:add(?:_nc)?_u32_(?:dpp|e32)|cndmask_b32_e64|mad_u32_u24|"
             r"mbcnt_(?:lo|hi)_u32_b32(?:_e32|_e64)?|mov_b32_(?:dpp|e32)|"
@@ -6356,22 +6424,44 @@ def atomic_vote_masks(ops, width, varying):
             # Each all-lanes interval must restore the exact saved EXEC.
             widen = f"s_or_saveexec_b{width} {inner}, -1"
             expected += [widen, f"{mov} {ex}, {inner}"] * trace.count(widen)
-        if "v_cmpx_eq_u32_e32 0, v0" in trace:
-            expected += [copy, "v_cmpx_eq_u32_e32 0, v0"]
+        cmpx = "v_cmpx_eq_u32_e32 0, v0" in trace
+        if not varying:
+            # The count copy must precede election. MBCNT uses the original
+            # EXEC even when the independent scalar copies move between halves.
+            lo = "v_mbcnt_lo_u32_b32"
+            hi = "v_mbcnt_hi_u32_b32"
+            legacy = f"{lo}_e64 v0, exec_lo, 0" in trace
+            expected.append(f"{lo}{'_e64' if legacy else ''} v0, exec_lo, 0")
+            copies = [f"{mov} {count}, {ex}"] + ([copy] if cmpx else [])
+            if width == 64:
+                high = f"{hi}{'_e32' if legacy else ''} v0, exec_hi, v0"
+                copies.insert(0 if trace[len(expected):][:1] == [high] else len(copies), high)
+            expected += copies
+        if cmpx:
+            if varying:
+                expected.append(copy)
+            expected.append("v_cmpx_eq_u32_e32 0, v0")
         else:
-            cmp = f"v_cmp_eq_u32_e32 {cc}, 0,"
-            expected += [f"{cmp} v3" if f"{cmp} v3" in trace else f"{cmp} v0", f"{save} {inner}, {cc}"]
-        expected += [
-            f"s_cbranch_execz {label}_3", "atomic", f"{label}_3:", f"{restore} {inner}",
-            f"{label}_4:", f"{restore} {outer}",
-        ]
+            rank = "v3" if varying and f"v_cmp_eq_u32_e32 {cc}, 0, v3" in trace else "v0"
+            expected += [f"v_cmp_eq_u32_e32 {cc}, 0, {rank}", f"{save} {inner}, {cc}"]
+        expected.append(f"s_cbranch_execz {label}_3")
+        if not varying:
+            word = "s14" if width == 64 else "s11"
+            expected += [
+                f"s_bcnt1_i32_b{width} {word}, {count}", f"s_mul_i32 {word}, {word}, 5",
+                f"v_mov_b32_e32 v1, {word}",
+            ]
+        expected += ["atomic", f"{label}_3:", f"{restore} {inner}"]
+        if not varying:
+            expected += ["v_readfirstlane_b32 s4, v1", "v_mad_u32_u24 v0, 5, v0, s4"]
+        expected += [f"{label}_4:", f"{restore} {outer}"]
     expected.append(final_vote)
     if not single:
         expected.append(f"{combine} {first}, {result}")
     end = label + ("_2" if single else "_6")
     expected += [f"{combine} {result}, {ex}", f"s_cbranch_scc0 {end}", "store", end + ":", "s_endpgm"]
     require(trace == expected, "unmatched atomic vote masks or branches")
-    return "wqm_atomic", width
+    return ("wqm_atomic" if varying else "wqm_constant"), width
 
 
 def atomic_vote_cases(before, after, output):
@@ -6423,7 +6513,8 @@ def atomic_vote_cases(before, after, output):
             except ValueError as e:
                 yield fn, line, "atomic_vote", None, str(e)
             else:
-                yield fn, line, "atomic_vote", (ir, ops, "store mask", pair), ""
+                scope = "store mask" if varying else "store mask, atomic delta and old words"
+                yield fn, line, "atomic_vote", (ir, ops, scope, pair), ""
 
 
 def vote_cases(before, after, output):
@@ -7022,31 +7113,30 @@ theorem {name} (active : BitVec 64) (x : BitVec 32) (i : Nat) (hi : i < 64) :
   exact ⟨low, broadcast, by simp only [broadcast, voteLane (by decide) _ i hi]⟩
 #print axioms {name}
 """
-    if pair[0] == "wqm_atomic":
+    if pair[0] in ("wqm_atomic", "wqm_constant"):
         width = pair[1]
-        return f"""
+        if pair[0] == "wqm_atomic":
+            return f"""
 theorem {name} (active pred : BitVec {width}) :
-    let source := vote active &&& vote active &&& active
-    let first := (wqm active).1
-    let outer := andSaveexec active active
-    let inner := andSaveexec (activeMask outer.exec pred) outer.exec
-    let joined := (orB inner.exec inner.d).1
-    let restored := (orB joined outer.d).1
-    let second := (wqm restored).1
-    let guard := andB (andB first second).1 restored
-    source = active ∧ (orSaveexec (BitVec.allOnes {width}) active).d = active ∧
-      outer.exec = active ∧ joined = active ∧ restored = active ∧
-      (andB second restored).1 = active ∧ ((andB second restored).2 = 0 ↔ active = 0) ∧
-      guard.1 = active ∧ (guard.2 = 0 ↔ active = 0) := by
-  have h : {width} = 32 ∨ {width} = 64 := by decide
-  have join : (active &&& pred) ||| active = active := by
-    apply BitVec.eq_of_getLsbD_eq
-    intro i hi
-    simp
-    grind
-  simp only [orSaveexec, andSaveexec, storeExec, activeMask_eq, orB, andB, withScc,
-    ← BitVec.and_assoc, BitVec.and_self, BitVec.or_self, join, voteResult h, voteActive h]
-  simp [scc]
+    atomicMasks active pred := atomicMasksOk (by decide) active pred
+#print axioms {name}
+"""
+        return f"""
+theorem {name} (active pred : BitVec {width}) (old : BitVec 32) (i : Fin {width}) :
+    let p := active.getLsbD
+    let rank := BitVec.ofNat 32 (laneRank p i)
+    let total := BitVec.ofNat 32 ((List.range {width}).countP p)
+    atomicMasks active pred ∧ (rank = 0 ↔ ∀ j < i.val, p j = false) ∧
+      old + mulI32 total 5 = serialAdd p old {width} ∧
+      integerMadLane 24 false false 0 0 5 rank old = serialAdd p old i := by
+  refine ⟨atomicMasksOk (by decide) active pred, ?_⟩
+  have b := List.countP_le_length (p := active.getLsbD) (l := List.range i.val)
+  rw [List.length_range] at b
+  have small : (List.range i.val).countP active.getLsbD < 64 := by omega
+  have exactRank : (BitVec.ofNat 32 ((List.range i.val).countP active.getLsbD)).toNat =
+      (List.range i.val).countP active.getLsbD := Nat.mod_eq_of_lt (by omega)
+  simp only [rankCount, serialCount, mulI32, madRank _ _ (exactRank ▸ small)]
+  simp [← BitVec.toNat_inj, exactRank, List.countP_eq_zero]
 #print axioms {name}
 """
     if pair[0] == "wqm_phi_kill":
@@ -8174,10 +8264,12 @@ def verify(out, proofs):
     kinds = {pair[0] for pair in goals.values()}
     mir_votes = kinds & {"vote_sgpr", "vote_vcc"}
     asm_votes = kinds & {
-        "wqm_vote", "wqm_branch", "wqm_both", "wqm_kill", "wqm_phi_kill", "wqm_atomic",
+        "wqm_vote", "wqm_branch", "wqm_both", "wqm_kill", "wqm_phi_kill", "wqm_atomic", "wqm_constant",
     }
     if mir_votes or asm_votes:
         prelude += VOTE_LANES
+    if "wqm_constant" in kinds:
+        prelude += ATOMIC_LEMMAS
     if asm_votes:
         prelude += VOTE_LEMMAS
     if any(pair[-1] in ("bit_select", "scalar_bit_select") for pair in goals.values()):
@@ -14221,7 +14313,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "atomic_vote": (
             "atomic shader store masks",
-            "We checked EXEC restoration and the store guard for two true votes, assuming any active subset for the atomic. This excludes arithmetic, memory order and timing.",
+            "We checked EXEC restoration and the store guard for two true votes. For constant adds we checked election, the delta and old words under serialized lane order and population-count semantics. This excludes memory order and timing.",
         ),
         "mir_vote": (
             "legalized quad votes",

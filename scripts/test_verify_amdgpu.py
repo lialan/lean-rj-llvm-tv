@@ -818,6 +818,48 @@ s_endpgm"""
         pair = verifier.atomic_vote_masks(ops.splitlines(), 32, True)
         self.check_proofs([pair, row(text, asm)[-1]], [])
 
+    def test_constant_atomic_vote(self):
+        ops = """s_mov_b64 s[12:13], exec
+s_wqm_b64 s[8:9], exec
+s_and_saveexec_b64 s[10:11], s[12:13]
+s_cbranch_execz .LBB0_4
+v_mbcnt_lo_u32_b32 v0, exec_lo, 0
+s_mov_b64 s[14:15], exec
+s_mov_b64 s[12:13], exec
+v_mbcnt_hi_u32_b32 v0, exec_hi, v0
+v_cmpx_eq_u32_e32 0, v0
+s_cbranch_execz .LBB0_3
+s_bcnt1_i32_b64 s14, s[14:15]
+s_mul_i32 s14, s14, 5
+v_mov_b32_e32 v1, s14
+buffer_atomic_add_u32 v1, off, s[4:7], null th:TH_ATOMIC_RETURN
+.LBB0_3:
+s_or_b64 exec, exec, s[12:13]
+s_wait_loadcnt 0x0
+v_readfirstlane_b32 s4, v1
+v_mad_u32_u24 v0, 5, v0, s4
+.LBB0_4:
+s_or_b64 exec, exec, s[10:11]
+s_wqm_b64 s[4:5], exec
+s_and_b64 s[4:5], s[8:9], s[4:5]
+s_and_b64 s[4:5], s[4:5], exec
+s_cbranch_scc0 .LBB0_6
+buffer_store_b32 v0, off, s[0:3], null
+.LBB0_6:
+s_endpgm"""
+        for old, new in [
+            ("exec_hi, v0", "exec_lo, v0"),
+            ("s14, s[14:15]", "s14, exec"),
+            ("s14, s14, 5", "s14, s14, 6"),
+            ("s4, v1", "s4, v0"),
+            ("5, v0, s4", "5, v1, s4"),
+            ("store_b32 v0", "store_b32 v1"),
+        ]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                verifier.atomic_vote_masks(ops.replace(old, new).splitlines(), 64, False)
+        pair = verifier.atomic_vote_masks(ops.splitlines(), 64, False)
+        self.check_proofs([pair, ("wqm_constant", 32)], [])
+
     def test_vote_phi_kill(self):
         ir = """define amdgpu_ps float @f(float %a, i32 %b, float %c) {
 entry:
