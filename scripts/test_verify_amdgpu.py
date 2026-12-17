@@ -2266,6 +2266,32 @@ body: |
                 with self.assertRaisesRegex(ValueError, "assembly disagrees"):
                     match(pair)
 
+    def test_indexed_image_width(self):
+        def check(op, mask, end, flags=""):
+            wait = "load" if op == "load" else "sample"
+            sampler = ", s[0:3]" if op.startswith(("gather4", "sample")) else ""
+            dim = "2D_MSAA" if op == "msaa_load" else "2D"
+            verifier.image_trace([
+                f"image_{op} v[0:{end}], [v4, v5], rsrcidx(v6){sampler} "
+                f"dmask:0x{mask:x} dim:SQ_RSRC_IMG_{dim}{flags}",
+                f"s_wait_{wait}cnt 0x0",
+            ])
+
+        for op, mask, end, flags in (
+            ("sample", 0xa, 1, ""),
+            ("load", 0x7, 3, " tfe"),
+            ("gather4", 0x4, 3, ""),
+            ("msaa_load", 0x1, 2, " unorm tfe d16"),
+        ):
+            check(op, mask, end, flags)
+            with self.assertRaises(ValueError):
+                check(op, mask, 2 if end != 2 else 3, flags)
+        for op in ("gather4", "msaa_load"):
+            with self.assertRaises(ValueError):
+                check(op, 3, 3)
+        with self.assertRaises(ValueError):
+            check("load_unknown", 3, 1)
+
     def test_image_rename(self):
         wqm = ["s_mov_b32 s4, exec_lo", "s_wqm_b32 exec_lo, exec_lo"]
         restore = "s_and_b32 exec_lo, exec_lo, s4"

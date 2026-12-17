@@ -4473,9 +4473,10 @@ def image_trace(ops):
     i = images[0]
     before, after = ops[:i], ops[i + 1 :]
     img = re.fullmatch(
-        r"(image_(?:gather4|sample|get_lod|msaa_load|load)\w*) (v\[\d+:\d+\]), "
+        r"(image_(?:(?:gather4|sample)(?:_c)?(?:_b)?(?:_cl)?|sample_c_d_o|get_lod|msaa_load|load)) "
+        r"(v\[\d+:\d+\]), "
         r"(v\d+|\[v[\d,: v\[\]]+\]), (s\[0:7\], )?rsrcidx\((s0|v\d+)\)"
-        r"((?:, s\[0:3\])? dmask:0x[1-9a-f] dim:SQ_RSRC_IMG_\w+(?: unorm)?"
+        r"((?:, s\[0:3\])? dmask:0x([1-9a-f]) dim:SQ_RSRC_IMG_\w+(?: unorm)?"
         r"(?: tfe)?(?: [ad]16)?(?: th:TH_LOAD_\w+)?)",
         ops[i],
     )
@@ -4528,7 +4529,15 @@ def image_trace(ops):
 
     moves(before, pack=True)
     dst = tuple(map(reg, register_words(img[2])))
-    require(2 <= len(dst) <= 4, "unsupported image result width")
+    # LLVM validateMIMGDataSize treats MSAA loads as Gather4. Both select
+    # one component and return four values. TFE adds a word after packing.
+    components = int(img[7], 16).bit_count()
+    if img[1].startswith("image_gather4") or img[1] == "image_msaa_load":
+        require(components == 1, "invalid gather or MSAA mask")
+        components = 4
+    width = (components + 1) // 2 if " d16" in img[6] else components
+    width += int(" tfe" in img[6])
+    require(2 <= width <= 4 and len(dst) == width, "unsupported image result width")
     coords = img[3][1:-1].split(", ") if img[3].startswith("[") else [img[3]]
     groups = [register_words(token) for token in coords]
     inputs = tuple(reg(r) for group in groups for r in group)

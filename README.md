@@ -479,7 +479,9 @@ The `kind` column identifies the property proved. Each check has a limited scope
 * `image_rename` compares single-block GFX13 indexed image sequences for
   an initially active lane. It checks the WQM save and restore when present,
   reads dual moves in parallel, compares coordinate and index inputs, and
-  includes old destination words for TFE. It checks the leading output VGPRs
+  includes old destination words for TFE. It derives the tuple width from
+  the component mask, counting four values for gather and MSAA, packing
+  D16 pairs before adding the TFE word. It checks the leading output VGPRs
   for the image tuple, excluding a separately stored status word whose store
   operands are checked instead. It assumes shared image and packing results
   for equal inputs and excludes helper lanes, memory timing and the ABI.
