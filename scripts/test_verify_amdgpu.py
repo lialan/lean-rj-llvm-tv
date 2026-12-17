@@ -743,6 +743,8 @@ end:
         self.assertIsNone(row(text.replace("s_and_not1_saveexec", "s_and_saveexec")))
         self.assertIsNone(row(text.replace("4.0, 0x40400000", "4.0, 2.0")))
         self.assertIsNone(row(text.replace("%f2, %else", "%f1, %else")))
+        self.assertIsNone(row(text.replace("v0, 2.0, 1.0", "v0, 1.0, 2.0")))
+        self.assertIsNone(row(text.replace("v_mul_f32_e32 v0, v0,", "v_mul_f32_e32 v0, v1,")))
         self.check_proofs([row(text)[-1]], [])
 
     def test_atomic_vote(self):

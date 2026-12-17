@@ -6507,6 +6507,7 @@ def vote_cases(before, after, output):
                 label = {
                     "wqm_vote": "active return words",
                     "wqm_branch": "merged vote words",
+                    "wqm_both": "merged vote words",
                 }.get(pair[0], "active vote masks")
                 result = ir, checked, label, pair
                 yield fn, line, "wqm_vote", result, ""
@@ -7124,9 +7125,20 @@ theorem {name} (active cond pred : BitVec {width}) :
     let yes := andNot1Saveexec (xorB no.exec no.d).1 no.exec
     let left := active &&& ~~~cond
     let right := active &&& cond
+    let noVote := (wqm (andB cc no.exec).1).1
+    let yesVote := (wqm (andB cc yes.exec).1).1
     no.exec = left ∧ yes.exec = right ∧ (orB yes.exec yes.d).1 = active ∧
-      (wqm (andB cc no.exec).1).1 &&& no.exec = vote (pred &&& left) &&& left ∧
-      (wqm (andB cc yes.exec).1).1 &&& yes.exec = vote (pred &&& right) &&& right := by
+      noVote &&& no.exec = vote (pred &&& left) &&& left ∧
+      yesVote &&& yes.exec = vote (pred &&& right) &&& right ∧
+      ∀ (i : Fin {width}) (old : BitVec 32), active.getLsbD i = true →
+        let first := RjArith.Lane.cndmaskWord false 0 (noVote.getLsbD i) old 0x40800000 0x40400000
+        let saved := if no.exec.getLsbD i then first else old
+        let second := RjArith.Lane.cndmaskWord false 0 (yesVote.getLsbD i) saved 0x40000000 0x3f800000
+        (if yes.exec.getLsbD i then second else saved) =
+          if cond.getLsbD i then
+            (if (vote (pred &&& right)).getLsbD i then 0x3f800000 else 0x40000000)
+          else
+            (if (vote (pred &&& left)).getLsbD i then 0x40400000 else 0x40800000) := by
   have h : {width} = 32 ∨ {width} = 64 := by decide
   have no : active &&& (~~~cond &&& active) = active &&& ~~~cond := by
     apply BitVec.eq_of_getLsbD_eq
@@ -7146,11 +7158,15 @@ theorem {name} (active cond pred : BitVec {width}) :
     simp
     grind
   simp only [andSaveexec, andNot1Saveexec, storeExec, xorB, andB, orB, withScc,
-    voteResult h, no, yes, mask, true_and, and_true]
-  apply BitVec.eq_of_getLsbD_eq
-  intro i hi
-  simp [hi]
-  grind
+    voteResult h, no, yes, mask, true_and, voteWord]
+  constructor
+  · apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [hi]
+    grind
+  · intro i old ha
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_not, i.isLt, ha]
+    cases hc : cond.getLsbD i <;> simp [hc]
 #print axioms {name}
 """
     if pair[0] == "wqm_branch":
@@ -14201,7 +14217,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "wqm_vote": (
             "active quad votes",
-            "We checked the OR of active predicates in each group of four lanes against the head IR given the same comparison predicates. This includes straight-line return words, single-arm phi words, conditional EXEC restoration, kill masks and lane selection for the post-kill swap where present. It excludes memory behavior, exports, scheduling and floating-point arithmetic.",
+            "We checked the OR of active predicates in each group of four lanes against the head IR given the same comparison predicates. This includes straight-line return words, conditional phi words, conditional EXEC restoration, kill masks and lane selection for the post-kill swap where present. It excludes memory behavior, exports, scheduling and floating-point arithmetic.",
         ),
         "ballot": (
             "ballot masks",
