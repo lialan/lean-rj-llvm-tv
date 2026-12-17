@@ -936,6 +936,50 @@ ret <2 x i8> %r
             [trace([real, off, ret]), trace([on, real, ret])],
         )
 
+    def test_software_fp8_call(self):
+        ir = """define void @f(float %x) {
+%r = call i8 @llvm.convert.to.arbitrary.fp.i8.f32(float %x, metadata !"Float8E4M3FN", metadata !"round.tonearest", i1 true)
+%ext = zext i8 %r to i32
+call void @use(i32 %ext)
+ret void
+}""".splitlines()
+        asm = """s_wait_loadcnt_dscnt 0x0
+s_wait_kmcnt 0x0
+s_mov_b32 s0, s33
+s_mov_b32 s33, s32
+s_or_saveexec_b32 s1, -1
+scratch_store_b32 off, v40, s33 nv
+s_wait_xcnt 0x0
+s_mov_b32 exec_lo, s1
+v_writelane_b32 v40, s0, 2
+v_writelane_b32 v40, s30, 0
+s_add_co_i32 s32, s32, 16
+v_writelane_b32 v40, s31, 1
+v_lshrrev_b32_e32 v4, 24, v0
+v_and_b32_e32 v4, 0x80, v4
+v_or_b32_e32 v7, 0x7e, v4
+s_get_pc_i64 s[0:1]
+s_add_nc_u64 s[0:1], s[0:1], use@gotpcrel+4
+s_load_b64 s[0:1], s[0:1], 0x0 nv
+v_cmp_class_f32_e64 vcc_lo, v0, 0x204
+v_cndmask_b32_e32 v1, v1, v7, vcc_lo
+v_cmp_o_f32_e32 vcc_lo, v0, v0
+v_cndmask_b32_e32 v0, 0x7f, v1, vcc_lo
+v_and_b32_e32 v0, 0xff, v0
+s_wait_kmcnt 0x0
+s_swap_pc_i64 s[30:31], s[0:1]
+s_set_pc_i64 s[30:31]"""
+        self.check_proofs([verifier.fp8_call(ir, asm.splitlines())[-1]], [])
+        for old, new in [
+            ("use@", "other@"),
+            ("0xff", "0xffff"),
+            ("s_wait_kmcnt 0x0\ns_swap", "s_swap"),
+            ("v1, v7", "v1, v4"),
+            ("v_cmp_class", "s_mov_b32 s0, 0\nv_cmp_class"),
+        ]:
+            with self.assertRaises(ValueError):
+                verifier.fp8_call(ir, asm.replace(old, new).splitlines())
+
     def test_call_mode(self):
         ir = """define void @f(float %x) {
 %r = call i8 @llvm.convert.to.arbitrary.fp.i8.f32(float %x, metadata !"Float8E4M3FN", metadata !"round.tonearest", i1 true)

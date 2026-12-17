@@ -1369,6 +1369,53 @@ def bf8_constant(ir, b):
     return ir, b, f"low {width} bits", ("bf8_constant", width, sat, actual, expected)
 
 
+def fp8_call(ir, b):
+    # Follow the zero-extended byte up to the call. Check the GOT load and
+    # its wait separately from arithmetic on the original v0.
+    m = re.fullmatch(
+        r'define void @\w+\(float (%\w+)\) \{ (%\w+) = call i8 @llvm\.convert\.to\.arbitrary\.fp\.i8\.f32\('
+        r'float \1, metadata !"Float8E4M3FN", metadata !"round\.tonearest", i1 true\) '
+        r'(%\w+) = zext i8 \2 to i32 call void @(\w+)\(i32 \3\) ret void \}',
+        " ".join(ir),
+    )
+    require(m, "unsupported FP8 call argument")
+    call = "s_swap_pc_i64 s[30:31], s[0:1]"
+    require(b.count(call) == 1, "missing or ambiguous FP8 call")
+    ops = b[:b.index(call)]
+    require(
+        ops[:12] == [
+            "s_wait_loadcnt_dscnt 0x0",
+            "s_wait_kmcnt 0x0",
+            "s_mov_b32 s0, s33",
+            "s_mov_b32 s33, s32",
+            "s_or_saveexec_b32 s1, -1",
+            "scratch_store_b32 off, v40, s33 nv",
+            "s_wait_xcnt 0x0",
+            "s_mov_b32 exec_lo, s1",
+            "v_writelane_b32 v40, s0, 2",
+            "v_writelane_b32 v40, s30, 0",
+            "s_add_co_i32 s32, s32, 16",
+            "v_writelane_b32 v40, s31, 1",
+        ]
+        and ops[-2:] == ["v_and_b32_e32 v0, 0xff, v0", "s_wait_kmcnt 0x0"],
+        "unexpected FP8 call setup or extension",
+    )
+    pc = "s_get_pc_i64 s[0:1]"
+    require(pc in ops, "missing FP8 call address")
+    i = ops.index(pc)
+    require(
+        ops[i:i + 3] == [
+            pc,
+            f"s_add_nc_u64 s[0:1], s[0:1], {m[4]}@gotpcrel+4",
+            "s_load_b64 s[0:1], s[0:1], 0x0 nv",
+        ]
+        and all(op.startswith("v_") and not re.search(r"\bs[01]\b", op) for op in ops[i + 3:-2]),
+        "unsupported FP8 callee",
+    )
+    code, nan = fp8_selection(ops[12:i] + ops[i + 3:-2], ["v0"], False)
+    return ir, b, "FP8 +/-Inf call argument", ("infinity", 32, "fp8", code, nan, 0x7E)
+
+
 def fp8_infinity(ir, b):
     # Trace only the two infinity paths. An opaque result kills the old
     # destination. It can feed the unselected arm of the class test.
@@ -1379,8 +1426,15 @@ def fp8_infinity(ir, b):
     require(n == 1 or n == (2 if half else 4), "unsupported infinity lanes")
     width = 16 if half else 32
     inputs = ["v0.l", "v0.h"][:n] if half else [f"v{i}" for i in range(n)]
+    code, nan = fp8_selection(clean_return(b), inputs, half)
+    limit = 0x7B if fmt == "bf8" else 0x7E
+    return ir, b, f"{fmt} +/-Inf only", ("infinity", width, fmt, code, nan, limit)
+
+
+def fp8_selection(ops, inputs, half):
+    n = len(inputs)
+    width = 16 if half else 32
     regs = {reg: ("input", i) for i, reg in enumerate(inputs)}
-    ops = clean_return(b)
     if n == 2:
         require(
             ops[-2:]
@@ -1557,9 +1611,7 @@ def fp8_infinity(ir, b):
             and regs["v3"] == ("last", ("upper", upper)),
             "unresolved four-lane infinity selections",
         )
-    code, nan = lo[2:]
-    limit = 0x7B if fmt == "bf8" else 0x7E
-    return ir, b, f"{fmt} +/-Inf only", ("infinity", width, fmt, code, nan, limit)
+    return lo[2:]
 
 
 def saturated_pack(ir, b):
@@ -7161,11 +7213,13 @@ def cases(before, after, output=None):
                 elif (
                     "@llvm.convert.to.arbitrary.fp." in body
                     and "Float8" in body
-                    and len(ir) == 4
                     and (
-                        runs[line][0].strip() == "; RUN: llc -mtriple=amdgpu12.50 < %s"
+                        (
+                            runs[line][0].strip() == "; RUN: llc -mtriple=amdgpu12.50 < %s"
+                            and (len(ir) == 4 or ir[0].startswith("define void "))
+                        )
                         or (
-                            ir[0].endswith(" strictfp {")
+                            len(ir) == 4 and ir[0].endswith(" strictfp {")
                             and runs[line][0].strip() == "; RUN: llc -mtriple=amdgpu13.10 < %s"
                         )
                     )
@@ -7185,7 +7239,10 @@ def cases(before, after, output=None):
                         # The bare triples emit no .amdgcn_target.
                         ops = function_output(output(line)[-1], fn, None)
                         b = [x for x in ops if not x.startswith("s_delay_alu ")]
-                    result = fp8_infinity(ir, b)
+                    if ir[0].startswith("define void "):
+                        result = fp8_call(ir, b)
+                    else:
+                        result = fp8_infinity(ir, b)
                 elif "@llvm.convert.to.arbitrary.fp." in body and "Float8" in body:
                     kind = "fp8"
                     require(
