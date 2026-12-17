@@ -536,6 +536,8 @@ The `kind` column identifies the property proved. Each check has a limited scope
   ordered LDS read addresses computed from a shared input `v0`. It excludes
   read values, timing and memory validity.
 * `bfe_width` checks a width-32 witness against both GFX6 FileCheck sequences.
+  With `--llc-output`, both revisions must match the full kernel instructions
+  and declare GFX600 in both AMD PAL target directives.
   A `MISMATCH` requires both store words to agree and differ from the intrinsic
   under InstCombine's masked-width rule. Kernel argument layout and completed
   loads are assumed. This witness does not establish a new regression.

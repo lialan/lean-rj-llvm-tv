@@ -6635,10 +6635,13 @@ def kernel_cases(before, after):
 
 
 def function_output(text, fn, target):
-    directive = "amdgcn_target" if "-amdhsa-" in target else "amd_amdgpu_isa"
+    directives = ["amdgcn_target"] if "-amdhsa-" in target else ["amd_amdgpu_isa"]
+    if "-amdpal-" in target:
+        directives = ["amdgcn_target", "amd_amdgpu_isa"]
     targets = re.findall(r"^[ \t]*\.(amdgcn_target|amd_amdgpu_isa)\b(.*)$", text, re.M)
     require(
-        [(key, value.strip()) for key, value in targets] == [(directive, f'"{target}"')],
+        [(key, value.strip()) for key, value in targets]
+        == [(key, f'"{target}"') for key in directives],
         "wrong kernel target",
     )
     blocks = re.findall(
@@ -7779,6 +7782,12 @@ def cases(before, after, output=None):
                     )
                     a = contiguous_checks(old[fn], base, fn)
                     b = contiguous_checks(body, new, fn)
+                    if output:
+                        target = "amdgpu6.00-amd-amdpal-unknown-gfx600"
+                        require(
+                            [kernel_output(t, fn, target) for t in output(line)] == [a, b],
+                            "BFE output disagrees with checks",
+                        )
                     result = bfe_width_witness(ir, a, b)
                 elif kind != "changed":
                     result = added(body, b)

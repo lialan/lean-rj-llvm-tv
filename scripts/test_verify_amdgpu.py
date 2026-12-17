@@ -427,6 +427,21 @@ define amdgpu_kernel void @f(ptr addrspace(1) %out, i32 %x, i32 %w) {{
             old, new = kernel(sign, 59), kernel(sign, 27)
             (row,) = verifier.cases(old, new)
             self.assertEqual(row[2], "bfe_width")
+            target = '"amdgpu6.00-amd-amdpal-unknown-gfx600"'
+            asm = [
+                f".amdgcn_target {target}\nf:\n"
+                + "\n".join(ops)
+                + f"\n.Lfunc_end0:\n.amd_amdgpu_isa {target}\n"
+                for ops in row[3][:2]
+            ]
+            self.assertEqual(next(verifier.cases(old, new, lambda _: asm)), row)
+            for outputs in (
+                asm[::-1],
+                [asm[0].replace("gfx600", "gfx601", 1), asm[1]],
+                [asm[0], asm[1].split(".amd_amdgpu_isa")[0]],
+                [asm[0], asm[1].replace("store_dword v0", "store_dword v1")],
+            ):
+                self.assertIsNone(next(verifier.cases(old, new, lambda _: outputs))[3])
             proofs[row[3][-1]] = f"case{i}"
             for bad in (
                 new.replace("s3, 27", "s3, 26"),
