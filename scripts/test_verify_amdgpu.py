@@ -857,6 +857,35 @@ define amdgpu_kernel void @f(<32 x i8> %a) {
         wrong = [new[0], new[1].replace("v2", "v3")]
         self.check_proofs([good], [verifier.compare_slices(old + tail, wrong + tail)[1][-1]])
 
+    def test_reduction_output(self):
+        def source(ops):
+            return """; RUN: llc -global-isel=1 -mtriple=amdgpu12.00 -mattr=-real-true16 < %s | FileCheck %s
+define i16 @f(<8 x i16> %v) {
+; CHECK-LABEL: f:
+; CHECK-NEXT: v_or_b32_e32 v1, v1, v3
+; CHECK-NEXT: """ + ops + """
+; CHECK-NEXT: v_alignbit_b32 v1, s0, v0, 16
+; CHECK-NEXT: s_delay_alu instid0(VALU_DEP_1)
+; CHECK-NEXT: v_or_b32_e32 v0, v0, v1
+; CHECK-NEXT: s_setpc_b64 s[30:31]
+  %r = call i16 @llvm.vector.reduce.or.v8i16(<8 x i16> %v)
+  ret i16 %r
+}"""
+
+        before = source("v_or_b32_e32 v0, v0, v2\n; CHECK-NEXT: v_or_b32_e32 v0, v0, v1")
+        after = source("v_or3_b32 v0, v0, v2, v1")
+        target = "amdgpu12.00-unknown-unknown-unknown-gfx1200"
+        left, right = (checked_assembly(s, target) for s in (before, after))
+        row, = verifier.cases(before, after, lambda _: (left, right))
+        self.assertIsNotNone(row[3], row[4])
+        for pair in (
+            (left.replace("v3", "v2"), right),
+            (left, right.replace("DEP_1", "DEP_2")),
+            (left, right.replace("s[30:31]", "s[28:29]")),
+        ):
+            row, = verifier.cases(before, after, lambda _: pair)
+            self.assertIsNone(row[3])
+
     def test_shader_output(self):
         ir = """; RUN: llc -global-isel=1 -mtriple=amdgpu9.50 < %s | FileCheck %s
 define amdgpu_ps float @f(i32 %a, i32 %b) {

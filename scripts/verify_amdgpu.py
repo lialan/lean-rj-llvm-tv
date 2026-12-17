@@ -7410,10 +7410,12 @@ PAIRED_ASSEMBLY = {
 ASSEMBLY_TARGETS = {
     "amdgpu9.00": "amdgpu9.00-unknown-unknown-unknown-gfx900",
     "amdgpu9.06": "amdgpu9.06-unknown-unknown-unknown-gfx906",
+    "amdgpu9.42": "amdgpu9.42-unknown-unknown-unknown-gfx942",
     "amdgpu9.50": "amdgpu9.50-unknown-unknown-unknown-gfx950",
     "amdgpu9.50--": "amdgpu9.50-unknown-unknown-unknown-gfx950",
     "amdgpu10.10": "amdgpu10.10-unknown-unknown-unknown-gfx1010",
     "amdgpu11.00": "amdgpu11.00-unknown-unknown-unknown-gfx1100",
+    "amdgpu12.00": "amdgpu12.00-unknown-unknown-unknown-gfx1200",
     "amdgpu12.5": "amdgpu12.5-unknown-unknown-unknown-gfx12-5-generic",
     "amdgpu12.50": "amdgpu12.50-unknown-unknown-unknown-gfx1250",
     "amdgpu12.50--": "amdgpu12.50-unknown-unknown-unknown-gfx1250",
@@ -8314,13 +8316,14 @@ def cases(before, after, output=None):
                 half_bitop = ir[0].startswith("define half ") and any(
                     op.startswith("v_bitop3_") for op in a + b
                 )
-                shader_run = (ir[0].startswith("define amdgpu_ps ") or half_bitop) and re.fullmatch(
+                selector_run = re.fullmatch(
                     r"; RUN: llc (?:-global-isel(?:=[01])?|-O0) "
                     r"-mtriple=(amdgpu\d+\.\d+(?:--)?)"
                     r"(?: -mattr=[+-]real-true16| -amdgpu-enable-delay-alu=0)? < %s",
                     runs[line][0].strip(),
                 )
-                paired_shader = shader_run and kind == "changed"
+                shader_run = (ir[0].startswith("define amdgpu_ps ") or half_bitop) and selector_run
+                paired_selector = shader_run and kind == "changed"
                 if output and shader_run and kind == "added":
                     require(shader_run[1] in ASSEMBLY_TARGETS, "unsupported assembly target")
                     target = ASSEMBLY_TARGETS[shader_run[1]]
@@ -9012,7 +9015,8 @@ def cases(before, after, output=None):
                         result = arithmetic_dataflow(a, b, xcnt)
                 else:
                     kind, result = compare_slices(a, b)
-                if output and (kind in PAIRED_ASSEMBLY or paired_shader):
+                    paired_selector = selector_run
+                if output and (kind in PAIRED_ASSEMBLY or paired_selector):
                     base_line = base_lines[line]
                     pair = output(line) if line == base_line else output(line, base_line=base_line)
                     match_assembly(pair, runs[line][0], fn, old[fn], base, body, new)

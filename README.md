@@ -640,10 +640,11 @@ The `kind` column identifies the property proved. Each check has a limited scope
   before use and compares both words written by the global store. It assumes
   the same output pointer and stable transpose results for matching addresses
   across the wave. It does not model the transpose itself or interference.
-* For pixel shaders and half-returning BITOP3 tests on GFX900, GFX906,
-  GFX950, GFX1010, GFX1100 and GFX1250,
-  `--llc-output` checks the target and full instruction sequence including
-  delays. Supported runs use `-global-isel`, `-global-isel=0`, `-global-isel=1`
+* With `--llc-output`, pixel shaders, half-returning BITOP3 tests and
+  changed arithmetic slices such as packed i16 OR/XOR reductions require
+  the full instruction sequence including delays. Supported targets include
+  GFX900, GFX906, GFX942, GFX950, GFX1010, GFX1100, GFX1200 and GFX1250.
+  Supported runs use `-global-isel`, `-global-isel=0`, `-global-isel=1`
   or `-O0`, including bare triples ending in `--`, real-true16 toggles and
   `-amdgpu-enable-delay-alu=0`.
   Added functions use the head output. Changed functions require both
