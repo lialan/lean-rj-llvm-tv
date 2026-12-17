@@ -3275,6 +3275,15 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
             op.startswith("buffer_atomic_") and op.endswith("_f64")
         ):
             addresses.update(regs)
+        if line == "s_load_b64 s[2:3], s[0:1], 0x24 nv":
+            # The unknown OS ABI uses a different kernarg pair. Keep this
+            # load in order and observe the actual address at issue.
+            shape.append(form)
+            step(groups[1], groups[0], fresh(len(shape), 2))
+            pending.update(groups[0])
+            if kernarg_xcnt:
+                kernarg_addresses.update(groups[1])
+            continue
         if (
             m := re.fullmatch(
                 r"s_load_b(32|64|96|128|256|512) s<(\d+)>, s<2>, (0x[\da-f]+) nv", form
@@ -6198,6 +6207,17 @@ def cases(before, after, output=None):
     if not before and "-passes=amdgpu-atomic-optimizer " in after:
         yield from atomic_cases(after)
         return
+    # Compare the assembly checks downstream of an unchanged Attributor run.
+    # Keep line numbers intact for the llc configurations.
+    setup = "; RUN: opt -mtriple=amdgpu-amd-amdhsa -passes=amdgpu-attributor %s -o %t.bc\n"
+    cluster = before.startswith(setup) and after.startswith(setup)
+    if cluster:
+        require(
+            [x for x in before.splitlines() if not x.startswith(";")]
+            == [x for x in after.splitlines() if not x.startswith(";")],
+            "changed Attributor input",
+        )
+        before, after = ["\n" + t[len(setup) :] for t in (before, after)]
     # Exclude unchanged negative diagnostic runs, which emit no assembly.
     negative = (
         r"^; (?:RUN: not llc .*?-filetype=null .*?-check-prefix=ERR .*|ERR: error: .*)$"
@@ -6275,6 +6295,19 @@ def cases(before, after, output=None):
                 if "-debug-only=legalizedag " in runs[line][0]:
                     kind = "dag_mulhi"
                     result = dag_mulhi(ir, body, new)
+                elif cluster:
+                    kind = "cluster_flow"
+                    require(
+                        base and "@llvm.amdgcn.cluster.id.z()" in body
+                        and re.fullmatch(
+                            r"; RUN: llc (?:-global-isel )?-mtriple=amdgpu12\.50 %t\.bc -o -",
+                            runs[line][0].strip(),
+                        ),
+                        "unexpected cluster ID configuration",
+                    )
+                    contiguous_checks(old[fn], base, fn)
+                    contiguous_checks(body, new, fn)
+                    result = arithmetic_dataflow(a, b, True)
                 elif (
                     kind == "changed"
                     and "-mtriple=amdgpu13.10 " in runs[line][0]
@@ -8598,6 +8631,10 @@ def render_comment(template, base, head, totals, revision):
         "lds_pointer": (
             "global indices and LDS pointer pairs",
             "We checked the masked index and both load-to-store paths assuming shared memory inputs and zero as the third BITOP2 input. This excludes hardware timing and IR pointer semantics.",
+        ),
+        "cluster_flow": (
+            "cluster ID store operands",
+            "We compared scalar inputs and checked address reuse under XCNT with a shared TTMP7 value. This excludes Attributor behavior and the hardware ABI.",
         ),
         "arithmetic_flow": (
             "kernel arithmetic operands",

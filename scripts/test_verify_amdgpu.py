@@ -1957,6 +1957,38 @@ define amdgpu_kernel void @f(i64 %a, i64 %b) {{
         self.assertEqual(row[2], "arithmetic_flow")
         self.assertIsNotNone(row[3])
 
+    def test_cluster_address(self):
+        old = """; RUN: opt -mtriple=amdgpu-amd-amdhsa -passes=amdgpu-attributor %s -o %t.bc
+; RUN: llc -mtriple=amdgpu12.50 %t.bc -o - | FileCheck %s
+define amdgpu_kernel void @f(ptr addrspace(1) %out) {
+; CHECK-LABEL: f:
+; CHECK: ; %bb.0:
+; CHECK-NEXT: s_load_b64 s[2:3], s[0:1], 0x24 nv
+; CHECK-NEXT: s_wait_xcnt 0x0
+; CHECK-NEXT: s_lshr_b32 s0, ttmp7, 16
+; CHECK-NEXT: v_dual_mov_b32 v0, 0 :: v_dual_mov_b32 v1, s0
+; CHECK-NEXT: s_wait_kmcnt 0x0
+; CHECK-NEXT: global_store_b32 v0, v1, s[2:3]
+; CHECK-NEXT: s_endpgm
+  %id = call i32 @llvm.amdgcn.cluster.id.z()
+  store i32 %id, ptr addrspace(1) %out
+  ret void
+}"""
+        early = old.replace("; CHECK-NEXT: s_wait_xcnt 0x0\n", "")
+        new = early.replace("s0", "s4")
+        (row,) = verifier.cases(old, new)
+        self.assertEqual(row[1:3], (2, "cluster_flow"))
+        self.assertIsNotNone(row[3])
+        for bad, reason in [
+            (early, "pending kernarg address"),
+            (new.replace("v1, s4", "v1, s0"), "different arithmetic inputs"),
+            (new.replace("; CHECK-NEXT: s_wait_kmcnt 0x0\n", ""), "pending scalar load"),
+        ]:
+            (row,) = verifier.cases(old, bad)
+            self.assertEqual(row[-1], reason)
+        with self.assertRaisesRegex(ValueError, "Attributor"):
+            list(verifier.cases(old, new.replace("id.z", "id.y")))
+
     def test_carry_alias(self):
         def kernel(dst, carry, out):
             return f"""; RUN: llc -stop-after=amdgpu-isel < %s | FileCheck --check-prefix=MIR %s
