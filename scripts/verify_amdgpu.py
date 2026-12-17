@@ -4907,7 +4907,9 @@ def ir_result(ir):
             r"(?:insertelement <2 x i32>|insertvalue \{ half, half \}) (\S+), (?:i32|half) (\S+), (?:i32 )?([01])",
             rhs,
         )
-        if zext := re.fullmatch(r"zext i32 (%[\w.]+) to i64", rhs):
+        if invert := re.fullmatch(r"xor <2 x i16> (%[\w.]+), splat \(i16 -1\)", rhs):
+            result = (f"({word(invert[1])} ^^^ 0xffffffff)",)
+        elif zext := re.fullmatch(r"zext i32 (%[\w.]+) to i64", rhs):
             result = (word(zext[1]), "0x0")
         elif binary:
             op = {"and": "&&&", "or": "|||", "xor": "^^^", "add": "+"}[binary[1]]

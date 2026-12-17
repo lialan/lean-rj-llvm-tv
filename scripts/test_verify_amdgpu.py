@@ -883,6 +883,21 @@ define amdgpu_kernel void @f(<32 x i8> %a) {
         with self.assertRaisesRegex(ValueError, "unsupported wide operand"):
             pair("s4")
 
+    def test_packed_xnor(self):
+        ir = """define amdgpu_ps float @f(<2 x i16> %a, <2 x i16> %b) {
+  %x = xor <2 x i16> %a, %b
+  %n = xor <2 x i16> %x, splat (i16 -1)
+  %r = bitcast <2 x i16> %n to float
+  ret float %r
+}"""
+        good = ["v_xnor_b32_e32 v0, v0, v1"]
+        bad = ["v_xor3_b32 v0, v0, v1, 0xffff"]
+        self.check_proofs(
+            [verifier.added(ir, good)[-1]], [verifier.added(ir, bad)[-1]]
+        )
+        with self.assertRaisesRegex(ValueError, "unsupported IR operation"):
+            verifier.added(ir.replace("i16 -1", "i16 -2"), good)
+
     def test_scalar_complements(self):
         def pair(op, fused):
             before = [f"s_{op}_b32 s0, s0, s1", "s_xor_b32 s0, s0, -1"]
