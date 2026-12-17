@@ -1095,7 +1095,11 @@ ret i8 %r
 
         self.assertIsNotNone(check(text, asm))
         self.assertIsNotNone(check(hsa, target + asm))
+        self.assertIsNotNone(check(hsa, target.replace(" ", "\t") + asm))
         self.assertIsNone(check(text, target + asm))
+        self.assertIsNone(check(text, target.replace(" ", "\t") + asm))
+        self.assertIsNone(check(hsa, target + target.replace(" ", "\t") + asm))
+        self.assertIsNone(check(text, asm.replace("f:", "f: v_mov_b32_e32 v0, 0")))
         self.assertIsNone(check(hsa, target.replace("gfx1310", "gfx1250") + asm))
         self.assertIsNone(check(text, asm.replace("v0, v0", "v1, v0")))
         self.assertIsNone(check(text, asm.replace("1), 0", "1), 1")))

@@ -6541,13 +6541,13 @@ def kernel_cases(before, after):
 
 
 def function_output(text, fn, target):
+    targets = re.findall(r"^[ \t]*\.amdgcn_target\b(.*)$", text, re.M)
     require(
-        re.findall(r'^\s*\.amdgcn_target "([^"]+)"$', text, re.M)
-        == ([target] if target else []),
+        [value.strip() for value in targets] == ([f'"{target}"'] if target else []),
         "wrong kernel target",
     )
     blocks = re.findall(
-        rf"^{re.escape(fn)}:[^\n]*\n(.*?)^\.Lfunc_end\d+:$", text, re.M | re.S
+        rf"^{re.escape(fn)}:(.*?)^\.Lfunc_end\d+:$", text, re.M | re.S
     )
     require(len(blocks) == 1, "missing or ambiguous kernel output")
     return [
