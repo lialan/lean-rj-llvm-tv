@@ -471,8 +471,10 @@ The `kind` column identifies the property proved. Each check has a limited scope
 * `mir_lo256` checks a spill-free GFX1250 copy chain with eight simultaneously
   live 32-register tuples and one result restricted to v0–v255. The tuples
   must be disjoint, avoid the result and fit within v0–v511, with at least
-  one starting above v255. The 512-word limit is specific to the allocation
-  check. It excludes spill costs and allocator heuristics.
+  one starting above v255. Lean models the copies and addition for an active
+  lane and checks all 256 live words and the final 32-bit sum. The 512-word
+  limit is specific to the allocation check. It excludes spill costs and
+  allocator heuristics.
 * `wmma_scale` needs both revisions' llc output for the ordinary GFX1250
   run and all three assertions-enabled register allocation runs (including
   stderr). Lean validates physical scale VGPRs with the gfx1250 decoder

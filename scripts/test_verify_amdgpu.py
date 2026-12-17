@@ -3391,26 +3391,32 @@ can reassign: %43 from $vgpr1 to $vgpr2
 
         add = "V_ADD_U32_e32 $vgpr32, $vgpr33, implicit $exec"
         uses = "S_NOP 0" + "".join(f", implicit %{i}" for i in range(1, 9))
-        src = [f"%0:vreg_1024 = COPY {group(0)}", f"%c:vgpr_32_lo256 = {add}"]
+        src = [f"liveins: {group(0)}, $vgpr32, $vgpr33"]
+        src += [f"%0:vreg_1024 = COPY {group(0)}", f"%c:vgpr_32_lo256 = {add}"]
         src += [f"%{i}:vreg_1024 = COPY %0" for i in range(1, 9)]
         src += [uses] * 3 + ["S_ENDPGM 0, implicit %c"]
 
         def allocation(low, upper):
             wide = [group(i) for i in range(32, 256, 32)]
-            dst = [f"{group(upper)} = COPY {group(0)}", f"$vgpr{low} = {add}"]
+            dst = [f"liveins: $vgpr32, $vgpr33, {group(0)}"]
+            dst += [f"{group(upper)} = COPY {group(0)}", f"$vgpr{low} = {add}"]
             dst += [f"{v} = COPY {group(upper)}" for v in wide]
             use = "S_NOP 0" + "".join(f", implicit {v}" for v in wide + [group(upper)])
             return dst + [use] * 3 + [f"S_ENDPGM 0, implicit $vgpr{low}"]
 
         good = allocation(0, 256)
         self.check_proofs(
-            [verifier.mir_lo256(src, good)],
+            [verifier.mir_lo256(src, good), verifier.mir_lo256(src, allocation(31, 480))],
             [
                 verifier.mir_lo256(src, allocation(*regs))
                 for regs in [(288, 256), (32, 256), (0, 240), (0, 481)]
             ],
         )
         for bad in [
+            good[1:],
+            [good[0].replace("$vgpr33", "$vgpr34"), *good[1:]],
+            [*good[:3], good[3].replace(group(256), group(0)), *good[4:]],
+            [*good[:2], good[2].replace("$vgpr32", "$vgpr31"), *good[3:]],
             good + ["SI_SPILL_V32_SAVE"],
             good[:-1] + ["S_ENDPGM 0, implicit $vgpr1"],
         ]:

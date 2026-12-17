@@ -5280,13 +5280,24 @@ theorem {name} :
     if pair[0] == "lo256":
         _, low, wide = pair
         return f"""
-theorem {name} :
-    (let starts : List Nat := {list(wide)}
-     let limit := RjIsa.Arch.gfx1250.maxVgprs
-     {low} < limit ∧
+theorem {name} (initial : Nat → BitVec 32) :
+    let starts : List Nat := {list(wide)}
+    let limit := RjIsa.Arch.gfx1250.maxVgprs
+    let copy := fun (regs : Nat → BitVec 32) (dst src r : Nat) =>
+      if dst ≤ r ∧ r < dst + 32 then regs (src + (r - dst)) else regs r
+    let saved := copy initial {wide[0]} 0
+    let added := fun r => if r = {low} then saved 32 + saved 33 else saved r
+    let final := starts.tail.foldl (fun regs dst => copy regs dst {wide[0]}) added
+    ({low} < limit ∧
      (∀ v ∈ starts, v + 32 ≤ 512 ∧ ({low} < v ∨ v + 32 ≤ {low})) ∧
      starts.Pairwise (fun a b => a + 32 ≤ b ∨ b + 32 ≤ a) ∧
-     (starts.any (limit ≤ ·)) = true) := by decide
+     (starts.any (limit ≤ ·)) = true) ∧
+    final {low} = initial 32 + initial 33 ∧
+    ∀ v ∈ starts, (List.range 32).map (fun i => final (v + i)) =
+      (List.range 32).map initial := by
+  refine ⟨by decide, ?_⟩
+  simp only [List.forall_mem_cons, List.not_mem_nil, false_implies, forall_const, and_true]
+  repeat' first | rfl | constructor
 #print axioms {name}
 """
     if pair[0] == "shuffle":
@@ -8798,6 +8809,15 @@ def mir_lo256(src, dst):
     def group(start):
         return "$" + "_".join(f"vgpr{i}" for i in range(start, start + 32))
 
+    inputs = sorted([group(0), "$vgpr32", "$vgpr33"])
+    for ops in (src, dst):
+        require(
+            ops
+            and ops[0].startswith("liveins: ")
+            and sorted(ops[0].removeprefix("liveins: ").split(", ")) == inputs,
+            "changed Lo256 input registers",
+        )
+    src, dst = src[1:], dst[1:]
     wide = r"(\$vgpr(\d+)(?:_vgpr\d+){31})"
     add = "V_ADD_U32_e32 $vgpr32, $vgpr33, implicit $exec"
     uses = "S_NOP 0" + "".join(f", implicit %{i}" for i in range(1, 9))
@@ -9140,6 +9160,7 @@ def allocation_cases(after, documents, output):
                 if fold:
                     pair = mir_add_co(src, dst, int(fold[1].split(".")[0]))
                 elif kind == "mir_lo256":
+                    src, dst = raw[1:], expected[1:]
                     pair = mir_lo256(src, dst)
                 else:
                     pair = mir_xcnt(dst)
@@ -9909,7 +9930,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "mir_lo256": (
             "Lo256 allocations",
-            "We checked a spill-free allocation for a live low VGPR and eight disjoint wide tuples. This excludes spill weight calculations and other live ranges.",
+            "We checked a spill-free allocation and the values of the low VGPR sum and eight live tuples for an active lane. This excludes spill weights and other live ranges.",
         ),
         "mir_ordered": (
             "GFX1250 register waits",
