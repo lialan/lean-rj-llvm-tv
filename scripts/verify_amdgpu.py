@@ -9230,7 +9230,7 @@ def mode_body(raw, expected):
     # Complete the two partial GFX9 checks with the unchanged source
     # operands and terminator. The loop also prints an explicit successor.
     if raw[-1] == "S_BRANCH %bb.0":
-        ops = {"V_FRACT_F64": raw[3], "V_INTERP_P1LL_F16": raw[4]}
+        ops = {"V_FRACT_F64": raw[-3], "V_INTERP_P1LL_F16": raw[-2]}
         return [
             raw[0],
             "successors: %bb.0(0x80000000)",
@@ -9251,19 +9251,27 @@ def mir_round_loop(raw, checks):
     # MODE so that the proof applies equally to entry and the back edge.
     denorm = "S_SETREG_IMM32_B32 3, 2305"
     require(
-        len(raw) == 6
+        len(raw) in (5, 6)
         and raw[1].startswith("liveins: ")
-        and raw[2] == denorm + ", implicit-def $mode, implicit $mode"
-        and " = V_FRACT_F64_e32 " in raw[3]
-        and " = V_INTERP_P1LL_F16 " in raw[4]
-        and all("implicit $mode" in op for op in raw[3:5])
-        and checks[:1] == [("", denorm)]
+        and " = V_FRACT_F64_e32 " in raw[-3]
+        and " = V_INTERP_P1LL_F16 " in raw[-2]
+        and all("implicit $mode" in op for op in raw[-3:-1])
+        and checks
+        and checks[0][0] == ""
         and all(k == "-NEXT" for k, _ in checks[1:]),
         "unsupported MODE loop",
     )
-    state = "(write v0 2305 3)"
+    if len(raw) == 6:
+        require(
+            raw[2] == denorm + ", implicit-def $mode, implicit $mode"
+            and checks[0][1] == denorm,
+            "changed denormal write",
+        )
+    else:
+        require(all("2305" not in op for _, op in checks), "unexpected denormal write")
+    state = "v0"
     reads, observed = [], []
-    for _, op in checks[1:]:
+    for _, op in checks:
         m = re.fullmatch(r"S_SETREG_IMM32_B32 ([0-3]), (2177|2305)", op)
         if m:
             state = f"(write {state} {m[2]} {m[1]})"

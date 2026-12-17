@@ -1855,10 +1855,28 @@ body: |
                 op, f"S_SETREG_IMM32_B32 {bits}, 2177, implicit-def $mode, implicit $mode\n    " + op
             )
 
-        def emitted(body):
-            (row,) = verifier.mir_cases(text.split("---")[0], text, lambda _: [body])
+        def emitted(body, src=text):
+            (row,) = verifier.mir_cases(text.split("---")[0], src, lambda _: [body])
             return row[3]
 
+        def without_denorm(src):
+            return "".join(
+                line for line in src.splitlines(keepends=True) if "3, 2305" not in line
+            ).replace("# CHECK-NEXT:", "# CHECK:", 1)
+
+        entry = without_denorm(text)
+        actual = without_denorm(output)
+        self.assertEqual(emitted(actual, entry)[-1], extract(entry)[-1])
+        self.assertIsNone(
+            emitted(
+                actual.replace(
+                    "S_SETREG_IMM32_B32 0, 2177, implicit-def $mode, implicit $mode", ""
+                ),
+                entry,
+            )
+        )
+        self.assertIsNone(emitted(actual.replace("$vgpr0, 2", "$vgpr0, 3"), entry))
+        self.assertIsNone(extract(entry.replace("0, 2177", "0, 2305")))
         self.assertEqual(emitted(output)[-1], extract(text)[-1])
         self.assertIsNone(emitted(output.replace("0, 2177", "3, 2177")))
         self.assertIsNone(emitted(output.replace("S_BRANCH %bb.0", "S_ENDPGM 0")))
@@ -1869,8 +1887,9 @@ body: |
         ):
             self.assertIsNone(extract(text.replace(old, bad)))
         self.check_proofs(
-            [extract(text)[-1]],
+            [extract(text)[-1], extract(entry)[-1]],
             [
+                extract(entry.replace("0, 2177", "3, 2177"))[-1],
                 extract(text.replace("# CHECK-NEXT: S_SETREG_IMM32_B32 0, 2177\n", ""))[-1],
                 extract(text.replace("3, 2177", "3, 2305"))[-1],
             ],
