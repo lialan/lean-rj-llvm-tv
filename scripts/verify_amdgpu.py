@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 ROOT = "llvm/test/CodeGen/AMDGPU/"
-ISA = "843d9bcc59a644a1776a7b06faace214a060d884"
+ISA = "163deaa3730c44798a8835e958f1bae61b137061"
 MODEL = "afb4a5be4ae515041daaa4c82c920bd57910aabb"
 REG = r"(?:s|v|ttmp)[0-9]+"
 IMPORTS = """import RjIsa.Machine.Dependencies
@@ -2672,14 +2672,21 @@ def mqsad_trace(block, prefixes, fn, slots):
     return shape, tuple(steps)
 
 
+def xcnt_proof(pair, *paths):
+    # Paths start independently. Only emit the extra goal for traces with
+    # X-counted issues. Register numbers come from the checked operands.
+    events = tuple(tuple(path) for path in paths if any(e.startswith(".issue ") for e in path))
+    return ("capture", pair, events) if events else pair
+
+
 def prefetch_trace(ops, shader, xcnt):
     # The pointer load or scalar prefetch reads s[0:1]. Only XCNT releases
     # these address words for reuse in the GFX1250 sequences below.
-    pending = {0, 1} if xcnt else set()
+    events = []
     steps = [((0, 1), ())]
 
     def write(dst, origin):
-        require(dst not in pending, "pending prefetch address")
+        events.append(f".write [{dst}]")
         steps.append(((), ((dst, origin),)))
 
     if shader:
@@ -2696,8 +2703,10 @@ def prefetch_trace(ops, shader, xcnt):
         prefix.append("s_prefetch_data s[0:1], 0x0, null, 0")
         require(ops[: len(prefix)] == prefix, "unexpected shader prefetch")
         tail = ops[len(prefix) :]
+        if xcnt:
+            events.append(".issue .km [0, 1]")
         if xcnt and tail[:1] == ["s_wait_xcnt 0x0"]:
-            pending.clear()
+            events.append(".wait 0")
             tail = tail[1:]
         require(len(tail) == 3 and tail[1] == "s_wait_kmcnt 0x0", "missing scalar wait")
         load = re.fullmatch(r"s_load_b32 s([0-3]), s\[0:1\], 0x0 nv", tail[0])
@@ -2706,7 +2715,7 @@ def prefetch_trace(ops, shader, xcnt):
         steps.append(((0, 1), ()))
         write(int(load[1]), 256)
         steps.append(((int(move[1]),), ()))
-        return "shader", tuple(steps)
+        return "shader", tuple(steps), events
 
     require(
         ops[:2] == ["s_wait_loadcnt_dscnt 0x0", "s_wait_kmcnt 0x0"]
@@ -2726,6 +2735,8 @@ def prefetch_trace(ops, shader, xcnt):
         rf"global_load_(b32 v[01]|b64 v\[0:1\]), {zero[1]}, s\[0:1\]", tail[0]
     )
     require(load, "unexpected pointer load")
+    if xcnt:
+        events.append(".issue .load [0, 1]")
     # Slots 256 and 257 name the shared pointer words, 258 the zero extension.
     words = register_words(load[1].split()[1])
     if tail[-1] == "s_wait_kmcnt 0x0":
@@ -2741,7 +2752,7 @@ def prefetch_trace(ops, shader, xcnt):
     ready = False
     for line in tail[1:-1]:
         if line == "s_wait_xcnt 0x0":
-            pending.clear()
+            events.append(".wait 0")
         elif line == "s_wait_loadcnt 0x0":
             ready = True
         elif m := re.fullmatch(r"s_mov_b32 s([0-3]), 0", line):
@@ -2753,7 +2764,7 @@ def prefetch_trace(ops, shader, xcnt):
             raise ValueError("unexpected prefetch operand setup")
     require(ready, "missing pointer wait")
     steps.append((tuple(int(r[1:]) for r in register_words(target[2])), ()))
-    return (zero[1], load[1], target[1]), tuple(steps)
+    return (zero[1], load[1], target[1]), tuple(steps), events
 
 
 def av_load_trace(ops, xcnt):
@@ -2780,14 +2791,15 @@ def av_load_trace(ops, xcnt):
     steps.append((addr, ()))
     tail = ops[i + 2 :]
     require(tail.count("s_wait_xcnt 0x0") == int(xcnt), "unexpected XCNT count")
-    pending = set(addr) if xcnt else set()
+    events = [f".issue .load {list(addr)}"] if xcnt else []
     # Slots 260..263 are the four words of the first active lane.
     for op in tail[:-3]:
         if op == "s_wait_xcnt 0x0":
-            pending.clear()
+            events.append(".wait 0")
             continue
         read = re.fullmatch(r"v_readfirstlane_b32 s([0-5]), v([0-3])", op)
-        require(read and int(read[1]) not in pending, "unsafe AV lane read")
+        require(read, "unexpected AV lane read")
+        events.append(f".write [{int(read[1])}]")
         steps.append(((), ((int(read[1]), 260 + int(read[2])),)))
     require(
         len(tail) == 7 + int(xcnt) and tail[-1] == "s_set_pc_i64 s[30:31]",
@@ -2799,14 +2811,14 @@ def av_load_trace(ops, xcnt):
         )
         require(move, "unexpected AV return move")
         steps.append((tuple(map(int, move.groups())), ()))
-    return (prefix, load[2]), tuple(steps)
+    return (prefix, load[2]), tuple(steps), events
 
 
 def av_load(a, b, xcnt):
-    left, src = av_load_trace(a, xcnt)
-    right, dst = av_load_trace(b, xcnt)
+    left, src, before = av_load_trace(a, xcnt)
+    right, dst, after = av_load_trace(b, xcnt)
     require(left == right, "changed AV load prefix or modifiers")
-    return a, b, "load address and broadcast words", ("trace", src, dst)
+    return a, b, "load address and broadcast words", xcnt_proof(("trace", src, dst), before, after)
 
 
 def buffer_loop_inputs(ops):
@@ -2838,7 +2850,7 @@ def buffer_loop_inputs(ops):
     require(descriptor, "unexpected descriptor load")
     for i, r in enumerate(register_words(descriptor[1])):
         regs[r] = f"s{100 + i}"
-    pending = {"s4", "s5"}
+    events = [".issue .km [4, 5]"] * (1 + int(indexed))
     shape, inputs = [indexed], []
     load = label = None
     ready = False
@@ -2851,11 +2863,11 @@ def buffer_loop_inputs(ops):
 
     for i, op in enumerate(setup[1:], 1):
         if op == "s_wait_xcnt 0x0":
-            pending.clear()
+            events.append(".wait 0")
         elif op == "s_wait_loadcnt 0x0" and load:
             break
         elif m := re.fullmatch(r"s_mov_b32 (s[014567]), (0|4|0x3ff)", op):
-            require(m[1] not in pending, "missing XCNT wait before address overwrite")
+            events.append(f".write [{m[1][1:]}]")
             regs[m[1]] = m[2]
         elif load:
             raise ValueError("unexpected instruction before buffer wait")
@@ -2864,8 +2876,7 @@ def buffer_loop_inputs(ops):
             label = op[:-1]
             shape.append("loop")
         elif op == "s_wait_kmcnt 0x0":
-            # Kernarg reads have completed before the buffer request.
-            pending.clear()
+            events.append(".complete .km")
             ready = True
         elif op == "v_and_b32_e32 v0, 0x3ff, v0":
             regs["v0"] = f"({regs['v0']} &&& 0x3ff)"
@@ -2889,9 +2900,10 @@ def buffer_loop_inputs(ops):
             require(ready, "missing descriptor wait")
             load = m[1].split()[1].rstrip(",")
             shape.append((m[1], m[5]))
-            pending.update(register_words(m[3]))
+            addr = [int(r[1:]) for r in register_words(m[3])]
             if m[4] != "null":
-                pending.add(m[4])
+                addr.append(int(m[4][1:]))
+            events.append(f".issue .load {addr}")
             inputs.extend(read(r) for r in [*register_words(m[3]), m[2], m[4]])
         else:
             raise ValueError("unsupported buffer setup")
@@ -2904,8 +2916,7 @@ def buffer_loop_inputs(ops):
     # v100 and v101 denote the incoming EXEC and the shared comparison mask.
     if not label:
         require(
-            "s1" not in pending
-            and len(tail) == 3
+            len(tail) == 3
             and re.fullmatch(r"\.LBB\d+_1:", tail[1])
             and tail[2] == "s_and_b32 s1, exec_lo, vcc_lo",
             "unexpected hoisted buffer comparison",
@@ -2938,10 +2949,10 @@ def buffer_loop_inputs(ops):
             load == "v[2:3]"
             and pack
             and pack[1] != pack[2]
-            and mask not in pack.groups()
-            and pending.isdisjoint(pack.groups()),
+            and mask not in pack.groups(),
             "clobbered buffer temporary",
         )
+        events.append(f".write {[int(r[1:]) for r in pack.groups()]}")
         shape.append("scalar pack")
     else:
         # The compared word must come from this load, not stale vector state.
@@ -2976,9 +2987,11 @@ def buffer_loop_inputs(ops):
             "unsupported buffer comparison",
         )
         shape.extend(tail)
-    require(mask not in pending, "pending buffer address")
+    if source == "s1":
+        events.append(".write [1]")
+    events.append(f".write [{mask[1:]}]")
     inputs.extend([read("v0"), read(mask), f"(v100 &&& ~~~({vcc} ||| {read(mask)}))"])
-    return shape, tuple(inputs)
+    return shape, tuple(inputs), events
 
 
 def order_minima(ops):
@@ -3159,7 +3172,7 @@ def scheduled_words(ops, xcnt):
     # Each definition is a fresh Lean let. Use opaque operations so equality
     # requires the same opcode, modifiers, source words and result index.
     state = {r: r for r in ("s4", "s5", "v0")}
-    pending, addresses = set(), set()
+    pending, events = set(), []
     bindings, effects, observed = [], [], []
     require(ops[-1:] == ["s_endpgm"], "missing kernel exit")
     if xcnt:
@@ -3177,10 +3190,10 @@ def scheduled_words(ops, xcnt):
     for i, line in enumerate(ops[:-1]):
         if line == "s_wait_kmcnt 0x0":
             pending.clear()
-            addresses.clear()
+            events.append(".complete .km")
             continue
         if line == "s_wait_xcnt 0x0" and xcnt:
-            addresses.clear()
+            events.append(".wait 0")
             continue
         if line == "s_clause 0x1":
             require(
@@ -3273,10 +3286,10 @@ def scheduled_words(ops, xcnt):
                     "unsupported scheduled instruction",
                 )
             dst, src = regs[:count], regs[count:]
-            require(
-                pending.isdisjoint(regs) and addresses.isdisjoint(dst),
-                "pending scalar load or address",
-            )
+            require(pending.isdisjoint(regs), "pending scalar load")
+            scalar = [int(r[1:]) for r in dst if re.fullmatch(r"s\d+", r)]
+            if scalar:
+                events.append(f".write {scalar}")
             require(all(r in state for r in src), "undefined scheduled input")
             inputs = [state[r] for r in src]
             if load or store:
@@ -3288,7 +3301,7 @@ def scheduled_words(ops, xcnt):
                     form = f"{form} at {len(effects)}"
                     pending.update(dst)
                     if xcnt:
-                        addresses.update(src)
+                        events.append(f".issue .km {[int(r[1:]) for r in src]}")
             for j, r in enumerate(dst):
                 require(r not in writes, "overlapping destinations")
                 writes[r] = f"w{len(bindings)}"
@@ -3297,14 +3310,14 @@ def scheduled_words(ops, xcnt):
                 )
         state.update(writes)
     require(effects and "store" in effects[-1], "missing store")
-    return effects, "\n     ".join([*bindings, f"[{', '.join(observed)}]"])
+    return effects, "\n     ".join([*bindings, f"[{', '.join(observed)}]"]), events
 
 
 def scheduled_kernel(a, b, xcnt):
-    left, src = scheduled_words(a, xcnt)
-    right, dst = scheduled_words(b, xcnt)
+    left, src, before = scheduled_words(a, xcnt)
+    right, dst, after = scheduled_words(b, xcnt)
     require(left == right, "different memory operations")
-    return a, b, "load and store inputs", ("scheduled", src, dst)
+    return a, b, "load and store inputs", xcnt_proof(("scheduled", src, dst), before, after)
 
 
 def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
@@ -3312,9 +3325,7 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
     # Preserve the order of vector operations, EXEC updates and memory effects.
     # Only copies, fixed lane reads and invariant kernarg loads can move.
     shape, steps, loads = [], [], []
-    written, pending, addresses = set(), set(), set()
-    kernarg_addresses = set()
-    loop_addresses = []
+    written, pending, events = set(), set(), []
 
     def fresh(key, count):
         return [slots.setdefault((key, j), 256 + len(slots)) for j in range(count)]
@@ -3322,8 +3333,8 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
     def step(reads, dst=(), src=()):
         require(len(dst) == len(src), "wrong scalar destination width")
         require(pending.isdisjoint((*reads, *dst, *src)), "pending scalar load")
-        require(addresses.isdisjoint(dst), "pending global load address")
-        require(kernarg_addresses.isdisjoint(dst), "pending kernarg address")
+        if dst:
+            events.append(f".write {list(dst)}")
         written.update(dst)
         if reads or dst:
             steps.append((tuple(reads), tuple(zip(dst, src))))
@@ -3404,6 +3415,12 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
                     or form in ("v_nop", "global_prefetch_b8 v0, s<2> scope:SCOPE_SE"),
                     "unsupported async setup",
                 )
+        if op.startswith(("global_load_", "cluster_load_async_")) or (
+            op.startswith("buffer_atomic_") and op.endswith("_f64")
+        ):
+            events.append(f".issue .load {regs}")
+        elif op.startswith("global_store_async_") or (loop is not None and op == "global_store_b32"):
+            events.append(f".issue .store {regs}")
         if loop is not None:
             if re.fullmatch(r"\.LBB\d+_\d+:", line):
                 require(not loop, "multiple loop headers")
@@ -3412,30 +3429,9 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
                 require(op == "s_cbranch_scc1", "unsupported conditional branch")
                 require(len(loop) == 1 and line.split()[-1] + ":" in ops, "bad backedge")
                 loop.append(len(steps))
-            # GFX1250 interleaves SMEM and VMEM with an implicit XCNT
-            # drain (SIInsertWaitcnts). It does not complete scalar loads.
-            if pipeline and op.startswith("s_load_"):
-                addresses.clear()
-                loop_addresses.clear()
-                require(len(groups) == 2 and len(groups[1]) == 2, "bad scalar address")
-                kernarg_addresses.update(groups[1])
-            if op in ("global_load_async_to_lds_b32", "global_load_b32", "global_store_b32"):
-                if pipeline:
-                    kernarg_addresses.clear()
-                loop_addresses.append((op, regs))
-                addresses.update(regs)
-            if line == "s_wait_xcnt 0x0":
-                loop_addresses.clear()
             if form == "s_wait_xcnt 0x1":
-                require(
-                    len(loop) == 1
-                    and [op for op, _ in loop_addresses]
-                    == ["global_load_async_to_lds_b32", "global_load_b32"],
-                    "expected two outstanding addresses",
-                )
-                loop_addresses.pop(0)
-                addresses.clear()
-                addresses.update(loop_addresses[0][1])
+                require(len(loop) == 1, "expected loop wait")
+                events.append(".wait 1")
                 shape.append(form)
                 continue
             # In the pipeline prologue the low add can straddle the two
@@ -3526,19 +3522,13 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
             shape.append(form)
         if line == "s_wait_kmcnt 0x0":
             pending.clear()
-            kernarg_addresses.clear()
+            events.append(".complete .km")
             continue
         if line == "s_wait_xcnt 0x0":
-            require(addresses or kernarg_addresses, "unexpected XCNT wait")
-            kernarg_addresses.clear()
-            addresses.clear()
+            events.append(".wait 0")
             continue
         if line == "s_wait_loadcnt 0x0" and loop is None:
-            addresses.clear()
-        if op.startswith(("global_load_", "global_store_async_", "cluster_load_async_")) or (
-            op.startswith("buffer_atomic_") and op.endswith("_f64")
-        ):
-            addresses.update(regs)
+            events.append(".complete .load")
         if (
             line == "s_load_b64 s[2:3], s[0:1], 0x24 nv"
             or form == "s_load_b64 s<2>, s<2>, 0x0"
@@ -3549,7 +3539,7 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
             step(groups[1], groups[0], fresh(len(shape), 2))
             pending.update(groups[0])
             if kernarg_xcnt:
-                kernarg_addresses.update(groups[1])
+                events.append(f".issue .km {groups[1]}")
             continue
         if (
             m := re.fullmatch(
@@ -3565,7 +3555,7 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
             loads.append(form)
             step([], groups[0], fresh(form, len(groups[0])))
             if kernarg_xcnt:
-                kernarg_addresses.update(groups[1])
+                events.append(f".issue .km {groups[1]}")
             pending.update(groups[0])
             continue
         if m := re.fullmatch(
@@ -3690,7 +3680,9 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
         step(regs[count:], regs[:count], fresh(len(shape), count))
         if op.startswith("s_load_"):
             pending.update(regs[:count])
-    return (shape, sorted(loads)), tuple(steps)
+            if kernarg_xcnt:
+                events.append(f".issue .km {groups[1]}")
+    return (shape, sorted(loads)), tuple(steps), events
 
 
 def async_loop(a, b):
@@ -3698,7 +3690,7 @@ def async_loop(a, b):
 
     def split(ops):
         bounds = []
-        shape, steps = kernel_trace(ops, slots, kernarg_xcnt=True, loop=bounds)
+        shape, steps, events = kernel_trace(ops, slots, kernarg_xcnt=True, loop=bounds)
         require(len(bounds) == 2, "expected one backedge")
         start, end = bounds
         written, live = set(), []
@@ -3706,10 +3698,10 @@ def async_loop(a, b):
             live.extend(r for r in reads if r not in written)
             require(all(src >= 256 for _, src in copies), "untracked loop copy")
             written.update(dst for dst, _ in copies)
-        return shape, steps[:start], steps[start:end], steps[end:], live
+        return shape, steps[:start], steps[start:end], steps[end:], live, events
 
-    left, entry, body, tail, src = split(a)
-    right, other, iteration, exit_ops, dst = split(b)
+    left, entry, body, tail, src, before = split(a)
+    right, other, iteration, exit_ops, dst, after = split(b)
     require(left == right and len(src) == len(dst), "different loop operations")
     # Include values used only on exit. Pair all reads before the first
     # definition and check the relation at entry and again on the backedge.
@@ -3722,17 +3714,16 @@ def async_loop(a, b):
         reset = ((), tuple((r, 256 + len(slots) + i) for i, r in enumerate(live)))
         return prefix + (observe, reset) + loop + (observe,) + suffix
 
-    return a, b, "loop entry and backedge inputs", (
-        "trace", trace(entry, body, tail, 0), trace(other, iteration, exit_ops, 1)
-    )
+    pair = "trace", trace(entry, body, tail, 0), trace(other, iteration, exit_ops, 1)
+    return a, b, "loop entry and backedge inputs", xcnt_proof(pair, before, after)
 
 
 def kernel_dataflow(a, b, *, kernarg_xcnt=False):
     slots = {}
-    left, src = kernel_trace(a, slots, kernarg_xcnt=kernarg_xcnt)
-    right, dst = kernel_trace(b, slots, kernarg_xcnt=kernarg_xcnt)
+    left, src, before = kernel_trace(a, slots, kernarg_xcnt=kernarg_xcnt)
+    right, dst, after = kernel_trace(b, slots, kernarg_xcnt=kernarg_xcnt)
     require(left == right, "different kernel operations")
-    return a, b, "fallthrough scalar inputs", ("trace", src, dst)
+    return a, b, "fallthrough scalar inputs", xcnt_proof(("trace", src, dst), before, after)
 
 
 PACKED_SCALAR = re.compile(r"v_pk_(?:add_nc_u64|(?:add|mul|fma)_f64) .*\bs\[")
@@ -3929,7 +3920,8 @@ def division_dataflow(a, b):
 
     def trace(ops):
         prefix, test, wide, narrow, tail = division_paths(ops)
-        entry, loads = kernel_trace(prefix + ["s_endpgm"], slots)
+        entry, loads, events = kernel_trace(prefix + ["s_endpgm"], slots)
+        require(not any(e.startswith(".issue ") for e in events), "unexpected division request")
         shape, steps = [entry], []
         for bank, path in [(0, wide), (128, narrow)]:
             require(path, "empty division path")
@@ -3999,7 +3991,8 @@ def check_origins(src, dst):
 
 def arithmetic_dataflow(a, b, xcnt):
     result = kernel_dataflow(a, b, kernarg_xcnt=xcnt)
-    _, src, dst = result[-1]
+    pair = result[-1]
+    _, src, dst = pair[1] if pair[0] == "capture" else pair
     check_origins(src, dst)
     return result
 
@@ -4070,14 +4063,18 @@ def expanded_bit_stores(ops):
     tail = ops[len(prefix) : -1]
     waited = tail[:1] == ["s_wait_xcnt 0x0"]
     start = int(waited)
+    events = [".issue .km [4, 5]"]
+    if waited:
+        events.append(".wait 0")
     regs = {"0": "0"}
     while start < len(tail) and (
         m := re.fullmatch(r"s_mov_b32 (s\d+), (0|s\d+)", tail[start])
     ):
         require(
-            (4 if waited else 6) <= int(m[1][1:]) < 106 and m[2] in regs,
-            "pending bit load or address",
+            4 <= int(m[1][1:]) < 106 and m[2] in regs,
+            "pending bit load",
         )
+        events.append(f".write [{int(m[1][1:])}]")
         regs[m[1]] = "0"
         start += 1
     require(tail[start : start + len(loads)] == loads, "missing bit load wait")
@@ -4152,7 +4149,7 @@ def expanded_bit_stores(ops):
             )
             shape.append(line)
     require(stores, "missing bit stores")
-    return shape, tuple(stores)
+    return shape, tuple(stores), events
 
 
 def scalar_trace(ops, *, shader=False):
@@ -5235,6 +5232,12 @@ def lean_events(events):
 
 
 def theorem(name, pair):
+    capture = intro = ""
+    if pair[0] == "capture":
+        _, pair, paths = pair
+        checks = ", ".join("[" + ", ".join(path) + "]" for path in paths)
+        capture = f"([{checks}] : List (List XEvent)).all safeXWait = true ∧\n    "
+        intro = "\n  refine ⟨by decide +kernel, ?_⟩"
     if pair[0] == "abi_records":
         _, fields, data = pair
         return f"""
@@ -5350,8 +5353,9 @@ theorem {name} (arg : Nat → BitVec 32) (vm : Nat → Nat → BitVec 32)
         return f"""
 theorem {name} (s4 s5 v0 : BitVec 32)
     (op : String → List (BitVec 32) → Nat → BitVec 32) :
-    ({pair[1]}) =
-    ({pair[2]}) := by rfl
+    {capture}({pair[1]}) =
+    ({pair[2]}) := by{intro}
+  rfl
 #print axioms {name}
 """
     if pair[0] == "trace":
@@ -5363,8 +5367,8 @@ theorem {name} (s4 s5 v0 : BitVec 32)
 
         return f"""
 theorem {name} (initial : Nat → BitVec 32) :
-    (wordOrigins [{steps(pair[1])}]).map initial =
-    (wordOrigins [{steps(pair[2])}]).map initial := by
+    {capture}(wordOrigins [{steps(pair[1])}]).map initial =
+    (wordOrigins [{steps(pair[2])}]).map initial := by{intro}
   apply congrArg (List.map initial)
   decide +kernel
 #print axioms {name}
@@ -5753,7 +5757,7 @@ theorem {name} :
         + "⟩\n"
         + "\n".join("  · " + p.strip().replace("\n", "\n  ") for p in proofs)
     )
-    return f"\ntheorem {name} {binder} :\n    {statement} := by\n{proof}\n#print axioms {name}\n"
+    return f"\ntheorem {name} {binder} :\n    {capture}{statement} := by{intro}\n{proof}\n#print axioms {name}\n"
 
 
 def word_proof(width, lhs, rhs, mir=False):
@@ -7493,10 +7497,11 @@ def cases(before, after, output=None):
                     )
                     contiguous_checks(old[fn], base, fn, end)
                     contiguous_checks(body, new, fn, end)
-                    left, src = prefetch_trace(a, shader, xcnt)
-                    right, dst = prefetch_trace(b, shader, xcnt)
+                    left, src, old_events = prefetch_trace(a, shader, xcnt)
+                    right, dst, new_events = prefetch_trace(b, shader, xcnt)
                     require(left == right, "different prefetch operations")
-                    result = a, b, "prefetch address words", ("trace", src, dst)
+                    proof = xcnt_proof(("trace", src, dst), old_events, new_events)
+                    result = a, b, "prefetch address words", proof
                 elif (
                     kind == "changed"
                     and "@llvm.amdgcn.av.load.b128." in body
@@ -7523,10 +7528,11 @@ def cases(before, after, output=None):
                     kind = "buffer_loop"
                     contiguous_checks(old[fn], base, fn, loop=True)
                     contiguous_checks(body, new, fn, loop=True)
-                    left, src = buffer_loop_inputs(a)
-                    right, dst = buffer_loop_inputs(b)
+                    left, src, old_events = buffer_loop_inputs(a)
+                    right, dst, new_events = buffer_loop_inputs(b)
                     require(left == right, "different buffer loop operations")
-                    result = a, b, "buffer inputs and first EXEC update", (32, src, dst)
+                    proof = xcnt_proof((32, src, dst), old_events, new_events)
+                    result = a, b, "buffer inputs and first EXEC update", proof
                 elif (
                     kind == "changed"
                     and "-mtriple=amdgpu13.10 " in runs[line][0]
@@ -7597,10 +7603,11 @@ def cases(before, after, output=None):
                                 and not any(re.search(r"\bv1\b", x) for x in lines[:lines.index(spill)]),
                                 "late lane spill marker",
                             )
-                    left, src = expanded_bit_stores(a)
-                    right, dst = expanded_bit_stores(b)
+                    left, src, old_events = expanded_bit_stores(a)
+                    right, dst, new_events = expanded_bit_stores(b)
                     require(left == right, "changed bit store schedule")
-                    result = a, b, "expanded bit stores", (32, src, dst)
+                    proof = xcnt_proof((32, src, dst), old_events, new_events)
+                    result = a, b, "expanded bit stores", proof
                 elif (
                     kind == "changed"
                     and ir[0].startswith("define amdgpu_kernel ")

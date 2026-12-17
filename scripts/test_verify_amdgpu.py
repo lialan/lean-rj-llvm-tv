@@ -725,9 +725,15 @@ define amdgpu_kernel void @f(<32 x i8> %a) {
             + [address.replace("s4", "s6"), wait, move.replace("s4", "s6")]
             + tail
         )
-        self.check_proofs([verifier.scheduled_kernel(old, new, True)[-1]], [])
+        # SCC carries the comparison result and is not an address SGPR.
+        test = ["s_cmp_eq_u32 s4, 0", "s_cselect_b32 s6, ttmp9, s4"]
+        verifier.scheduled_kernel(new, prefix + test + new[len(prefix):], True)
+        unsafe = prefix + [address, move, wait] + tail
+        self.check_proofs(
+            [verifier.scheduled_kernel(old, new, True)[-1]],
+            [verifier.scheduled_kernel(old, unsafe, True)[-1]],
+        )
         for bad in [
-            prefix + [address, move, wait] + tail,
             prefix + [wait, move.replace("v0, 8, v0", "v0, 8, v1")] + tail,
             prefix + [wait, move.replace("v0, 8", "v1, 8")] + tail,
             new[:-2] + ["ds_store_2addr_b32 v1, v2, v3 offset1:2", "s_endpgm"],
@@ -2298,13 +2304,13 @@ body: |
                 )
             ],
         )
+        changed = [after[0].replace("s[0:1]", "s[4:5]"), *after[1:]]
+        self.check_proofs([], [compare(program(0, True)), compare(changed)])
         for bad in (
-            program(0, True),
             after[:5] + after[6:],
             after[:1] + after[2:],
             [after[0].replace("128", "64", 1), *after[1:]],
             [after[0].replace("offset:128", "offset:64"), *after[1:]],
-            [after[0].replace("s[0:1]", "s[4:5]"), *after[1:]],
         ):
             with self.assertRaises(ValueError):
                 compare(bad)
@@ -2383,7 +2389,8 @@ body: |
 
         # KMCNT retires the kernarg address even without an XCNT wait.
         early = kernel("s6", [ready, "s_mov_b32 s4, 0x3ff", dual, "s_mov_b32 s6, 0"])
-        self.assertEqual(compare(early)[-1], compare(after)[-1])
+        unsafe = after.replace("; CHECK-NEXT: s_wait_xcnt 0x0\n", "")
+        self.check_proofs([compare(early)[-1]], [compare(unsafe)[-1]])
         self.assertIsNone(compare(early.replace(ready, wait)))
 
     def test_sad_rename(self):
@@ -2474,9 +2481,9 @@ define amdgpu_kernel void @f() {{
             self.assertEqual(row[2], "atomic_flow")
             return row[3]
 
-        self.assertIsNone(compare(wait="km"))
         self.check_proofs(
-            [compare()[-1]], [compare(use=6)[-1], compare(store="s[2:3]")[-1]]
+            [compare()[-1]],
+            [compare(wait="km")[-1], compare(use=6)[-1], compare(store="s[2:3]")[-1]],
         )
 
     def test_atomic_copy_liveness(self):
@@ -2575,7 +2582,7 @@ define amdgpu_kernel void @f(<4 x bfloat> %v, bfloat %x) {{
             self.assertEqual(row[2], "bf16_insert")
             return row[3]
 
-        self.assertIsNone(compare(kernel(4, 4)))
+        self.check_proofs([], [compare(kernel(4, 4))[-1]])
         self.assertIsNone(compare(kernel(6, 6, "l")))
 
         def dynamic(index, high):
@@ -2635,8 +2642,7 @@ define amdgpu_kernel void @f(i64 %a, i64 %b) {{
             "v_max3_num_f16 v0.l, v0.l, v0.h, v1.l",
             "s_endpgm",
         ]
-        with self.assertRaisesRegex(ValueError, "pending global load address"):
-            verifier.kernel_trace(ops, {})
+        self.check_proofs([], [verifier.kernel_dataflow(ops, ops)[-1]])
         ops.insert(1, "s_wait_xcnt 0x0")
         with self.assertRaisesRegex(ValueError, "different kernel operations"):
             verifier.kernel_dataflow(ops, [x.replace("v0.h", "v0.l") for x in ops])
@@ -2837,8 +2843,9 @@ define amdgpu_kernel void @f(ptr addrspace(1) %out) {
         (row,) = verifier.cases(old, new)
         self.assertEqual(row[1:3], (2, "cluster_flow"))
         self.assertIsNotNone(row[3])
+        (unsafe,) = verifier.cases(old, early)
+        self.check_proofs([row[3][-1]], [unsafe[3][-1]])
         for bad, reason in [
-            (early, "pending kernarg address"),
             (new.replace("v1, s4", "v1, s0"), "different arithmetic inputs"),
             (new.replace("; CHECK-NEXT: s_wait_kmcnt 0x0\n", ""), "pending scalar load"),
         ]:
@@ -3032,8 +3039,7 @@ define amdgpu_kernel void @f() {{
             with self.assertRaisesRegex(ValueError, "pending scalar load"):
                 verifier.arithmetic_dataflow(old, new[:i] + new[i + 1:], True)
         bad = new[:3] + ["s_mov_b64 s[6:7], 0"] + new[3:]
-        with self.assertRaisesRegex(ValueError, "pending kernarg address"):
-            verifier.arithmetic_dataflow(old, bad, True)
+        self.check_proofs([], [verifier.arithmetic_dataflow(bad, bad, True)[-1]])
 
     def test_packed_fp64_broadcasts(self):
         def kernel(pair, literal, reverse):
@@ -3129,7 +3135,8 @@ define amdgpu_kernel void @f() {{
         wrong = new.replace("s7, 0", "s7, 2")
         self.assertIsNone(compare(old, wrong))
         self.assertIsNone(compare(old, kernel(6, 5)))
-        self.assertIsNone(compare(old.replace("; CHECK-NEXT: s_wait_xcnt 0x0\n", ""), new))
+        unsafe = old.replace("; CHECK-NEXT: s_wait_xcnt 0x0\n", "")
+        self.check_proofs([], [compare(unsafe, new)[-1]])
         self.assertIsNone(compare(old, new.replace("0x50", "0x51")))
         bad = verifier.kernel_dataflow(
             ["s_mul_u64 s[0:1], s[0:1], s[2:3]", "s_endpgm"],
@@ -3242,9 +3249,9 @@ define amdgpu_kernel void @f() {{
             )
             return row
 
-        self.check_proofs([compare("-wait-xcnt")[3][-1]], [])
-        for flag in ("+wait-xcnt", "-wait-xcnt,+wait-xcnt"):
-            self.assertEqual(compare(flag)[4], "pending kernarg address")
+        unsafe = compare("+wait-xcnt")[3][-1]
+        self.assertEqual(compare("-wait-xcnt,+wait-xcnt")[3][-1], unsafe)
+        self.check_proofs([compare("-wait-xcnt")[3][-1]], [unsafe])
 
     def test_workgroup_fields(self):
         field = "s_bfe_u32 s11, ttmp6, 0x40010"
@@ -3328,9 +3335,9 @@ define amdgpu_kernel void @f() {{
         def expand(ops):
             return verifier.expanded_bit_stores(self.bit_load + ops + tail)
 
-        shape, words = expand([first, second])
+        shape, words, events = expand([first, second])
         self.assertEqual(shape, expand([second, first])[0])
-        good = (32, words, expand([second, first])[1])
+        good = verifier.xcnt_proof((32, words, expand([second, first])[1]), events)
         bad = (32, words, expand([second, first.replace("s3", "s2")])[1])
         self.check_proofs([good], [bad])
         with self.assertRaisesRegex(ValueError, "invalid bit destination"):
@@ -3360,12 +3367,14 @@ define amdgpu_kernel void @f() {{
                     "global_store_b128 v0, v[2:5], s[0:1]",
                     "s_endpgm",
                 ]
-            )[1]
+            )[1:]
 
-        good, bad = expand(0), expand(2)
-        self.check_proofs([(32, good[:2], good[2:])], [(32, bad[:2], bad[2:])])
-        with self.assertRaisesRegex(ValueError, "pending bit load or address"):
-            expand(0, waited=False)
+        def proof(words, events):
+            return verifier.xcnt_proof((32, words[:2], words[2:]), events)
+
+        self.check_proofs(
+            [proof(*expand(0))], [proof(*expand(2)), proof(*expand(0, waited=False))]
+        )
         with self.assertRaisesRegex(ValueError, "undefined bit expansion input"):
             expand(1)
         with self.assertRaisesRegex(ValueError, "unwritten scratch lane"):
@@ -3497,12 +3506,12 @@ define amdgpu_kernel void @f() {
         )
         # A branch alone cannot drain SMEM. A VMEM issue drains the address
         # read, but the load result still needs KMCNT.
-        with self.assertRaisesRegex(ValueError, "pending kernarg address"):
-            verifier.async_loop(old, [x for x in new if x != tail[2]])
+        missing = [x for x in new if x != tail[2]]
+        self.check_proofs([], [verifier.async_loop(missing, missing)[-1]])
         with self.assertRaisesRegex(ValueError, "pending scalar load"):
             verifier.async_loop(old, [x for x in new if x != "s_wait_kmcnt 0x0"])
-        with self.assertRaisesRegex(ValueError, "pending global load address"):
-            verifier.async_loop(old, [x.replace("s[6:7], s[6:7]", "s[0:1], s[0:1]") for x in new])
+        late = [x.replace("s[6:7], s[6:7]", "s[0:1], s[0:1]") for x in new]
+        self.check_proofs([], [verifier.async_loop(late, late)[-1]])
 
     def test_async_setup(self):
         def body(ops):
@@ -3629,7 +3638,7 @@ define void @f(ptr addrspace(1) inreg %p) {{
             return row[3]
 
         good = body(2, 2)
-        self.assertIsNone(compare(body(0, 0)))
+        self.check_proofs([], [compare(body(0, 0))[-1]])
         self.assertIsNone(compare(good.replace("s_prefetch_data", "s_prefetch_inst")))
         self.assertIsNone(
             compare(good.replace("; CHECK-NEXT: s_wait_loadcnt 0x0\n", ""))
@@ -3674,10 +3683,13 @@ define void @f(ptr addrspace(1) inreg %p) {{
             "v_nop",
             "global_prefetch_b8 v0, s[64:65] scope:SCOPE_SE",
         ]
-        with self.assertRaisesRegex(ValueError, "pending prefetch address"):
-            verifier.prefetch_trace(prefix + shader, shader=True, xcnt=True)
+        def proof():
+            _, steps, events = verifier.prefetch_trace(prefix + shader, shader=True, xcnt=True)
+            return verifier.xcnt_proof(("trace", steps, steps), events)
+
+        unsafe = proof()
         shader.insert(1, "s_wait_xcnt 0x0")
-        verifier.prefetch_trace(prefix + shader, shader=True, xcnt=True)
+        self.check_proofs([proof()], [unsafe])
 
     def test_indexed_shader_load(self):
         def shader(dst, use, index=2):
