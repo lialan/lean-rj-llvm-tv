@@ -1687,6 +1687,25 @@ define amdgpu_kernel void @f() {{
         )
         self.check_proofs([pair], [bad[-1]])
 
+    def test_wide_xor_shift(self):
+        def ops(lo, word):
+            pair = f"s[{lo}:{lo + 1}]"
+            return [
+                f"s_xor_b64 {pair}, s[0:1], s[2:3]",
+                f"s_lshr_b64 {pair}, {pair}, 31",
+                f"v_mov_b32_e32 v0, s{word}",
+                "buffer_store_b32 v0, off, s[8:11], null",
+                "s_endpgm",
+            ]
+
+        old, new = ops(2, 2), ops(6, 6)
+        good = verifier.arithmetic_dataflow(old, new, True)
+        bad = verifier.kernel_dataflow(old, ops(6, 7))
+        self.check_proofs([good[-1]], [bad[-1]])
+        new[1] = "s_lshr_b64 s[6:7], s[2:3], 31"
+        with self.assertRaisesRegex(ValueError, "different arithmetic inputs"):
+            verifier.arithmetic_dataflow(old, new, True)
+
     def test_store_address_carry(self):
         def ops(lo, hi):
             return [

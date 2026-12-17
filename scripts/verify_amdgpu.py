@@ -2837,6 +2837,7 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False):
         elif re.fullmatch(
             r"s_(?:bcnt1_i32_b(?:32|64)|mul_i32|mul_hi_u32|add_co_u32|and_b32|lshl_b32|not_b32) s<1>, .+"
             r"|s_(?:and|or)_b64 s<2>, .+|s_or_b32 s<1>, .+"
+            r"|s_xor_b64 s<2>, s<2>, s<2>|s_lshr_b64 s<2>, s<2>, 31"
             r"|s_(?:mul_u64|add_nc_u64) s<2>, s<2>, (?:s<2>|0x[\da-f]+)"
             r"|s_lshl_b64 s<2>, s<2>, s<1>|s_add_co_i32 s<1>, s<1>, s<1>"
             r"|s_bfe_u32 s<1>, (?:s<1>|ttmp[67]), 0x[\da-f]+"
@@ -5951,7 +5952,7 @@ def cases(before, after, output=None):
                     )
                     and any(
                         re.match(
-                            r"s_(?:mul_u64|lshl_b64|add_co_i32|add_co_ci_u32|cvt_f32_[iu]32) "
+                            r"s_(?:mul_u64|xor_b32|lshl_b64|add_co_i32|add_co_ci_u32|cvt_f32_[iu]32) "
                             r"|global_store_d16_hi_b16 |buffer_load_(?:u8|b128) .* null offen.* nv$"
                             r"|v_(?:msad_u8|ashr_pk_u8_i32|med3_i32|perm_pk16_b4_u4|pk_\w+) ",
                             x,
