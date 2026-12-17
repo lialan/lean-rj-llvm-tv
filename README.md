@@ -764,7 +764,9 @@ The `kind` column identifies the property proved. Each check has a limited scope
   subset of active lanes selected for the atomic. This includes the
   single-vote lowering. The atomic value, stored data, memory ordering and
   scheduling are outside the proof. With `--llc-output`, supply head assembly.
-* `mir_vote` checks the GFX803 vote input after register bank legalization.
+* `mir_vote` checks the GFX803 vote input and result after register bank legalization.
+  Lean proves that each active lane sees the OR of the active predicates
+  in its aligned group of four lanes.
   Scalar inputs broadcast bit zero to active lanes. Vector comparisons use VCC
   directly. This assumes shared comparison bits and models the SCC copy as
   an active-lane broadcast. With `--llc-output`, supply the head MIR.

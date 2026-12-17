@@ -5889,11 +5889,43 @@ def kernel_field(ir, b):
     return ir, b, dst, (32, ref, (actual[dst],))
 
 
-VOTE_LEMMAS = """
+VOTE_DEF = """
 private def vote {w : Nat} (a : BitVec w) :=
   let q := (a ||| (a >>> 1) ||| (a >>> 2) ||| (a >>> 3)) &&& 0x1111111111111111
   q ||| (q <<< 1) ||| (q <<< 2) ||| (q <<< 3)
+"""
 
+MIR_VOTE_LEMMAS = """
+private def quadAny (a : BitVec 64) (i : Nat) : Bool :=
+  let j := i / 4 * 4
+  a.getLsbD j || a.getLsbD (j + 1) || a.getLsbD (j + 2) || a.getLsbD (j + 3)
+
+private theorem voteLane (a : BitVec 64) (i : Nat) (hi : i < 64) :
+    (vote a).getLsbD i = quadAny a i := by
+  have mask (k : Nat) (hk : k < 64) :
+      (0x1111111111111111 : BitVec 64).getLsbD k = decide (k % 4 = 0) := by
+    exact (by decide +kernel : ∀ j : Fin 64,
+      (0x1111111111111111 : BitVec 64).getLsbD j.val = decide (j.val % 4 = 0)) ⟨k, hk⟩
+  let q := (a ||| (a >>> 1) ||| (a >>> 2) ||| (a >>> 3)) &&& 0x1111111111111111
+  have part (k : Nat) (hk : k < 4) :
+      (q <<< k).getLsbD i = if i % 4 = k then quadAny a i else false := by
+    simp only [q, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_or, BitVec.getLsbD_and,
+      BitVec.getLsbD_ushiftRight, mask (i - k) (by omega)]
+    split
+    · have base : i - k = i / 4 * 4 := by omega
+      simp [hi, show ¬ i < k by omega, base, quadAny, Nat.add_comm]
+    · by_cases h : i < k
+      · simp [h]
+      · simp [show (i - k) % 4 ≠ 0 by omega]
+  have zero := part 0 (by decide)
+  rw [BitVec.shiftLeft_zero] at zero
+  change (q ||| (q <<< 1) ||| (q <<< 2) ||| (q <<< 3)).getLsbD i = _
+  simp only [BitVec.getLsbD_or, zero, part 1 (by decide), part 2 (by decide), part 3 (by decide)]
+  have h : i % 4 = 0 ∨ i % 4 = 1 ∨ i % 4 = 2 ∨ i % 4 = 3 := by omega
+  rcases h with h | h | h | h <;> simp [h]
+"""
+
+VOTE_LEMMAS = """
 private theorem voteResult {w : Nat}
     (h : w = 32 ∨ w = 64) (a : BitVec w) :
     (wqm a).1 = vote a := by
@@ -6923,26 +6955,32 @@ private theorem dotPack (units grid : Int) (neg : Bool) :
 def theorem(name, pair):
     if pair[0] == "vote_vcc":
         return f"""
-theorem {name} (active pred : BitVec 64) :
-    activeMask active pred = active &&& pred := activeMask_eq _ _
+theorem {name} (active pred : BitVec 64) (i : Nat) (hi : i < 64) :
+    activeMask active pred = active &&& pred ∧
+    (vote (activeMask active pred)).getLsbD i = quadAny (active &&& pred) i := by
+  rw [activeMask_eq, voteLane _ i hi]
+  exact ⟨rfl, rfl⟩
 #print axioms {name}
 """
     if pair[0] == "vote_sgpr":
         return f"""
-theorem {name} (active : BitVec 64) (x : BitVec 32) :
-    x &&& 1 = (x.setWidth 1).setWidth 32 ∧
-    cselect active 0 (x &&& 1) = (if x.setWidth 1 = 0 then 0 else active) := by
+theorem {name} (active : BitVec 64) (x : BitVec 32) (i : Nat) (hi : i < 64) :
+    let src := if x.setWidth 1 = 0 then 0 else active
+    let dst := cselect active 0 (x &&& 1)
+    x &&& 1 = (x.setWidth 1).setWidth 32 ∧ dst = src ∧
+      (vote dst).getLsbD i = quadAny src i := by
   have low : x &&& 1 = (x.setWidth 1).setWidth 32 := by
     apply BitVec.eq_of_getLsbD_eq
     intro i hi
     simp [BitVec.getLsbD_setWidth]
     grind
-  refine ⟨low, ?_⟩
-  simp only [cselect, BitVec.and_assoc, BitVec.and_self, low]
-  have h : x.setWidth 1 = 0 ∨ x.setWidth 1 = 1 := by
-    generalize x.setWidth 1 = b
-    exact (by decide +kernel : ∀ y : BitVec 1, y = 0 ∨ y = 1) b
-  rcases h with h|h <;> simp [h] <;> decide +kernel
+  have broadcast : cselect active 0 (x &&& 1) = (if x.setWidth 1 = 0 then 0 else active) := by
+    simp only [cselect, BitVec.and_assoc, BitVec.and_self, low]
+    have h : x.setWidth 1 = 0 ∨ x.setWidth 1 = 1 := by
+      generalize x.setWidth 1 = b
+      exact (by decide +kernel : ∀ y : BitVec 1, y = 0 ∨ y = 1) b
+    rcases h with h|h <;> simp [h] <;> decide +kernel
+  exact ⟨low, broadcast, by simp only [broadcast, voteLane _ i hi]⟩
 #print axioms {name}
 """
     if pair[0] == "wqm_atomic":
@@ -8046,7 +8084,16 @@ def verify(out, proofs):
     goals = {name: pair for pair, name in proofs.items()}
 
     prelude = IMPORTS + LEMMAS
-    if any(pair[0] in ("wqm_vote", "wqm_branch", "wqm_both", "wqm_kill", "wqm_phi_kill", "wqm_atomic") for pair in goals.values()):
+    kinds = {pair[0] for pair in goals.values()}
+    mir_votes = kinds & {"vote_sgpr", "vote_vcc"}
+    asm_votes = kinds & {
+        "wqm_vote", "wqm_branch", "wqm_both", "wqm_kill", "wqm_phi_kill", "wqm_atomic",
+    }
+    if mir_votes or asm_votes:
+        prelude += VOTE_DEF
+    if mir_votes:
+        prelude += MIR_VOTE_LEMMAS
+    if asm_votes:
         prelude += VOTE_LEMMAS
     if any(pair[-1] in ("bit_select", "scalar_bit_select") for pair in goals.values()):
         prelude += BIT_SELECT_LEMMAS
