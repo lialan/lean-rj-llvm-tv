@@ -768,8 +768,15 @@ The `kind` column identifies the property proved. Each check has a limited scope
   Lean proves that rank zero selects the first active lane and that the wave
   delta and each active lane's stored word agree with serialized lane order.
   This assumes a shared atomic address and a broadcast of its prior word.
-  Varying addends, memory ordering, the final contents of the output buffer
-  and scheduling are outside this proof. With `--llc-output`, supply head assembly.
+  For varying addends combined by DPP, the extractor checks the complete
+  instruction sequence apart from scheduling and waits. Lean tracks ordered
+  lists of input lanes through the four row shifts and cross-row broadcasts.
+  It checks the total and each exclusive prefix for both the whole-wave shift
+  and the row shift with boundary repairs. Inactive inputs contribute zero.
+  This uses a local model of lane routing. The uncombined GFX6 path checks
+  the store guard and register flow only. Memory ordering, the final contents
+  of the output buffer and scheduling are outside these proofs.
+  With `--llc-output`, supply head assembly.
 * `mir_vote` checks the GFX803 vote input and result after register bank legalization.
   Lean proves that each active lane sees the OR of the active predicates
   in its aligned group of four lanes.

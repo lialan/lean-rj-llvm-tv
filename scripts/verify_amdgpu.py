@@ -5961,6 +5961,34 @@ private theorem rankCount (p : Nat → Bool) (i : Nat) :
   by_cases h : i ≤ 32
   · simp [Nat.min_eq_left h, Nat.sub_eq_zero_of_le h]
   · rw [Nat.min_eq_right (by omega), ← List.countP_append, ← List.range_add, Nat.add_sub_of_le (by omega)]
+
+private theorem rankZero {w : Nat} (hw : w ≤ 64) (p : Nat → Bool) (i : Fin w) :
+    BitVec.ofNat 32 (laneRank p i) = 0 ↔ ∀ j < i.val, p j = false := by
+  have b := List.countP_le_length (p := p) (l := List.range i.val)
+  rw [List.length_range] at b
+  rw [rankCount, ← BitVec.toNat_inj, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+  simp [List.countP_eq_zero]
+
+-- Lists denote sums of the indexed words modulo 2^32. Concatenation
+-- represents addition, preserving repeated inputs as well as their order.
+private def rowStep (d : Nat) (xs : Nat → List Nat) (i : Nat) :=
+  if i % 16 < d then xs i else xs (i - d) ++ xs i
+
+private def inclusive (i : Nat) :=
+  let rows := rowStep 8 (rowStep 4 (rowStep 2 (rowStep 1 (fun j => [j]))))
+  let pairs := fun j => if j / 16 % 2 = 1 then rows (j / 16 * 16 - 1) ++ rows j else rows j
+  if i / 16 ≥ 2 then pairs 31 ++ pairs i else pairs i
+
+private def shifted (wave : Bool) (i : Nat) :=
+  if i == 0 then [] else
+  if wave || i % 16 != 0 then inclusive (i - 1)
+  else if i == 16 then inclusive 15
+  else if i == 32 then inclusive 31
+  else if i == 48 then inclusive 47
+  else []
+
+private def scanSum (value : Nat → BitVec 32) (xs : List Nat) :=
+  (xs.map value).sum
 """
 
 VOTE_LEMMAS = """
@@ -6352,116 +6380,150 @@ def vote_phi_kill(fn, ir, ops, triple):
     return ("wqm_phi_kill",)
 
 
-def atomic_vote_masks(ops, width, varying):
-    # Keep every branch, label, EXEC operation and write to a saved mask.
-    # The inner comparison may pick any subset of active lanes.
+def atomic_scan(width, gfx, inner):
+    # All-lane intervals run the DPP sums with inactive inputs zeroed.
+    # MBCNT must instead run with the original EXEC.
+    ex = "exec" if width == 64 else "exec_lo"
+    widen = f"s_or_saveexec_b{width} {inner}, -1"
+    narrow = f"s_mov_b{width} {ex}, {inner}"
+    carry = "vcc, " if gfx == 8 else ""
+    if gfx < 10:
+        steps = [
+            widen, "v_mov_b32_e32 v1, 0", narrow,
+            "v_mbcnt_lo_u32_b32 v3, exec_lo, 0", "v_mbcnt_hi_u32_b32 v3, exec_hi, v3",
+            widen, f"v_cndmask_b32_e64 v2, 0, v0, {inner}",
+        ]
+        add = f"v_add_u32_dpp v2, {carry}v2, v2"
+    else:
+        steps = [widen]
+        if gfx == 13 and width == 32:
+            steps.append("v_dual_cndmask_b32 v1, 0, v0, s10 :: v_dual_mov_b32 v3, 0")
+        else:
+            steps += [f"v_cndmask_b32_e64 v1, 0, v0, {inner}", "v_mov_b32_e32 v3, 0"]
+        add = "v_add_nc_u32_dpp v1, v1, v1"
+    steps += [
+        f"{add} row_shr:{d} row_mask:0xf bank_mask:0xf bound_ctrl:1" for d in (1, 2, 4, 8)
+    ]
+    if gfx < 10:
+        return steps + [
+            f"{add} row_bcast:15 row_mask:0xa bank_mask:0xf",
+            f"{add} row_bcast:31 row_mask:0xc bank_mask:0xf",
+            "v_readlane_b32 s14, v2, 63",
+            "v_mov_b32_dpp v1, v2 wave_shr:1 row_mask:0xf bank_mask:0xf", narrow,
+        ]
+
+    # PERMLANEX16 supplies the previous row's total to odd rows.
+    add = "v_add_nc_u32_dpp v1, v2, v1 quad_perm:[0,1,2,3]"
+    steps += ["v_permlanex16_b32 v2, v1, -1, -1", f"{add} row_mask:0xa bank_mask:0xf"]
+    if width == 64:
+        steps += [
+            "v_readlane_b32 s14, v1, 31", "v_mov_b32_e32 v2, s14",
+            f"{add} row_mask:0xc bank_mask:0xf",
+        ]
+    else:
+        steps.append("v_readlane_b32 s12, v1, 31")
+    steps.append("v_mov_b32_dpp v3, v1 row_shr:1 row_mask:0xf bank_mask:0xf")
+    lo = "v_mbcnt_lo_u32_b32 v0, exec_lo, 0"
+    if width == 32:
+        return steps + [
+            "v_readlane_b32 s11, v1, 15", narrow, lo, widen, "v_writelane_b32 v3, s11, 16", narrow,
+        ]
+    return steps + [
+        "v_readlane_b32 s14, v1, 15", "v_readlane_b32 s15, v1, 31",
+        "v_writelane_b32 v3, s14, 16", narrow, lo, widen,
+        "v_readlane_b32 s14, v1, 63", "v_readlane_b32 s16, v1, 47",
+        "v_writelane_b32 v3, s15, 32", narrow, "v_mbcnt_hi_u32_b32 v0, exec_hi, v0",
+        widen, "v_writelane_b32 v3, s16, 48", narrow,
+    ]
+
+
+def atomic_vote_masks(ops, width, varying, gfx):
     ex, cc, _, _ = vote_registers(width)
     if width == 64:
         result, first, outer, inner = "s[4:5]", "s[8:9]", "s[10:11]", "s[12:13]"
-        scratch, count = "s1[456]", "s[14:15]"
+        word, count = "s14", "s[14:15]"
     else:
         result, first, outer, inner = "s4", "s8", "s9", "s10"
-        scratch, count = "s1[12]", "s11"
+        word, count = "s11", "s11"
     mov = f"s_mov_b{width}"
     expand = f"s_wqm_b{width}"
     save = f"s_and_saveexec_b{width}"
     restore = f"s_or_b{width} {ex}, {ex},"
     combine = f"s_and_b{width} {result},"
-    final_vote = f"{expand} {result}, {ex}"
     trace = []
     for line in ops:
         op = assembly_item(line, False)
-        if not op or op.split()[0] in (
+        if op and op.split()[0] not in (
             "s_delay_alu", "s_nop", "s_waitcnt", "s_waitcnt_depctr", "s_wait_loadcnt",
         ):
-            continue
-        if not varying:
-            if re.fullmatch(r"buffer_atomic_add(?:_u32)? v1, off, s\[4:7\], (?:0 glc|null th:TH_ATOMIC_RETURN)", op):
-                op = "atomic"
-            elif re.fullmatch(r"buffer_store_(?:b32|dword) v0, off, s\[0:3\], (?:0|null)", op):
-                op = "store"
             trace.append(op)
-            continue
-        if re.fullmatch(
-            r"v_(?:add(?:_nc)?_u32_(?:dpp|e32)|cndmask_b32_e64|mad_u32_u24|"
-            r"mbcnt_(?:lo|hi)_u32_b32(?:_e32|_e64)?|mov_b32_(?:dpp|e32)|"
-            r"permlanex16_b32|writelane_b32) v\d+, (?!.*::).+", op
-        ) or op == "v_dual_cndmask_b32 v1, 0, v0, s10 :: v_dual_mov_b32 v3, 0":
-            continue
-        if (
-            re.fullmatch(rf"v_readlane_b32 {scratch}, v\d+, \d+", op)
-            or op == f"{mov} {count}, {ex}"
-            or re.fullmatch(rf"s_mul_i32 {scratch}, {scratch}, 5", op)
-        ):
-            continue
-        # The atomic return can reuse s4 only before the final vote. BCNT
-        # also writes SCC, which the branch needs after the last AND.
-        if final_vote not in trace and (
-            re.fullmatch(r"v_readfirstlane_b32 s4, v[01]", op)
-            or re.fullmatch(rf"s_bcnt1_i32_b{width} {scratch}, {re.escape(count)}", op)
-        ):
-            continue
-        if re.fullmatch(r"buffer_atomic_add(?:_u32)? v[01], off, s\[4:7\], (?:0 glc|null th:TH_ATOMIC_RETURN)", op):
-            op = "atomic"
-        elif re.fullmatch(r"buffer_store_(?:b32|dword) v[034], off, s\[0:3\], (?:0|null)", op):
-            op = "store"
-        trace.append(op)
 
     label = ".LBB1" if varying else ".LBB0"
-    single = varying and width == 64 and trace[:1] == ["atomic"]
+    single = varying and gfx == 6
+    legacy = varying and gfx in (8, 9)
+    data = "v0" if varying else "v1"
+    stored = "v3" if legacy else "v4" if varying and not single else "v0"
+    atomic = "buffer_atomic_add_u32" if gfx >= 11 else "buffer_atomic_add"
+    store = "buffer_store_b32" if gfx >= 11 else "buffer_store_dword"
+    flags = "null th:TH_ATOMIC_RETURN" if gfx == 13 else "0 glc"
+    atomic = f"{atomic} {data}, off, s[4:7], {flags}"
+    store = f"{store} {stored}, off, s[0:3], {'null' if gfx == 13 else '0'}"
     if single:
-        expected = ["atomic"]
+        expected = [atomic]
     else:
         vote, copy = f"{expand} {first}, {ex}", f"{mov} {inner}, {ex}"
-        if varying and trace[:1] == [f"{mov} {outer}, {ex}"]:
+        if legacy:
             expected = [f"{mov} {outer}, {ex}", vote, f"{mov} {inner}, {outer}"]
         elif varying:
             expected = [f"{mov} {first}, {ex}", f"{mov} {inner}, {first}", vote]
         else:
-            expected = [vote, copy] if trace[:1] == [vote] else [copy, vote]
+            expected = [vote, copy] if gfx < 10 else [copy, vote]
         expected += [f"{save} {outer}, {inner}", f"s_cbranch_execz {label}_4"]
+        cmpx = not varying and gfx >= 11
         if varying:
-            # Each all-lanes interval must restore the exact saved EXEC.
-            widen = f"s_or_saveexec_b{width} {inner}, -1"
-            expected += [widen, f"{mov} {ex}, {inner}"] * trace.count(widen)
-        cmpx = "v_cmpx_eq_u32_e32 0, v0" in trace
-        if not varying:
-            # The count copy must precede election. MBCNT uses the original
-            # EXEC even when the independent scalar copies move between halves.
-            lo = "v_mbcnt_lo_u32_b32"
-            hi = "v_mbcnt_hi_u32_b32"
-            legacy = f"{lo}_e64 v0, exec_lo, 0" in trace
-            expected.append(f"{lo}{'_e64' if legacy else ''} v0, exec_lo, 0")
+            expected += atomic_scan(width, gfx, inner)
+        else:
+            lo = "_e64" if gfx == 6 else ""
+            hi = "_e32" if gfx == 6 else ""
+            expected.append(f"v_mbcnt_lo_u32_b32{lo} v0, exec_lo, 0")
             copies = [f"{mov} {count}, {ex}"] + ([copy] if cmpx else [])
             if width == 64:
-                high = f"{hi}{'_e32' if legacy else ''} v0, exec_hi, v0"
-                copies.insert(0 if trace[len(expected):][:1] == [high] else len(copies), high)
+                copies.insert(0 if gfx < 10 else len(copies), f"v_mbcnt_hi_u32_b32{hi} v0, exec_hi, v0")
             expected += copies
         if cmpx:
-            if varying:
-                expected.append(copy)
             expected.append("v_cmpx_eq_u32_e32 0, v0")
         else:
-            rank = "v3" if varying and f"v_cmp_eq_u32_e32 {cc}, 0, v3" in trace else "v0"
+            rank = "v3" if legacy else "v0"
             expected += [f"v_cmp_eq_u32_e32 {cc}, 0, {rank}", f"{save} {inner}, {cc}"]
         expected.append(f"s_cbranch_execz {label}_3")
-        if not varying:
-            word = "s14" if width == 64 else "s11"
+        if varying:
+            expected.append(f"v_mov_b32_e32 v0, {'s14' if width == 64 else 's12'}")
+        else:
             expected += [
                 f"s_bcnt1_i32_b{width} {word}, {count}", f"s_mul_i32 {word}, {word}, 5",
                 f"v_mov_b32_e32 v1, {word}",
             ]
-        expected += ["atomic", f"{label}_3:", f"{restore} {inner}"]
-        if not varying:
-            expected += ["v_readfirstlane_b32 s4, v1", "v_mad_u32_u24 v0, 5, v0, s4"]
+        expected += [atomic, f"{label}_3:", f"{restore} {inner}", f"v_readfirstlane_b32 s4, {data}"]
+        if varying:
+            add = "v_add_u32_e32" if legacy else "v_add_nc_u32_e32"
+            carry = "vcc, " if gfx == 8 else ""
+            expected += [
+                f"v_mov_b32_e32 v0, {'v1' if legacy else 'v3'}", f"{add} {stored}, {carry}s4, v0",
+            ]
+        else:
+            expected.append("v_mad_u32_u24 v0, 5, v0, s4")
         expected += [f"{label}_4:", f"{restore} {outer}"]
-    expected.append(final_vote)
+    expected.append(f"{expand} {result}, {ex}")
     if not single:
         expected.append(f"{combine} {first}, {result}")
     end = label + ("_2" if single else "_6")
-    expected += [f"{combine} {result}, {ex}", f"s_cbranch_scc0 {end}", "store", end + ":", "s_endpgm"]
-    require(trace == expected, "unmatched atomic vote masks or branches")
-    return ("wqm_atomic" if varying else "wqm_constant"), width
+    expected += [f"{combine} {result}, {ex}", f"s_cbranch_scc0 {end}", store, end + ":", "s_endpgm"]
+    require(trace == expected, "unmatched atomic vote data, masks or branches")
+    if single:
+        return "wqm_atomic", width
+    if varying:
+        return "wqm_scan", width, legacy
+    return "wqm_constant", width
 
 
 def atomic_vote_cases(before, after, output):
@@ -6509,11 +6571,11 @@ def atomic_vote_cases(before, after, output):
                 if output:
                     actual = function_output(output(line, head_only=True)[-1], fn, ASSEMBLY_TARGETS[triple], full=True)
                     require(actual == [assembly_item(x, True) for x in ops], "emitted atomic vote differs")
-                pair = atomic_vote_masks(ops, width, varying)
+                pair = atomic_vote_masks(ops, width, varying, int(triple.removeprefix("amdgpu").split(".")[0]))
             except ValueError as e:
                 yield fn, line, "atomic_vote", None, str(e)
             else:
-                scope = "store mask" if varying else "store mask, atomic delta and old words"
+                scope = "store mask" if pair[0] == "wqm_atomic" else "store mask, atomic delta and old words"
                 yield fn, line, "atomic_vote", (ir, ops, scope, pair), ""
 
 
@@ -7113,6 +7175,26 @@ theorem {name} (active : BitVec 64) (x : BitVec 32) (i : Nat) (hi : i < 64) :
   exact ⟨low, broadcast, by simp only [broadcast, voteLane (by decide) _ i hi]⟩
 #print axioms {name}
 """
+    if pair[0] == "wqm_scan":
+        _, width, legacy = pair
+        wave = str(legacy).lower()
+        return f"""
+theorem {name} (active pred : BitVec {width}) (old : BitVec 32) (x : Nat → BitVec 32)
+    (i : Fin {width}) :
+    let p := active.getLsbD
+    let value := fun j => if p j then x j else 0
+    atomicMasks active pred ∧
+      (BitVec.ofNat 32 (laneRank p i) = 0 ↔ ∀ j < i.val, p j = false) ∧
+      (∀ a b, scanSum value (a ++ b) = scanSum value a + scanSum value b) ∧
+      old + scanSum value (inclusive {width - 1}) = old + scanSum value (List.range {width}) ∧
+      old + scanSum value (shifted {wave} i) = old + scanSum value (List.range i) := by
+  refine ⟨atomicMasksOk (by decide) active pred, rankZero (by decide) _ i, ?_, ?_, ?_⟩
+  · simp [scanSum, List.sum_append]
+  · rw [show inclusive {width - 1} = List.range {width} by decide +kernel]
+  · have order : ∀ j : Fin {width}, shifted {wave} j = List.range j := by decide +kernel
+    rw [order i]
+#print axioms {name}
+"""
     if pair[0] in ("wqm_atomic", "wqm_constant"):
         width = pair[1]
         if pair[0] == "wqm_atomic":
@@ -7129,14 +7211,13 @@ theorem {name} (active pred : BitVec {width}) (old : BitVec 32) (i : Fin {width}
     atomicMasks active pred ∧ (rank = 0 ↔ ∀ j < i.val, p j = false) ∧
       old + mulI32 total 5 = serialAdd p old {width} ∧
       integerMadLane 24 false false 0 0 5 rank old = serialAdd p old i := by
-  refine ⟨atomicMasksOk (by decide) active pred, ?_⟩
+  refine ⟨atomicMasksOk (by decide) active pred, rankZero (by decide) _ i, ?_⟩
   have b := List.countP_le_length (p := active.getLsbD) (l := List.range i.val)
   rw [List.length_range] at b
   have small : (List.range i.val).countP active.getLsbD < 64 := by omega
   have exactRank : (BitVec.ofNat 32 ((List.range i.val).countP active.getLsbD)).toNat =
       (List.range i.val).countP active.getLsbD := Nat.mod_eq_of_lt (by omega)
-  simp only [rankCount, serialCount, mulI32, madRank _ _ (exactRank ▸ small)]
-  simp [← BitVec.toNat_inj, exactRank, List.countP_eq_zero]
+  simp only [rankCount, serialCount, mulI32, and_self, madRank _ _ (exactRank ▸ small)]
 #print axioms {name}
 """
     if pair[0] == "wqm_phi_kill":
@@ -8264,11 +8345,11 @@ def verify(out, proofs):
     kinds = {pair[0] for pair in goals.values()}
     mir_votes = kinds & {"vote_sgpr", "vote_vcc"}
     asm_votes = kinds & {
-        "wqm_vote", "wqm_branch", "wqm_both", "wqm_kill", "wqm_phi_kill", "wqm_atomic", "wqm_constant",
+        "wqm_vote", "wqm_branch", "wqm_both", "wqm_kill", "wqm_phi_kill", "wqm_atomic", "wqm_constant", "wqm_scan",
     }
     if mir_votes or asm_votes:
         prelude += VOTE_LANES
-    if "wqm_constant" in kinds:
+    if kinds & {"wqm_constant", "wqm_scan"}:
         prelude += ATOMIC_LEMMAS
     if asm_votes:
         prelude += VOTE_LEMMAS
@@ -14313,7 +14394,7 @@ def render_comment(template, base, head, totals, revision):
         ),
         "atomic_vote": (
             "atomic shader store masks",
-            "We checked EXEC restoration and the store guard for two true votes. For constant adds we checked election, the delta and old words under serialized lane order and population-count semantics. This excludes memory order and timing.",
+            "We checked EXEC restoration and the store guard for two true votes. For combined adds we checked election, the delta and old words under serialized lane order, prefix-count and lane-routing semantics. This excludes memory order and timing.",
         ),
         "mir_vote": (
             "legalized quad votes",

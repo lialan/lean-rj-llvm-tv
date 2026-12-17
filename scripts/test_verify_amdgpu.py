@@ -790,14 +790,32 @@ s_wqm_b32 s8, exec_lo
 s_and_saveexec_b32 s9, s10
 s_cbranch_execz .LBB1_4
 s_or_saveexec_b32 s10, -1
+v_cndmask_b32_e64 v1, 0, v0, s10
+v_mov_b32_e32 v3, 0
+v_add_nc_u32_dpp v1, v1, v1 row_shr:1 row_mask:0xf bank_mask:0xf bound_ctrl:1
+v_add_nc_u32_dpp v1, v1, v1 row_shr:2 row_mask:0xf bank_mask:0xf bound_ctrl:1
+v_add_nc_u32_dpp v1, v1, v1 row_shr:4 row_mask:0xf bank_mask:0xf bound_ctrl:1
+v_add_nc_u32_dpp v1, v1, v1 row_shr:8 row_mask:0xf bank_mask:0xf bound_ctrl:1
+v_permlanex16_b32 v2, v1, -1, -1
+v_add_nc_u32_dpp v1, v2, v1 quad_perm:[0,1,2,3] row_mask:0xa bank_mask:0xf
+v_readlane_b32 s12, v1, 31
+v_mov_b32_dpp v3, v1 row_shr:1 row_mask:0xf bank_mask:0xf
+v_readlane_b32 s11, v1, 15
+s_mov_b32 exec_lo, s10
+v_mbcnt_lo_u32_b32 v0, exec_lo, 0
+s_or_saveexec_b32 s10, -1
+v_writelane_b32 v3, s11, 16
 s_mov_b32 exec_lo, s10
 v_cmp_eq_u32_e32 vcc_lo, 0, v0
 s_and_saveexec_b32 s10, vcc_lo
 s_cbranch_execz .LBB1_3
+v_mov_b32_e32 v0, s12
 buffer_atomic_add v0, off, s[4:7], 0 glc
 .LBB1_3:
 s_or_b32 exec_lo, exec_lo, s10
 v_readfirstlane_b32 s4, v0
+v_mov_b32_e32 v0, v3
+v_add_nc_u32_e32 v4, s4, v0
 .LBB1_4:
 s_or_b32 exec_lo, exec_lo, s9
 s_wqm_b32 s4, exec_lo
@@ -808,15 +826,23 @@ buffer_store_dword v4, off, s[0:3], 0
 .LBB1_6:
 s_endpgm"""
         for old, new in [
+            ("v1, 0, v0, s10", "v1, 0, v0, s8"),
+            ("row_shr:8", "row_shr:4"),
+            ("row_mask:0xa", "row_mask:0xc"),
+            ("s12, v1, 31", "s12, v1, 15"),
+            ("v3, s11, 16", "v3, s11, 17"),
+            ("store_dword v4", "store_dword v3"),
             ("s_mov_b32 exec_lo, s10", "s_mov_b32 exec_lo, s8"),
             ("s4, s8, s4", "s4, s9, s4"),
             ("s_cbranch_execz .LBB1_3", "s_cbranch_execz .LBB1_4"),
             ("s4, v0", "s8, v0"),
         ]:
             with self.assertRaises(ValueError):
-                verifier.atomic_vote_masks(ops.replace(old, new).splitlines(), 32, True)
-        pair = verifier.atomic_vote_masks(ops.splitlines(), 32, True)
-        self.check_proofs([pair, row(text, asm)[-1]], [])
+                verifier.atomic_vote_masks(ops.replace(old, new).splitlines(), 32, True, 10)
+        pair = verifier.atomic_vote_masks(ops.splitlines(), 32, True, 10)
+        self.check_proofs(
+            [pair, row(text, asm)[-1], ("wqm_scan", 64, True), ("wqm_scan", 64, False)], []
+        )
 
     def test_constant_atomic_vote(self):
         ops = """s_mov_b64 s[12:13], exec
@@ -856,8 +882,8 @@ s_endpgm"""
             ("store_b32 v0", "store_b32 v1"),
         ]:
             with self.subTest(old=old), self.assertRaises(ValueError):
-                verifier.atomic_vote_masks(ops.replace(old, new).splitlines(), 64, False)
-        pair = verifier.atomic_vote_masks(ops.splitlines(), 64, False)
+                verifier.atomic_vote_masks(ops.replace(old, new).splitlines(), 64, False, 13)
+        pair = verifier.atomic_vote_masks(ops.splitlines(), 64, False, 13)
         self.check_proofs([pair, ("wqm_constant", 32)], [])
 
     def test_vote_phi_kill(self):
