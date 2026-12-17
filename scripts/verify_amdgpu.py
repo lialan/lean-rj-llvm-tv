@@ -3812,12 +3812,7 @@ def fp64_signs(ops):
 
 
 def fp64_sign_output(text, fn):
-    require(
-        re.findall(r'^\s*\.amd_amdgpu_isa "([^"]+)"$', text, re.M)
-        == ["amdgpu12.51-unknown-unknown-unknown-gfx1251"],
-        "wrong vector target",
-    )
-    ops = kernel_output(text, fn, None)
+    ops = kernel_output(text, fn, "amdgpu12.51-unknown-unknown-unknown-gfx1251")
     return ops, fp64_signs(ops)
 
 
@@ -6646,9 +6641,10 @@ def kernel_cases(before, after):
 
 
 def function_output(text, fn, target):
-    targets = re.findall(r"^[ \t]*\.amdgcn_target\b(.*)$", text, re.M)
+    directive = "amdgcn_target" if "-amdhsa-" in target else "amd_amdgpu_isa"
+    targets = re.findall(r"^[ \t]*\.(amdgcn_target|amd_amdgpu_isa)\b(.*)$", text, re.M)
     require(
-        [value.strip() for value in targets] == ([f'"{target}"'] if target else []),
+        [(key, value.strip()) for key, value in targets] == [(directive, f'"{target}"')],
         "wrong kernel target",
     )
     blocks = re.findall(
@@ -7059,13 +7055,11 @@ def tensor_cases(after, output):
 def wmma_scales(text, fn, mode):
     if mode is None:
         require(
-            re.findall(r'^\s*\.amd_amdgpu_isa "([^"]+)"$', text, re.M)
-            == ["amdgpu12.50-unknown-unknown-unknown-gfx1250"]
-            and re.findall(r"^; (?:ScratchSize|Occupancy): .+$", text, re.M)
+            re.findall(r"^; (?:ScratchSize|Occupancy): .+$", text, re.M)
             == ["; ScratchSize: 0", "; Occupancy: 1"],
-            "unexpected WMMA target, scratch size or occupancy",
+            "unexpected WMMA scratch size or occupancy",
         )
-        ops = kernel_output(text, fn, None)
+        ops = kernel_output(text, fn, "amdgpu12.50-unknown-unknown-unknown-gfx1250")
         lines = [x for x in ops if "wmma" in x]
         pattern = (
             r"v_wmma_scale_f32_16x16x128_f8f6f4 (?:v\[\d+:\d+\], ){3}0, "
@@ -7694,8 +7688,12 @@ def cases(before, after, output=None):
                         "incomplete infinity checks",
                     )
                     if output:
-                        # The bare triples emit no .amdgcn_target.
-                        ops = function_output(output(line)[-1], fn, None)
+                        triple = (
+                            "amdgpu12.50-unknown-unknown-unknown-gfx1250"
+                            if "-mtriple=amdgpu12.50 " in runs[line][0]
+                            else "amdgpu13.10-unknown-unknown-unknown-gfx1310"
+                        )
+                        ops = function_output(output(line)[-1], fn, triple)
                         b = [x for x in ops if not x.startswith("s_delay_alu ")]
                     if ir[0].startswith("define void "):
                         extract = fp8_call
@@ -7721,7 +7719,11 @@ def cases(before, after, output=None):
                     )
                     expected = contiguous_checks(body, new, fn, "s_set_pc_i64 s[30:31]")
                     if output:
-                        triple = "amdgpu13.10-amd-amdhsa-unknown-gfx1310" if target[1] else None
+                        triple = (
+                            "amdgpu13.10-amd-amdhsa-unknown-gfx1310"
+                            if target[1]
+                            else "amdgpu13.10-unknown-unknown-unknown-gfx1310"
+                        )
                         ops = function_output(output(line)[-1], fn, triple)
                         require(
                             ops == [x.partition(";")[0].strip() for x in expected],

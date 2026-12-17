@@ -903,7 +903,16 @@ ret i8 %r
             self.assertEqual(row[-1], bad)
             self.assertIsNone(extract(ops[1:], target=target, strict=True))
         self.assertIsNone(extract(ops, target="13.10"))
-        asm = "f:\n" + "\n".join(ops) + "\n.Lfunc_end0:\n"
+        gfx12 = '.amd_amdgpu_isa "amdgpu12.50-unknown-unknown-unknown-gfx1250"\n'
+        gfx13 = '.amd_amdgpu_isa "amdgpu13.10-unknown-unknown-unknown-gfx1310"\n'
+        body = "f:\n" + "\n".join(ops) + "\n.Lfunc_end0:\n"
+        asm = gfx12 + body
+        self.assertIsNone(extract(ops, lambda _: [body]))
+        self.assertIsNone(extract(ops, lambda _: [gfx13 + body]))
+        self.assertIsNone(extract(ops, lambda _: [asm], target="13.10", strict=True))
+        self.assertEqual(
+            extract(ops, lambda _: [gfx13 + body], target="13.10", strict=True)[-1], bad
+        )
         self.assertEqual(
             extract(ops, lambda _: [asm.replace("0x7c", "0x7b")])[-1], fixed
         )
@@ -1139,14 +1148,20 @@ ret i8 %r
             (row,) = verifier.cases("", source, lambda _: [output])
             return row[3]
 
-        self.assertIsNotNone(check(text, asm))
+        isa = '.amd_amdgpu_isa\t"amdgpu13.10-unknown-unknown-unknown-gfx1310"\n'
+        self.assertIsNone(check(text, asm))
+        self.assertIsNone(check(text, isa.replace("gfx1310", "gfx1250") + asm))
+        self.assertIsNone(check(text, isa + isa + asm))
+        self.assertIsNone(check(hsa, target + isa + asm))
         self.assertIsNotNone(check(hsa, target + asm))
         self.assertIsNotNone(check(hsa, target.replace(" ", "\t") + asm))
         self.assertIsNone(check(text, target + asm))
         self.assertIsNone(check(text, target.replace(" ", "\t") + asm))
         self.assertIsNone(check(hsa, target + target.replace(" ", "\t") + asm))
-        self.assertIsNone(check(text, asm.replace("f:", "f: v_mov_b32_e32 v0, 0")))
         self.assertIsNone(check(hsa, target.replace("gfx1310", "gfx1250") + asm))
+        asm = isa + asm
+        self.assertIsNotNone(check(text, asm))
+        self.assertIsNone(check(text, asm.replace("f:", "f: v_mov_b32_e32 v0, 0")))
         self.assertIsNone(check(text, asm.replace("v0, v0", "v1, v0")))
         self.assertIsNone(check(text, asm.replace("1), 0", "1), 1")))
         self.assertIsNone(check(text, asm + asm))

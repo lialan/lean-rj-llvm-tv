@@ -612,8 +612,9 @@ The `kind` column identifies the property proved. Each check has a limited scope
   GFX900 return bytes for positive infinity or a packed positive/negative
   pair with the IR saturation flag. These checks exclude finite rounding.
   With `--llc-output`, these checks use the emitted head instructions in place of
-  FileCheck expectations. The bare triples have no `.amdgcn_target`
-  directive, so their targets are trusted. A proved disagreement is reported as `MISMATCH`.
+  FileCheck expectations. The output must have exactly one matching target
+  directive, `.amd_amdgpu_isa` for bare triples or `.amdgcn_target` for HSA.
+  A proved disagreement is reported as `MISMATCH`.
 * `fp8` checks the GFX13 saturation mode bracket and packed result bytes.
   Lean widens half inputs with `Half.f16ToF32` and compares saturated OCP
   round-to-nearest-even with `Narrow.narrowFp8` controlled by MODE bit 23.
@@ -631,7 +632,7 @@ The `kind` column identifies the property proved. Each check has a limited scope
   With `--llc-output`, GFX1310 `fp8`, `fp8_product`, `fp8_argument` and
   `ovfl` require the full head
   instruction sequence to match contiguous checks, including ALU delays.
-  The HSA target directive must match. Bare triples rely on file provenance.
+  The same target directive checks apply here.
   These checks assume a clear bit at entry. Calls may leave either value. MIR
   checks omit the return requirement for explicit mode writes and kernel exits.
   For an explicit set followed by a builtin and a saturating conversion,
