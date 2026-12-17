@@ -7734,6 +7734,7 @@ def mir_exec(src, dst, body, *, wave=None):
         "saved EXEC clobbers compare input",
     )
     ex = "$exec" if bits == 64 else "$exec_lo"
+    tmp = ""
     if "SAVEEXEC" in a[saved]:
         require(
             a[saved]
@@ -7745,7 +7746,8 @@ def mir_exec(src, dst, body, *, wave=None):
         require(len(a) >= saved + 3, "missing EXEC write")
         tmp = a[saved + 1].split()[0]
         require(
-            a[saved : saved + 3]
+            re.fullmatch(r"\$sgpr\d+_sgpr\d+" if bits == 64 else r"\$sgpr\d+", tmp)
+            and a[saved : saved + 3]
             == [
                 f"{save} = COPY {ex}, implicit-def {ex}",
                 f"{tmp} = S_AND_B{bits} {save}, {pred}, implicit-def dead $scc",
@@ -7766,13 +7768,14 @@ def mir_exec(src, dst, body, *, wave=None):
         "unsupported successor",
     )
     retained = b[:index] == a[:i] + mid + [f"{save} = S_MOV_B{bits} {ex}"]
-    uses = set(re.findall(r"sgpr\d+", " ".join(tail))) & set(
-        re.findall(r"sgpr\d+", save)
-    )
+    live = set(re.findall(r"sgpr\d+", " ".join(tail)))
+    removed = set(re.findall(r"sgpr\d+", pred + " " + tmp))
+    require(not live & removed, "live EXEC predicate or AND result")
+    saved_words = set(re.findall(r"sgpr\d+", save))
     require(
         retained
         or (
-            not uses
+            not live & saved_words
             and not re.search(r"^tracksRegLiveness:\s*false", body, re.M)
             and b[:index] == a[:i] + mid
         ),
@@ -7780,7 +7783,9 @@ def mir_exec(src, dst, body, *, wave=None):
     )
     mask = f"(BitVec.allOnes {bits}).setWidth 64"
     goals = [(f"(v0 &&& (v0 &&& v1)) &&& {mask}", f"(v0 &&& v1) &&& {mask}")]
-    if retained:
+    # An in-place AND overwrites the original save. Only EXEC is shared
+    # when the old output still contains a dead copy of the unmasked value.
+    if retained and not saved_words & removed:
         goals.append((f"v0 &&& {mask}", f"(v0.setWidth {bits}).setWidth 64"))
     lhs, rhs = zip(*goals)
     return 64, lhs, rhs, "mir"

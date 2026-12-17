@@ -562,8 +562,9 @@ The `kind` column identifies the property proved. Each check has a limited scope
 * `ballot` checks the Wave32 mask at a zero branch given shared comparison predicates.
   For `liveness`, Python extracts explicit SGPR reads before overwrite or exit from
   the listed instructions on both branch paths. Lean checks that the EXEC save
-  preserves those bits. `mir_exec` compares EXEC and any retained saved mask for
-  a shared predicate. With `--llc-output`, each RUN needs head MIR with the
+  preserves those bits. `mir_exec` compares EXEC and any retained, unmodified
+  saved mask for a shared predicate. It rejects later reads of a removed
+  predicate or AND result. With `--llc-output`, each RUN needs head MIR with the
   matching target, wave size and complete body, including successor blocks.
   This excludes other flags and unlisted register uses.
 * `wave` proves the net change and any returned old values for serialized atomic

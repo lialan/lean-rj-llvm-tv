@@ -4281,6 +4281,30 @@ body: |
         with self.assertRaises(ValueError):
             verifier.mir_exec(src, [dst[0].split(",")[0]], "")
 
+    def test_mir_exec_live_results(self):
+        cmp = "$sgpr0 = V_CMP_GT_U32_e64 0, $vgpr0, implicit $exec"
+        cmpx = "V_CMPX_GT_U32_nosdst_e64 0, $vgpr0, implicit-def $exec, implicit $exec"
+        src = [
+            cmp,
+            "$sgpr1 = COPY $exec_lo, implicit-def $exec_lo",
+            "$sgpr2 = S_AND_B32 $sgpr1, $sgpr0, implicit-def dead $scc",
+            "$exec_lo = S_MOV_B32_term $sgpr2",
+        ]
+        keep = ["$sgpr1 = S_MOV_B32 $exec_lo", cmpx]
+        live = ["S_ENDPGM 0, implicit $sgpr1"]
+        verifier.mir_exec(src + live, keep + live, "")
+        for reg in ("$sgpr0", "$sgpr2"):
+            use = [f"S_ENDPGM 0, implicit {reg}"]
+            with self.assertRaisesRegex(ValueError, "live EXEC"):
+                verifier.mir_exec(src + use, keep + use, "")
+        # Reusing the copy for the AND leaves the masked value in sgpr1.
+        reuse = [op.replace("$sgpr2", "$sgpr1") for op in src]
+        with self.assertRaisesRegex(ValueError, "live EXEC"):
+            verifier.mir_exec(reuse + live, keep + live, "")
+        self.assertEqual(
+            verifier.mir_exec(reuse, keep, ""), verifier.mir_exec(reuse, [cmpx], "")
+        )
+
     def test_mir_exec_output(self):
         runs = "".join(
             f"# RUN: llc -mtriple=amdgpu{gpu} -run-pass=si-optimize-exec-masking %s -o - | FileCheck %s\n"
