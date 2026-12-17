@@ -2553,15 +2553,27 @@ define amdgpu_kernel void @f() {{
             [compare(wait="km")[-1], compare(use=6)[-1], compare(store="s[2:3]")[-1]],
         )
 
+    def check_load_waits(self, good, bad):
+        def proof(ops):
+            path = [*ops, "s_endpgm"]
+            return verifier.kernel_dataflow(path, path)[-1]
+
+        # Different instructions can project to the same access trace.
+        self.check_proofs(
+            list(dict.fromkeys(map(proof, good))),
+            list(dict.fromkeys(map(proof, bad))),
+        )
+
     def test_atomic_return_readiness(self):
         wide = "buffer_atomic_add_f64 v[0:1], v2, s[0:3], s6 offen th:TH_ATOMIC_NT_RETURN"
         narrow = "buffer_atomic_min_num_f32 v0, v1, s[0:3], s8 offen th:TH_ATOMIC_NT_RETURN"
         swap = "buffer_atomic_cmpswap_b32 v[2:3], off, s[8:11], null th:TH_ATOMIC_RETURN"
         add = "global_atomic_add_u32 v2, v1, v3, s[2:3] th:TH_ATOMIC_RETURN cfs:CFS_64B"
         sub = "buffer_atomic_sub_u64 v[6:7], off, s[8:11], null th:TH_ATOMIC_RETURN"
-        verifier.kernel_trace([swap, "v_mov_b32_e32 v3, 0", "s_endpgm"], {})
+        good = [[swap, "v_mov_b32_e32 v3, 0"]]
+        bad = []
         with self.assertRaisesRegex(ValueError, "invalid vector load"):
-            verifier.kernel_trace([sub.replace("v[6:7]", "v6"), "s_endpgm"], {})
+            verifier.load_events([sub.replace("v[6:7]", "v6")], partial=True)
         for atomic, use in (
             (swap, "v_cmp_eq_u32_e32 vcc, v2, v1"),
             (add, "v_mov_b32_e32 v2, 0"),
@@ -2571,10 +2583,10 @@ define amdgpu_kernel void @f() {{
             (narrow, "ds_store_b32 v2, v0"),
         ):
             for wait in ("s_wait_xcnt 0x0", "s_wait_kmcnt 0x0", "s_wait_loadcnt 0x1"):
-                with self.assertRaisesRegex(ValueError, "pending vector load"):
-                    verifier.kernel_trace([atomic, wait, use, "s_endpgm"], {})
+                bad.append([atomic, wait, use])
             for wait in ("s_wait_loadcnt 0x0", "s_wait_loadcnt_dscnt 0x0"):
-                verifier.kernel_trace([atomic, wait, use, "s_endpgm"], {})
+                good.append([atomic, wait, use])
+        self.check_load_waits(good, bad)
 
     def test_atomic_copy_liveness(self):
         before = """; RUN: llc -mtriple=amdgpu13.10 -amdgpu-atomic-optimizer-strategy=DPP < %s | FileCheck %s
@@ -2779,21 +2791,20 @@ define amdgpu_kernel void @f(i64 %a, i64 %b) {{
         store = "image_store v0, v1, s[0:7] dmask:0x1 dim:SQ_RSRC_IMG_1D cfs:CFS_32B"
         use = "v_readfirstlane_b32 s1, v7"
         vm, sample = "s_wait_loadcnt 0x0", "s_wait_samplecnt 0x0"
-        for wait, early in (
-            (sample, store),
-            (vm, use),
-            ("s_wait_loadcnt_dscnt 0x0", "v_mov_b32_e32 v5, 0"),
-            ("s_wait_xcnt 0x0", gather),
-        ):
-            with self.assertRaisesRegex(ValueError, "pending vector load"):
-                verifier.kernel_trace([load, gather, wait, early, "s_endpgm"], {})
-        verifier.kernel_trace([load, gather, vm, store, sample, use, "s_endpgm"], {})
-        verifier.kernel_trace([load, gather, sample, use, vm, store, "s_endpgm"], {})
+        self.check_load_waits(
+            [[load, gather, vm, store, sample, use], [load, gather, sample, use, vm, store]],
+            [
+                [load, gather, sample, store],
+                [load, gather, vm, use],
+                [load, gather, "s_wait_loadcnt_dscnt 0x0", "v_mov_b32_e32 v5, 0"],
+                [load, gather, "s_wait_xcnt 0x0", gather],
+            ],
+        )
         with self.assertRaisesRegex(ValueError, "invalid vector load"):
-            verifier.kernel_trace([gather.replace("4:7", "4:6"), "s_endpgm"], {})
+            verifier.load_events([gather.replace("4:7", "4:6")], partial=True)
         for op in (load + " tfe", load.replace("0x1", "0x3")):
             with self.assertRaisesRegex(ValueError, "unsupported image result"):
-                verifier.kernel_trace([op, "s_endpgm"], {})
+                verifier.load_events([op], partial=True)
 
     def test_flat_load_waits(self):
         load = "flat_load_b128 v[0:3], v[0:1]"
@@ -2801,31 +2812,30 @@ define amdgpu_kernel void @f(i64 %a, i64 %b) {{
         write = "v_mov_b32_e32 v2, 0"
         vm = "s_wait_loadcnt 0x0"
         ds = "s_wait_dscnt 0x0"
-        for seq in (
-            [load, vm, read],
-            [load, ds, write],
-            [load, ds, "s_wait_loadcnt 0x1", read],
-            [load, vm, "flat_load_b128 v[4:7], v[4:5]", ds, "v_mov_b32_e32 v7, 0"],
-        ):
-            with self.assertRaisesRegex(ValueError, "pending vector load"):
-                verifier.kernel_trace([*seq, "s_endpgm"], {})
-        for waits in ([vm, ds], [ds, vm], ["s_wait_loadcnt_dscnt 0x0"]):
-            verifier.kernel_trace([load, *waits, read, write, "s_endpgm"], {})
+        self.check_load_waits(
+            [[load, *waits, read, write] for waits in ([vm, ds], [ds, vm], ["s_wait_loadcnt_dscnt 0x0"])],
+            [
+                [load, vm, read],
+                [load, ds, write],
+                [load, ds, "s_wait_loadcnt 0x1", read],
+                [load, vm, "flat_load_b128 v[4:7], v[4:5]", ds, "v_mov_b32_e32 v7, 0"],
+            ],
+        )
         with self.assertRaisesRegex(ValueError, "invalid vector load"):
-            verifier.kernel_trace([load.replace("0:3", "0:2"), "s_endpgm"], {})
+            verifier.load_events([load.replace("0:3", "0:2")], partial=True)
 
     def test_buffer_format_ordering(self):
         raw = "buffer_load_b32 v1, v8, s[0:3], s7 offen cfs:CFS_128B"
         fmt = "buffer_load_format_x v0, v8, s[0:3], s7 offen cfs:CFS_128B"
         partial = "s_wait_loadcnt 0x1"
         done = "s_wait_loadcnt 0x0"
+        good, bad = [], []
         for first, other, reg in ((raw, fmt, "v1"), (fmt, raw, "v0")):
             read = "v_readfirstlane_b32 s7, " + reg
-            with self.assertRaisesRegex(ValueError, "pending vector load"):
-                verifier.kernel_trace([first, other, partial, read, "s_endpgm"], {})
-            verifier.kernel_trace([first, other, done, read, "s_endpgm"], {})
-            same = first.replace(reg, "v2")
-            verifier.kernel_trace([first, same, partial, read, "s_endpgm"], {})
+            bad.append([first, other, partial, read])
+            good.append([first, other, done, read])
+            good.append([first, first.replace(reg, "v2"), partial, read])
+        self.check_load_waits(good, bad)
 
     def test_kernel_load_readiness(self):
         first = "global_load_b128 v[0:3], v8, s[2:3]"
@@ -2835,26 +2845,33 @@ define amdgpu_kernel void @f(i64 %a, i64 %b) {{
         partial = "s_wait_loadcnt 0x1"
         read = "v_mov_b16_e32 v3.h, s9"
         early = "v_dual_mov_b32 v8, s4 :: v_dual_mov_b32 v5, s5"
-        for ops in (
-            [first, last, partial, early],
-            [first, buf, partial, read],
-            [first, partial, read],
-            [first, "s_wait_xcnt 0x0", read],
-            [first, first],
-            [buf, early],
-            [xyz, "v_readfirstlane_b32 s2, v6"],
-        ):
-            with self.assertRaisesRegex(ValueError, "pending vector load"):
-                verifier.kernel_trace([*ops, "s_endpgm"], {})
-        for wait in ("s_wait_loadcnt 0x0", "s_wait_loadcnt_dscnt 0x0"):
-            verifier.kernel_trace([first, last, partial, read, wait, early, "s_endpgm"], {})
+        self.check_load_waits(
+            [
+                [first, last, partial, read, wait, early]
+                for wait in ("s_wait_loadcnt 0x0", "s_wait_loadcnt_dscnt 0x0")
+            ],
+            [
+                [first, last, partial, early],
+                [first, buf, partial, read],
+                [first, partial, read],
+                [first, "s_wait_xcnt 0x0", read],
+                [first, first],
+                [buf, early],
+                [xyz, "v_readfirstlane_b32 s2, v6"],
+            ],
+        )
         with self.assertRaisesRegex(ValueError, "invalid vector load"):
-            verifier.kernel_trace([first.replace("0:3", "0:2"), "s_endpgm"], {})
+            verifier.load_events([first.replace("0:3", "0:2")], partial=True)
 
     def test_vector_load_readiness(self):
         load = "global_load_b64 v[2:3], v2, s[0:1]"
         use = "v_readfirstlane_b32 s3, v3"
-        end = "s_endpgm"
+
+        def proof(ops):
+            a, b = [[*ops, f"s_mov_b32 s{reg}, 0", "s_endpgm"] for reg in (10, 11)]
+            return verifier.scalar_rename(a, b)[-1]
+
+        bad = []
         for wait in ([], ["s_wait_xcnt 0x0"], ["s_wait_kmcnt 0x0"], ["s_wait_loadcnt 0x1"]):
             for op in (
                 use,
@@ -2864,13 +2881,16 @@ define amdgpu_kernel void @f(i64 %a, i64 %b) {{
                 "global_load_u16 v0, v[2:3], off scope:SCOPE_SYS",
                 "global_store_b128 v4, v[0:3], s[6:7]",
             ):
-                with self.assertRaisesRegex(ValueError, "pending vector load"):
-                    verifier.scalar_trace([load, *wait, op, end])
-        for wait in ("s_wait_loadcnt 0x0", "s_wait_loadcnt_dscnt 0x0"):
-            verifier.scalar_trace([load, "v_mov_b32_e32 v0, 0", wait, use, end])
+                bad.append(proof([load, *wait, op]))
+        bad.append(proof([load, "global_load_b32 v4, v0, s[0:1]", "s_wait_loadcnt 0x1", use]))
+        good = [
+            proof([load, "v_mov_b32_e32 v0, 0", wait, use])
+            for wait in ("s_wait_loadcnt 0x0", "s_wait_loadcnt_dscnt 0x0")
+        ]
+        self.check_proofs(good, list(dict.fromkeys(bad)))
         for op in ("global_load_b64 v[0:2], v4, s[0:1]", "global_load_u8 v256, v1, s[0:1] nv"):
             with self.assertRaisesRegex(ValueError, "invalid vector load"):
-                verifier.scalar_trace([op, end])
+                proof([op])
 
     def test_scalar_load_readiness(self):
         load = "s_load_b128 s[8:11], s[4:5], 0x24 nv"
@@ -3263,6 +3283,10 @@ global_store_b128 v56, v[0:3], s[0:1] offset:{offset}
         old, new = kernel(4), kernel(8)
         new[8], new[9] = new[9], new[8]
         self.check_proofs([verifier.division_dataflow(old, new)[-1]], [])
+        # The scalar diamond proof does not carry vector load events.
+        prefix = ["flat_load_b128 v[0:3], v[0:1]", "v_mov_b32_e32 v2, 0"]
+        with self.assertRaisesRegex(ValueError, "unexpected division request"):
+            verifier.division_dataflow(prefix + old, prefix + new)
         for i, src, dst in [
             (2, "s[4:5]", "s[0:1]"),
             (5, "s9", "s5"),
@@ -3854,13 +3878,16 @@ define amdgpu_kernel void @f() {
             "s_wait_loadcnt 0x0",
             "s_endpgm",
         ]
-        # The wait on exit cannot protect the next iteration.
-        for wait in ([], ["s_wait_xcnt 0x0"], ["s_wait_loadcnt 0x1"]):
+
+        def proof(wait):
             loop = ops[:1] + wait + ops[1:]
-            with self.assertRaisesRegex(ValueError, "pending vector load"):
-                verifier.async_loop(loop, loop)
-        loop = ops[:1] + ["s_wait_loadcnt 0x0"] + ops[1:]
-        verifier.async_loop(loop, loop)
+            return verifier.async_loop(loop, loop)[-1]
+
+        # The wait on exit cannot protect the next iteration.
+        self.check_proofs(
+            [proof(["s_wait_loadcnt 0x0"])],
+            [proof([]), proof(["s_wait_xcnt 0x0"]), proof(["s_wait_loadcnt 0x1"])],
+        )
 
     def test_async_pipeline(self):
         start = ["s_load_b32 s11, s[4:5], 0x44 nv"]

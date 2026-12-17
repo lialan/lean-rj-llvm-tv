@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 ROOT = "llvm/test/CodeGen/AMDGPU/"
-ISA = "9225b5d3ddf111726dfabdb48618a75a27081506"
+ISA = "2d909f5bc00307f16b124f7e17dfecef1c701ece"
 MODEL = "afb4a5be4ae515041daaa4c82c920bd57910aabb"
 REG = r"(?:s|v|ttmp)[0-9]+"
 IMPORTS = """import RjIsa.Machine.Dependencies
@@ -3342,65 +3342,58 @@ def vector_result(line, width):
     return [int(r[1:]) for r in dst]
 
 
-def check_pending_vgprs(line, pending):
-    # Check both halves of dual instructions and partial writes. The
-    # current load can use its own destination as an address operand.
-    if pending:
-        for token in re.findall(r"\bv(?:\d+|\[\d+:\d+\])", line):
-            regs = (int(r[1:]) for r in register_words(token))
-            require(pending.isdisjoint(regs), "pending vector load")
+def load_events(ops, *, partial):
+    # Preserve physical accesses before normalization, including both halves
+    # of dual instructions and address words that alias a new destination.
+    events, touched = [], set()
 
+    def flush():
+        if touched:
+            events.append(f".access {sorted(touched)}")
+            touched.clear()
 
-def check_kernel_results(ops):
-    # A partial wait retains the newest n outstanding results. Only count
-    # later loads of the same kind as ordered successors, one per tuple.
-    loads = {"global": [], "buffer": [], "format": [], "tbuffer": []}
-    load_zero, ds_zero, sample_zero = set(), set(), set()
     for line in ops:
         op = line.split()[0]
-        pending = load_zero | ds_zero | sample_zero
-        for queue in loads.values():
-            for dst in queue:
-                pending.update(dst)
-        check_pending_vgprs(line, pending)
-        if line in ("s_wait_dscnt 0x0", "s_wait_loadcnt_dscnt 0x0"):
-            ds_zero.clear()
-        if wait := re.fullmatch(r"s_wait_loadcnt(?:_dscnt)? 0x([0-3])", line):
-            n = int(wait[1])
-            for queue in loads.values():
-                del queue[n:]
-            if n == 0:
-                load_zero.clear()
-        elif line == "s_wait_samplecnt 0x0":
-            sample_zero.clear()
-        elif op in ("image_load", "image_gather4"):
-            # Only the single-component, unpacked CFS forms are modeled.
-            # A gather still returns one word per texel.
+        if wait := re.fullmatch(r"s_wait_(loadcnt_dscnt|loadcnt|dscnt|samplecnt) 0x([0-9a-f]+)", line):
+            if events and (partial or wait[2] == "0"):
+                flush()
+                for counter in wait[1].split("_"):
+                    events.append(f".{counter[:-3]}Wait {int(wait[2], 16)}")
+            continue
+        if events:
+            for token in re.findall(r"\bv(?:\d+|\[\d+:\d+\])", line):
+                touched.update(int(r[1:]) for r in register_words(token))
+        if op in ("image_load", "image_gather4"):
             require(
                 re.search(r" dmask:0x1 dim:SQ_RSRC_IMG_[12]D cfs:CFS_(?:32|64|128)B$", line),
                 "unsupported image result",
             )
-            if op == "image_load":
-                load_zero.update(vector_result(line, 1))
-            else:
-                sample_zero.update(vector_result(line, 4))
+            kind, width = ("image", 1) if op == "image_load" else ("gather", 4)
         elif op == "flat_load_b128":
-            # The address can resolve to either global memory or LDS.
-            dst = vector_result(line, 4)
-            load_zero.update(dst)
-            ds_zero.update(dst)
-        elif op.startswith(("global_load_b", "buffer_load_", "tbuffer_load_")):
+            kind, width = "flat", 4
+        elif op.startswith(("global_load_b", "global_load_u", "buffer_load_", "tbuffer_load_")):
             width = {"b64": 2, "b128": 4, "xyz": 3}.get(op.split("_")[-1], 1)
-            # GFX13 formatted loads can complete out of order with raw loads.
-            group = "format" if op.startswith("buffer_load_format_") else op.split("_")[0]
-            loads[group].insert(0, vector_result(line, width))
+            if op.startswith("buffer_load_format_"):
+                kind = "formatted"
+            else:
+                kind = {"global": "globalLoad", "buffer": "buffer", "tbuffer": "typed"}[op.split("_")[0]]
         elif op.startswith(("buffer_atomic_", "global_atomic_")) and re.search(
             r"\bth:TH_ATOMIC_(?:NT_)?RETURN\b", line
         ):
-            # CMPSWAP takes a pair but returns the old value in its low word.
-            swap = op == "buffer_atomic_cmpswap_b32"
-            dst = vector_result(line, 2 if swap or op.endswith("64") else 1)
-            load_zero.update(dst[:1] if swap else dst)
+            kind = "cmpswap" if op == "buffer_atomic_cmpswap_b32" else "atomic"
+            width = 2 if kind == "cmpswap" or op.endswith("64") else 1
+        else:
+            continue
+        flush()
+        events.append(f".issue .{kind} {vector_result(line, width)}")
+    flush()
+    return tuple(events)
+
+
+def load_proof(proof, paths, *, partial):
+    traces = (load_events(ops, partial=partial) for ops in paths)
+    traces = tuple(dict.fromkeys(trace for trace in traces if trace))
+    return ("load_wait", proof, traces) if traces else proof
 
 
 def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
@@ -3423,7 +3416,6 @@ def kernel_trace(ops, slots, *, kernarg_xcnt=False, loop=None):
             steps.append((tuple(reads), tuple(zip(dst, src))))
 
     require(ops[-1:] == ["s_endpgm"], "missing kernel exit")
-    check_kernel_results(ops)
     # Two adjacent broadcasts under the same EXEC commute at distinct VGPRs.
     ops = list(ops)
     order_minima(ops)
@@ -3792,7 +3784,6 @@ def async_loop(a, b):
         # carries pending addresses into writes before the next issue.
         repeated = events[:last] + events[first:]
         second = ops[:branch] + ops[header:]
-        check_kernel_results(second)
         paths.extend((ops, second))
         written, live = set(), []
         for reads, copies in steps[start:]:
@@ -3817,7 +3808,7 @@ def async_loop(a, b):
 
     pair = "trace", trace(entry, body, tail, 0), trace(other, iteration, exit_ops, 1)
     proof = xcnt_proof(pair, *before, *after)
-    return a, b, "loop entry and backedge inputs", kernel_ds_proof(proof, paths)
+    return a, b, "loop entry and backedge inputs", kernel_result_proof(proof, paths)
 
 
 def kernel_dataflow(a, b, *, kernarg_xcnt=False):
@@ -3826,7 +3817,7 @@ def kernel_dataflow(a, b, *, kernarg_xcnt=False):
     right, dst, after = kernel_trace(b, slots, kernarg_xcnt=kernarg_xcnt)
     require(left == right, "different kernel operations")
     proof = xcnt_proof(("trace", src, dst), before, after)
-    return a, b, "fallthrough scalar inputs", kernel_ds_proof(proof, (a, b))
+    return a, b, "fallthrough scalar inputs", kernel_result_proof(proof, (a, b))
 
 
 PACKED_SCALAR = re.compile(r"v_pk_(?:add_nc_u64|(?:add|mul|fma)_f64) .*\bs\[")
@@ -3907,7 +3898,8 @@ def fp64_sign_output(text, fn):
 DS_RESULT = re.compile(r"ds_(?:load_b|\w+_rtn_[biu])(32|64|128) ")
 
 
-def kernel_ds_proof(proof, paths):
+def kernel_result_proof(proof, paths):
+    proof = load_proof(proof, paths, partial=True)
     traces = tuple(ds_events(ops) for ops in paths if any(DS_RESULT.match(x) for x in ops))
     return ("ds_wait", proof, traces) if traces else proof
 
@@ -4062,7 +4054,12 @@ def division_dataflow(a, b):
     def trace(ops):
         prefix, test, wide, narrow, tail = division_paths(ops)
         entry, loads, events = kernel_trace(prefix + ["s_endpgm"], slots)
-        require(not any(e.startswith(".issue ") for e in events), "unexpected division request")
+        require(
+            not any(e.startswith(".issue ") for e in events)
+            and not load_events(prefix, partial=True)
+            and not any(DS_RESULT.match(x) for x in prefix),
+            "unexpected division request",
+        )
         shape, steps = [entry], []
         for bank, path in [(0, wide), (128, narrow)]:
             require(path, "empty division path")
@@ -4133,7 +4130,7 @@ def check_origins(src, dst):
 def arithmetic_dataflow(a, b, xcnt):
     result = kernel_dataflow(a, b, kernarg_xcnt=xcnt)
     pair = result[-1]
-    while pair[0] in ("capture", "ds_wait"):
+    while pair[0] in WAIT_CHECKS:
         pair = pair[1]
     _, src, dst = pair
     check_origins(src, dst)
@@ -4300,7 +4297,6 @@ def scalar_trace(ops, *, shader=False):
     # each scalar read before installing the new words of a load or lane read.
     shape, steps, events = [], [], []
     pending = set()
-    pending_vector = set()
     if not shader:
         require(ops[-1:] == ["s_endpgm"], "missing kernel exit")
         ops = ops[:-1]
@@ -4406,11 +4402,6 @@ def scalar_trace(ops, *, shader=False):
             pending.clear()
         elif load or op == "s_buffer_load_b64":
             pending.update(words[:count])
-        check_pending_vgprs(line, pending_vector)
-        if line in ("s_wait_loadcnt 0x0", "s_wait_loadcnt_dscnt 0x0"):
-            pending_vector.clear()
-        elif op.startswith("global_load_"):
-            pending_vector.update(vector_result(line, 2 if op == "global_load_b64" else 1))
         # XCNT protects address inputs from immediate scalar definitions.
         # Load writeback is asynchronous and is not an immediate definition.
         if load or op == "s_buffer_load_b64":
@@ -4446,7 +4437,9 @@ def scalar_rename(a, b, *, shader=False, xcnt=False):
     right, dst, after = scalar_trace(b, shader=shader)
     require(left == right and src != dst, "not a scalar rename")
     proof = ("trace", src, dst)
-    return a, b, "scalar operand words", xcnt_proof(proof, before, after) if xcnt else proof
+    if xcnt:
+        proof = xcnt_proof(proof, before, after)
+    return a, b, "scalar operand words", load_proof(proof, (a, b), partial=False)
 
 
 def image_trace(ops):
@@ -5408,11 +5401,18 @@ def lean_events(events):
     ) + "]"
 
 
+WAIT_CHECKS = {
+    "capture": ("XEvent", "safeXWait"),
+    "ds_wait": ("DsEvent", "safeDsWait"),
+    "load_wait": ("LoadEvent", "safeLoadWait"),
+}
+
+
 def theorem(name, pair):
     capture = intro = ""
-    while pair[0] in ("capture", "ds_wait"):
+    while pair[0] in WAIT_CHECKS:
         kind, pair, paths = pair
-        event, check = ("XEvent", "safeXWait") if kind == "capture" else ("DsEvent", "safeDsWait")
+        event, check = WAIT_CHECKS[kind]
         checks = ", ".join("[" + ", ".join(path) + "]" for path in paths)
         capture += f"([{checks}] : List (List {event})).all {check} = true ∧\n    "
         intro += "\n  refine ⟨by decide +kernel, ?_⟩"

@@ -404,9 +404,11 @@ For `async_loop`, the check covers exit after one iteration and after one
 taken backedge, carrying pending addresses and vector load results into the
 second iteration. The extractor supplies the events and counter classes.
 
-For kernel dataflow checks, the extractor rejects reads and overwrites of
-pending global, buffer and typed buffer load results on the fallthrough
-path. A partial LOADCNT wait retains the newest requested number of
+For kernel dataflow and scalar rename checks, Lean checks reads and
+overwrites of pending vector results with `safeLoadWait`. The extractor
+records physical register words before normalization, including both halves
+of dual instructions. In kernel dataflow checks, a partial LOADCNT wait
+retains the newest requested number of global, buffer or typed buffer
 tuples in each class, assuming in-order completion within that class.
 Raw and formatted buffer loads are tracked separately because GFX13
 allows them to complete out of order relative to each other.
@@ -766,7 +768,7 @@ to reject divergent model pins.
 | Dependency | Revision | Role |
 |---|---|---|
 | Lean 4 | `leanprover/lean4:v4.36.0` (`lean-toolchain`) | prover and kernel; install with [elan](https://github.com/leanprover/elan) |
-| [lialan/lean-rj-isa](https://github.com/lialan/lean-rj-isa) | `9225b5d3ddf1` | gfx1250 decoder, machine model and its asynchronous mode, memory lifting, the generic per-lane lifting in `RjIsa/Logic/Cdna5/Lift/`, and (frozen) the ELF loader |
+| [lialan/lean-rj-isa](https://github.com/lialan/lean-rj-isa) | `2d909f5bc003` | gfx1250 decoder, machine model and its asynchronous mode, memory lifting, the generic per-lane lifting in `RjIsa/Logic/Cdna5/Lift/`, and (frozen) the ELF loader |
 | [lialan/lean-rj-arith](https://github.com/lialan/lean-rj-arith) | `afb4a5be4ae5` | arithmetic library, through lean-rj-isa (one copy) |
 | lean-nano-llvm | `67c0badcc046`, branch `vendor/lean-nano-llvm-fork` of this repository | LLVM IR parser and semantics; port of [arco-compilers/lean-nano-llvm](https://github.com/arco-compilers/lean-nano-llvm) `ae86a936` from Lean v4.28 to v4.36, plus the work-item intrinsics, the prefetch intrinsics and the AMDGPU raw buffer intrinsics (`docs/port.md`) |
 | rocjitsu | `e74d2436` | reference semantics that lean-rj-isa follows; not a build dependency |
