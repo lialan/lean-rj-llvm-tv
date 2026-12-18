@@ -2,14 +2,13 @@ name: CI
 
 # Two jobs. Exactly one of them runs.
 #
-# * `full` runs when the repository variable RJTV_FULL_RUNNER names the labels of a runner with at
-#   least 64 GB of memory, as a JSON string or array (now `["self-hosted", "rjtv-64g"]`: the
-#   runner `nod-rjtv`, user `ghrunner`). The ELF path is frozen (library RjLLVMElf, not built);
-#   the default targets need at most about 25 GB per module (docs/support.md, "Memory needed to
-#   check the proofs"). It runs the upstream checks,
+# * `full` runs when RJTV_FULL_RUNNER names the labels of the full-memory runner
+#   (now `["self-hosted", "rjtv-64g"]`, runner `nod-rjtv`, user `ghrunner`). A cold ISA build
+#   peaked near 80 GiB per process. The ELF path is frozen (library RjLLVMElf, not built).
+#   This job runs the upstream checks,
 #   builds everything, runs every test with the proofs, tvlint, records build/metrics.json, and
 #   runs the regression matrix (scripts/matrix.sh: build/matrix.md, build/matrix.json).
-#   The workspace and its .lake stay between runs, so a run rebuilds only what changed.
+#   A rerun of the same commit can reuse .lake with the same toolchain, manifest and host ABI.
 # * `light` is the fallback when RJTV_FULL_RUNNER is empty. It runs on a GitHub-hosted runner
 #   (16 GB): the dependency pins, the upstream checks, the tools (`rjtv`, `rjdiff`), the unit
 #   tests, and the rjtv and regression tests and the matrix without a Lean proof run
@@ -51,13 +50,14 @@ jobs:
         run: |
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Identify the native build environment
+        id: abi
+        run: echo "hash=$( { cat /etc/os-release; getconf GNU_LIBC_VERSION; cc -dumpmachine; cc -dumpfullversion; } | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Cache .lake
         uses: actions/cache@v4
         with:
           path: .lake
-          key: lake-light-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ github.sha }}
-          restore-keys: |
-            lake-light-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-
+          key: lake-light-${{ runner.os }}-${{ runner.arch }}-${{ steps.abi.outputs.hash }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ github.sha }}
       - name: Check the dependency pins
         run: bash scripts/check_deps.sh
       - name: Check that the embedded IR texts equal the fixture files
@@ -93,14 +93,16 @@ jobs:
       # at the same time. The default (one per core) once ran 32 lean-rj-isa modules of up to
       # 21 GB at once and exhausted memory. The runner service has MemoryMax 180 GB (systemd
       # drop-in on nod-rjtv); the jobs below use at most RJTV_MEM_GB of it.
-      RJTV_MEM_GB: "150"
+      LEAN_NUM_THREADS: "2"
+      RJTV_MEM_GB: "100"
+      RJTV_TEST_JOBS: "3"
       # scripts/build_tiered.sh: body-fact and instance modules RJTV_MEM_GB / 26 at a time, every
       # other module with RJTV_THREADS. The frozen ELF library RjLLVMElf (the ELF-parse modules)
       # is not built (RJTV_ELF=1 builds it).
-      RJTV_THREADS: "50"
+      RJTV_THREADS: "4"
       # scripts/matrix.sh: one generated certificate needs up to about 6 GB (the assembly path; no
       # ELF parse).
-      RJTV_MATRIX_JOBS: "12"
+      RJTV_MATRIX_JOBS: "2"
       # `rjtv prove --asm`: the pinned llvm-mc (scripts/llvm-mc.pin) of the fixtures' toolchain.
       RJTV_LLVM_MC: /home/nod/llvm-project/build/bin/llvm-mc
     steps:
@@ -120,6 +122,25 @@ jobs:
             curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Invalidate incompatible Lake artifacts on the persistent runner
+        run: |
+          key=$(
+            {
+              git rev-parse HEAD
+              sha256sum lean-toolchain lake-manifest.json
+              lean --githash
+              uname -sm
+              cat /etc/os-release
+              getconf GNU_LIBC_VERSION
+              cc -dumpmachine
+              cc -dumpfullversion
+            } | sha256sum
+          )
+          if [[ ! -f .lake/cache-key || "$(cat .lake/cache-key)" != "$key" ]]; then
+            rm -rf .lake
+            mkdir .lake
+            echo "$key" > .lake/cache-key
+          fi
       - name: Check the dependency pins
         run: bash scripts/check_deps.sh
       - name: Check that the embedded IR texts equal the fixture files
@@ -132,8 +153,8 @@ jobs:
           lake build lean-nano-llvm/Tests lean-nano-llvm/lean-nano-llvm
           rm Tests
           (cd .lake/packages/lean-nano-llvm && bash scripts/run_ll_tests.sh "$PWD/.lake/build/bin/lean-nano-llvm")
-          # lean-rj-isa modules need up to 21 GB each: RJTV_MEM_GB / 24 at a time.
-          LEAN_NUM_THREADS=$((RJTV_MEM_GB / 24)) lake build lean-rj-isa/RjIsa lean-rj-isa/isalint lean-rj-arith/RjArith lean-rj-arith/rjlint
+          # An ISA module peaked near 80 GiB during the cold migration build.
+          lake build lean-rj-isa/RjIsa lean-rj-isa/isalint lean-rj-arith/RjArith lean-rj-arith/rjlint
           lake exe lean-rj-isa/isalint
           lake exe lean-rj-arith/rjlint
       - name: Check AMDGPU FileCheck extraction and proof controls
@@ -147,6 +168,8 @@ jobs:
         run: echo "GIT_CONFIG_GLOBAL=/dev/null" >> "$GITHUB_ENV"
       - name: Build, prove, replay and regression tests, measured (build/metrics.json)
         run: python3 scripts/metrics.py --out build/metrics.json
+      - name: Timing regression tests
+        run: bash scripts/test_timing.sh
       - name: tvlint (axioms, sorry, unsafe and FFI rules)
         run: lake exe tvlint
       - name: Regression matrix (six fixtures x two levels, prove and replay --strict, RJTV_MATRIX_JOBS at a time)

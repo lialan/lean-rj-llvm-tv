@@ -951,10 +951,10 @@ to reject divergent model pins.
 
 | Dependency | Revision | Role |
 |---|---|---|
-| Lean 4 | `leanprover/lean4:v4.36.0` (`lean-toolchain`) | prover and kernel; install with [elan](https://github.com/leanprover/elan) |
-| [lialan/lean-rj-isa](https://github.com/lialan/lean-rj-isa) | `3a76af10706c` | gfx1250 decoder, machine model and its asynchronous mode, memory lifting, the generic per-lane lifting in `RjIsa/Logic/Cdna5/Lift/`, and (frozen) the ELF loader |
-| [lialan/lean-rj-arith](https://github.com/lialan/lean-rj-arith) | `afb4a5be4ae5` | arithmetic library, through lean-rj-isa (one copy) |
-| lean-nano-llvm | `67c0badcc046`, branch `vendor/lean-nano-llvm-fork` of this repository | LLVM IR parser and semantics; port of [arco-compilers/lean-nano-llvm](https://github.com/arco-compilers/lean-nano-llvm) `ae86a936` from Lean v4.28 to v4.36, plus the work-item intrinsics, the prefetch intrinsics and the AMDGPU raw buffer intrinsics (`docs/port.md`) |
+| Lean 4 | `leanprover/lean4:v4.37.0` (`lean-toolchain`) | prover and kernel; install with [elan](https://github.com/leanprover/elan) |
+| [lialan/lean-rj-isa](https://github.com/lialan/lean-rj-isa) | `df48e50f28ea` | gfx1250 decoder, machine model and its asynchronous mode, memory lifting, the generic per-lane lifting in `RjIsa/Logic/Cdna5/Lift/`, and (frozen) the ELF loader |
+| [lialan/lean-rj-arith](https://github.com/lialan/lean-rj-arith) | `30ccaa4bfec9` | arithmetic library, through lean-rj-isa (one copy) |
+| [lialan/lean-nano-llvm](https://github.com/lialan/lean-nano-llvm) | `a1d0fe2d7319` | LLVM IR parser and semantics; port of [arco-compilers/lean-nano-llvm](https://github.com/arco-compilers/lean-nano-llvm) `ae86a936` from Lean v4.28 to v4.37, plus the work-item intrinsics, the prefetch intrinsics and the AMDGPU raw buffer intrinsics (`docs/port.md`) |
 | rocjitsu | `e74d2436` | reference semantics that lean-rj-isa follows; not a build dependency |
 
 Lake uses `git@github.com:` URLs. To build the public dependencies without SSH credentials,

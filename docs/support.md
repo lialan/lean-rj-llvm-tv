@@ -1,7 +1,9 @@
 # Support matrix and trust boundary
 
-A result holds relative to the pinned semantics: lean-nano-llvm (`docs/port.md`) for LLVM IR,
-lean-rj-isa (which mirrors rocjitsu `e74d2436`) for gfx1250, and the assumptions below. Anything
+A result holds relative to the Lean v4.37.0 environment in `lean-toolchain`, the revisions
+in `lake-manifest.json` and the assumptions below. The standalone lean-nano-llvm
+(`docs/port.md`) supplies LLVM IR semantics. For gfx1250, lean-rj-isa mirrors rocjitsu
+`e74d2436` and pins the single copy of lean-rj-arith. Anything
 outside the tables is `UNKNOWN`.
 
 ## Levels

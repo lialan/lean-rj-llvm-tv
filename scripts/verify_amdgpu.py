@@ -14,8 +14,10 @@ from pathlib import Path
 from urllib.parse import quote
 
 ROOT = "llvm/test/CodeGen/AMDGPU/"
-ISA = "3a76af10706c68553bd8ede973a4e8940f8be17a"
-MODEL = "afb4a5be4ae515041daaa4c82c920bd57910aabb"
+ISA = "df48e50f28ea5918a2f0ab9ca2ba85c1d7ee62c5"
+MODEL = "30ccaa4bfec9b91752ea7ec1a473c90ba8d68914"
+TOOLCHAIN = "leanprover/lean4:v4.37.0"
+LEAN_COMMIT = "8ace68f13a4e75a6379035dc8cb6366221ca8c1d"
 REG = r"(?:s|v|ttmp)[0-9]+"
 IMPORTS = """import RjIsa.Machine.Compare
 import RjIsa.Machine.Dependencies
@@ -8638,6 +8640,15 @@ def verify(out, proofs):
     return passed
 
 
+def check_toolchain(model):
+    require(
+        (model / "lean-toolchain").read_text().strip() == TOOLCHAIN,
+        "unexpected ISA toolchain",
+    )
+    commit = subprocess.check_output(["lean", "--githash"], cwd=model, text=True)
+    require(commit.strip() == LEAN_COMMIT, "unexpected Lean compiler")
+
+
 def prepare_model(out):
     modules = re.findall(r"^import (.+)$", IMPORTS, re.M)
     model = out / "model"
@@ -8655,6 +8666,7 @@ def prepare_model(out):
         check=True,
     )
     subprocess.run(["git", "checkout", "-q", "--detach", ISA], cwd=model, check=True)
+    check_toolchain(model)
     packages = json.loads((model / "lake-manifest.json").read_text())["packages"]
     require(
         [p["rev"] for p in packages if p["name"].strip("«»") == "lean-rj-arith"]
@@ -8668,6 +8680,13 @@ def prepare_model(out):
     env[f"GIT_CONFIG_KEY_{index}"] = "url.https://github.com/.insteadOf"
     env[f"GIT_CONFIG_VALUE_{index}"] = "git@github.com:"
     subprocess.run(["lake", "build", *modules], cwd=model, env=env, check=True)
+    arith = model / ".lake" / "packages" / "lean-rj-arith"
+    require(
+        (arith / "lean-toolchain").read_text().strip() == TOOLCHAIN
+        and subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=arith, text=True).strip()
+        == MODEL,
+        "unexpected arithmetic checkout or toolchain",
+    )
     return model
 
 

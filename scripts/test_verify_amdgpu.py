@@ -33,6 +33,20 @@ def checked_assembly(text, target="amdgpu12.50-unknown-unknown-unknown-gfx1250")
 
 
 class SliceTests(unittest.TestCase):
+    def test_standalone_toolchain(self):
+        with tempfile.TemporaryDirectory() as directory:
+            model = Path(directory)
+            pin = model / "lean-toolchain"
+            pin.write_text("leanprover/lean4:stable")
+            with self.assertRaisesRegex(ValueError, "ISA toolchain"):
+                verifier.check_toolchain(model)
+            pin.write_text(verifier.TOOLCHAIN + "\n")
+            with patch.object(verifier.subprocess, "check_output", return_value="0" * 40):
+                with self.assertRaisesRegex(ValueError, "Lean compiler"):
+                    verifier.check_toolchain(model)
+            with patch.object(verifier.subprocess, "check_output", return_value=verifier.LEAN_COMMIT):
+                verifier.check_toolchain(model)
+
     def test_abi_roundtrip(self):
         text = """// RUN: llvm-mc -triple=amdgpu9.00-amd-amdhsa -filetype=asm %s | FileCheck --check-prefix=ASM %s
 // RUN: llvm-mc -triple=amdgpu9.00-amd-amdhsa -filetype=obj %s | llvm-readobj -r --sections --section-data --string-dump=.amdgpu.strtab - | FileCheck --check-prefix=OBJ %s
@@ -256,7 +270,7 @@ Name: .amdgpu.strtab (85)
         self.assertIn("using native evaluation", draft)
         self.assertIn(f"--base {'a'*40} --head {'b'*40}", draft)
         self.assertIn(f"lean-rj-llvm-tv/{'c'*40}/scripts/verify_amdgpu.py", draft)
-        self.assertIn("elan toolchain install leanprover/lean4:v4.36.0", draft)
+        self.assertIn("elan toolchain install leanprover/lean4:v4.37.0", draft)
         self.assertIn("`lake` is on your `PATH`", draft)
         self.assertIn("only `.ll` files", draft)
         intro = draft.split("**Here are the results**")[0]
@@ -269,6 +283,18 @@ Name: .amdgpu.strtab (85)
         self.assertTrue(
             draft.rstrip().endswith("added NATIVE 1\nchanged PROVED 2\n```")
         )
+
+    def test_pinned_reproduction(self):
+        revision = "c" * 40
+        draft = verifier.render_comment(
+            ROOT / "docs/PR-comment-template.md",
+            "a" * 40, "b" * 40, Counter({("changed", "PROVED"): 1}), revision,
+        )
+        self.assertEqual(verifier.TOOLCHAIN, (ROOT / "lean-toolchain").read_text().strip())
+        self.assertIn(f"elan toolchain install {verifier.TOOLCHAIN}", draft)
+        path = f"{revision}/scripts/verify_amdgpu.py"
+        self.assertIn(f"https://github.com/lialan/lean-rj-llvm-tv/blob/{path}", draft)
+        self.assertIn(f"curl -fsSL https://raw.githubusercontent.com/lialan/lean-rj-llvm-tv/{path}", draft)
 
     def test_load_comment(self):
         draft = verifier.render_comment(

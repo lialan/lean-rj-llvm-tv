@@ -1,4 +1,11 @@
-# lean-nano-llvm on Lean v4.36.0
+# lean-nano-llvm on Lean v4.37.0
+
+The active dependency is [lialan/lean-nano-llvm](https://github.com/lialan/lean-nano-llvm)
+at the immutable revision in `lake-manifest.json`. Its main branch descends from the
+vendor commit `67c0bad` below. The port to Lean v4.37.0 keeps the IR semantics and
+updates the web proof checker for per-declaration native computation axioms.
+
+## Historical port to Lean v4.36.0
 
 Upstream: `arco-compilers/lean-nano-llvm` at `ae86a936970000f40a1eb6c1b2be2b0f99462296` (Lean
 v4.28.0). The compatibility branch is `vendor/lean-nano-llvm-v4.36` of this repository. Its
@@ -13,8 +20,8 @@ commits, oldest first:
 | `4950c7c` | semantics | the prefetch intrinsics (`llvm.prefetch.p1`, `llvm.amdgcn.global.prefetch`, `llvm.amdgcn.s.prefetch.data.p1`) as hints without effect (`evalPrefetch`) |
 | `67c0bad` | semantics | `llvm.amdgcn.raw.ptr.buffer.load.i32` and `.store.i32` behind `SemanticsConfig.amdgpuBuffers` (default off); cherry-pick of `a4efe04` |
 
-The commits after `ba95e59` are on branch `vendor/lean-nano-llvm-fork`. The pinned revision is
-the last one (see `lake-manifest.json`).
+The commits after `ba95e59` are on branch `vendor/lean-nano-llvm-fork`. The last one
+was the pin for the Lean v4.36.0 environment.
 
 ## Compatibility commit
 

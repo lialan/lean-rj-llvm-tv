@@ -11,7 +11,7 @@ Lean proved local properties for {summary}, counted {counts}.{gaps}
 **How to reproduce**
 
 The [pinned verifier](https://github.com/lialan/lean-rj-llvm-tv/blob/{revision}/scripts/verify_amdgpu.py) requires Bash, curl, Python 3.9+, Git and network access.
-Install Lean 4.36.0 with [elan](https://github.com/leanprover/elan) (`elan toolchain install leanprover/lean4:v4.36.0`) and make sure `lake` is on your `PATH` (usually via `$HOME/.elan/bin`).
+Install Lean 4.37.0 with [elan](https://github.com/leanprover/elan) (`elan toolchain install leanprover/lean4:v4.37.0`) and make sure `lake` is on your `PATH` (usually via `$HOME/.elan/bin`).
 
 ```bash
 (

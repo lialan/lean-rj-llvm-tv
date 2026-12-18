@@ -468,7 +468,7 @@ theorem cert : StrictAsm (ll_source% userSource "fill_i32") userCode "fill_i32"
       args := [{ kind := .ptr, access := some .write }, { kind := .i32, access := none }] }
     .checkedSync
     { timingTable := "...", timingAssumptions := [...], environment := [...],
-      toolchain := "leanprover/lean4:v4.36.0", deps := [...] } := by
+      toolchain := "leanprover/lean4:v4.37.0", deps := [...] } := by
   rw [code_bound, source_bound]
   exact <library theorem>
 

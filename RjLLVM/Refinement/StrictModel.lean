@@ -65,13 +65,13 @@ def ContractDesc.ofSpecX (name : String) (ps : List Param) (accs : List Access)
   { ContractDesc.ofSpec name ps accs with pre := obls }
 
 /-- The Lean toolchain of this checkout (`lean-toolchain`). -/
-def leanToolchain : String := "leanprover/lean4:v4.36.0"
+def leanToolchain : String := "leanprover/lean4:v4.37.0"
 
 /-- The dependency pins of this checkout (`lake-manifest.json`). -/
 def depPins : List (String × String) :=
-  [("lean-nano-llvm", "67c0badcc04610d838a63439184af23cd6425737"),
-   ("lean-rj-isa", "3a76af10706c68553bd8ede973a4e8940f8be17a"),
-   ("lean-rj-arith", "afb4a5be4ae515041daaa4c82c920bd57910aabb")]
+  [("lean-nano-llvm", "a1d0fe2d7319ab3f019147e8b1c8725bb1539902"),
+   ("lean-rj-isa", "df48e50f28ea5918a2f0ab9ca2ba85c1d7ee62c5"),
+   ("lean-rj-arith", "30ccaa4bfec9b91752ea7ec1a473c90ba8d68914")]
 
 /-- The environment assumptions of every result, by name. Each one is a part of the statement:
 
